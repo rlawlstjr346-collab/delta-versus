@@ -1,7 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { detectClientDeviceEnv, type DetectedClientEnv } from "@/lib/clientDeviceDetect";
+import {
+  detectClientDeviceEnv,
+  loadSavedVerifiedDevice,
+  type DetectedClientEnv,
+  type SavedVerifiedDevice,
+} from "@/lib/clientDeviceDetect";
 import { makeShortDeviceLabel, profileToConstellationPeer } from "@/lib/constellation";
 import { parseIntent } from "@/lib/intent";
 import type { AnalyzeResult, ConstellationPeer, RegionSku } from "@/lib/types";
@@ -23,11 +28,13 @@ const LAUNCHER_PILLS: Array<{ label: string; query: string; region?: RegionSku }
 const DEFAULT_CLIENT_ENV: DetectedClientEnv = {
   os: "unknown",
   gpu: null,
+  gpuMasked: false,
   uaModel: null,
   cores: null,
   memoryGb: null,
-  ctaLabel: "지금 쓰는 내 기기 바로 띄우기",
-  ctaSub: "OS · GPU 자동 감지 및 1초 사양 복붙",
+  statusBadge: "BROWSER · 100% 실측 복붙 지원",
+  ctaLabel: "지금 쓰는 내 기기 실측 띄우기",
+  ctaSub: "3초 OS 실측 복붙 · 추측 0%",
   directLaunchQuery: null,
   liveCard: null,
 };
@@ -43,6 +50,7 @@ export function WorkbenchClient({ initialPeers }: WorkbenchClientProps) {
   const [comparePromptOpen, setComparePromptOpen] = useState(false);
   const [compareDraft, setCompareDraft] = useState("");
   const [clientEnv, setClientEnv] = useState<DetectedClientEnv>(DEFAULT_CLIENT_ENV);
+  const [savedDevice, setSavedDevice] = useState<SavedVerifiedDevice | null>(null);
 
   // Synced state between 3D Stage & 3-Tab Inspector
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("metrics");
@@ -52,9 +60,10 @@ export function WorkbenchClient({ initialPeers }: WorkbenchClientProps) {
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const compareInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Detect client OS / WebGL GPU / Android UA-CH on mount
+  // Detect client OS / unmasked WebGL GPU / Android UA-CH + load saved verified device
   useEffect(() => {
     let active = true;
+    setSavedDevice(loadSavedVerifiedDevice());
     detectClientDeviceEnv().then((env) => {
       if (active) setClientEnv(env);
     });
@@ -201,7 +210,12 @@ export function WorkbenchClient({ initialPeers }: WorkbenchClientProps) {
   }
 
   function handleMyDevicePrimaryClick() {
-    // Android UA-CH direct launch when exact model detected
+    // 1. Saved 100% verified device -> launch immediately without modal
+    if (savedDevice && !result) {
+      runAnalyze(savedDevice.displayName, "", regionSku);
+      return;
+    }
+    // 2. Android UA-CH exact model -> direct launch
     if (clientEnv.directLaunchQuery && !result) {
       runAnalyze(clientEnv.directLaunchQuery, "", regionSku);
       return;
@@ -307,16 +321,37 @@ export function WorkbenchClient({ initialPeers }: WorkbenchClientProps) {
             <p className="launcher-slogan">실측 벤치마크 3D 좌표계 · 기변 체감 판독기</p>
           </div>
 
-          {/* Primary 1-Button: Launch My Current Device */}
-          <button
-            type="button"
-            className="launcher-mydevice-btn"
-            onClick={handleMyDevicePrimaryClick}
-            data-testid="open-my-device-modal"
-          >
-            <span className="lmb-main">{clientEnv.ctaLabel}</span>
-            <span className="lmb-sub">{clientEnv.ctaSub}</span>
-          </button>
+          {/* Primary 1-Button: Launch My Current Device (Instant launch if verified device saved) */}
+          <div className="launcher-mydevice-wrap">
+            <button
+              type="button"
+              className="launcher-mydevice-btn"
+              onClick={handleMyDevicePrimaryClick}
+              data-testid="open-my-device-modal"
+            >
+              <span className="lmb-main">
+                {savedDevice ? `내 기기 바로 띄우기 · ${savedDevice.displayName}` : clientEnv.ctaLabel}
+              </span>
+              <span className="lmb-sub">
+                {savedDevice
+                  ? "저장된 100% 실측 사양으로 모달 없이 즉시 3D 좌표계 착륙"
+                  : clientEnv.ctaSub}
+              </span>
+            </button>
+            {savedDevice && (
+              <button
+                type="button"
+                className="launcher-remeasure-btn"
+                onClick={() => {
+                  setModalTarget("A");
+                  setModalOpen(true);
+                }}
+                data-testid="open-remeasure-modal"
+              >
+                실측 사양 다시 측정 / 변경
+              </button>
+            )}
+          </div>
 
           {/* Perplexity Unified Search Capsule */}
           <form className="launcher-search-form" onSubmit={handleSearchSubmit}>
@@ -366,9 +401,11 @@ export function WorkbenchClient({ initialPeers }: WorkbenchClientProps) {
         <MyDeviceModal
           open={modalOpen}
           clientEnv={clientEnv}
+          savedDevice={savedDevice}
           targetSlot={modalTarget}
           onClose={() => setModalOpen(false)}
           onApply={(name, target) => runAnalyze(name, target === "B" ? "" : "", regionSku)}
+          onSavedDeviceChange={setSavedDevice}
         />
       </main>
     );
@@ -545,6 +582,7 @@ export function WorkbenchClient({ initialPeers }: WorkbenchClientProps) {
       <MyDeviceModal
         open={modalOpen}
         clientEnv={clientEnv}
+        savedDevice={savedDevice}
         targetSlot={modalTarget}
         onClose={() => setModalOpen(false)}
         onApply={(name, target) => {
@@ -555,6 +593,7 @@ export function WorkbenchClient({ initialPeers }: WorkbenchClientProps) {
             runAnalyze(name, "", regionSku);
           }
         }}
+        onSavedDeviceChange={setSavedDevice}
       />
     </main>
   );

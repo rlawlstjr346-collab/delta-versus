@@ -25,8 +25,24 @@ export interface ParsedMyDevice {
   confidence: "high" | "medium" | "low";
 }
 
-const VIRTUAL_GPU_RE =
-  /swiftshader|llvmpipe|softpipe|software\s*renderer|microsoft\s*basic\s*render|subzero|virtualbox|vmware|parallels\s*display/i;
+const MASKED_OR_GENERIC_GPU_PATTERNS: RegExp[] = [
+  /,\s*or similar\b/i, // Firefox/Zen SanitizeRenderer privacy buckets (e.g. "NVIDIA GeForce GTX 980, or similar")
+  /(?:^|:\s*)Apple GPU(?=$|[,)])/i, // Safari / iOS masked generic GPU (direct or inside ANGLE Metal wrapper)
+  /SwiftShader|llvmpipe|softpipe|Lavapipe|Software\s*Rasterizer|Software\s*Renderer|Microsoft\s*Basic\s*Render|Subzero|Parallels|VMware|VirtualBox|Virtio/i,
+  /^(?:NVIDIA|AMD|ATI|Intel|Mesa)\b[^0-9]*$/i, // Vendor-only generic string with no model number
+];
+
+/**
+ * Returns true if the WebGL renderer string is browser-masked (Firefox ", or similar",
+ * Safari "Apple GPU"), a virtual/software renderer, or a generic vendor string with no model number.
+ * Zero-guesswork rule: masked/generic strings MUST NEVER be treated as a real GPU.
+ */
+export function isMaskedOrGenericGpu(raw?: string | null): boolean {
+  if (!raw) return true;
+  const text = raw.trim();
+  if (!text) return true;
+  return MASKED_OR_GENERIC_GPU_PATTERNS.some((re) => re.test(text));
+}
 
 const STANDARD_RAM_GB = [4, 6, 8, 12, 16, 18, 24, 32, 36, 48, 64, 96, 128, 192, 256, 384, 512];
 
@@ -107,12 +123,13 @@ function cleanCpuName(raw: string): string {
 export function cleanWebglRenderer(raw?: string | null): string | null {
   if (!raw) return null;
   const text = raw.trim();
-  if (!text || VIRTUAL_GPU_RE.test(text)) return null;
+  if (!text || isMaskedOrGenericGpu(text)) return null;
 
   // ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Max, Unspecified Version)
   const metalMatch = text.match(/ANGLE\s+Metal\s+Renderer:\s*([^,)]+)/i);
   if (metalMatch) {
-    return metalMatch[1].trim();
+    const metalName = metalMatch[1].trim();
+    return isMaskedOrGenericGpu(metalName) ? null : metalName;
   }
 
   // ANGLE (Vendor, DeviceName (0x...) Direct3D11 ..., D3D11)
@@ -133,8 +150,41 @@ export function cleanWebglRenderer(raw?: string | null): string | null {
     .replace(/\s+/g, " ")
     .trim();
 
-  if (!inner || VIRTUAL_GPU_RE.test(inner)) return null;
+  if (!inner || isMaskedOrGenericGpu(inner)) return null;
   return inner;
+}
+
+/**
+ * Parses `nvidia-smi --query-gpu=name,memory.total --format=csv,noheader` output
+ * (with or without optional `GPU_SMI:` prefix) as the highest-priority real NVIDIA GPU source.
+ */
+function parseNvidiaSmiGpu(text: string): string | null {
+  const lines = text.split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    // Explicit prefix from our Linux one-liner: "GPU_SMI: NVIDIA GeForce RTX 4070 Ti, 12282 MiB"
+    const prefixed = line.match(/^GPU_SMI:\s*([^,\r\n]+)/i);
+    if (prefixed) {
+      const name = prefixed[1].trim();
+      if (name && !isMaskedOrGenericGpu(name)) {
+        return /^NVIDIA\b/i.test(name) ? name : `NVIDIA ${name}`;
+      }
+    }
+
+    // Raw nvidia-smi CSV line: "NVIDIA GeForce RTX 4070 Ti, 12282 MiB"
+    const csvMatch = line.match(
+      /^((?:NVIDIA\s+)?(?:GeForce|RTX|GTX|Quadro|Tesla|Titan|A\d{2,4}|L\d{2}|H\d{3})[^,\r\n]*),\s*\d+(?:\.\d+)?\s*(?:MiB|MB|GiB|GB)\b/i
+    );
+    if (csvMatch) {
+      const name = csvMatch[1].trim();
+      if (name && !isMaskedOrGenericGpu(name)) {
+        return /^NVIDIA\b/i.test(name) ? name : `NVIDIA ${name}`;
+      }
+    }
+  }
+  return null;
 }
 
 function parseLspciGpu(text: string): string | null {
@@ -314,8 +364,8 @@ export function parseMyDevice(rawText: string, hints: MyDeviceHints = {}): Parse
     };
   }
 
-  // 3. Linux lscpu / free / lspci
-  if (/Architecture:|Model name:|VGA compatible controller|Mem:\s+\d/i.test(text)) {
+  // 3. Linux lscpu / free / nvidia-smi / lspci
+  if (/Architecture:|Model name:|VGA compatible controller|3D controller|Display controller|Mem:\s+\d|GPU_SMI:|,\s*\d+\s*MiB\b/i.test(text)) {
     const cpuMatch = text.match(/Model name:\s*([^\r\n]+)/i);
     if (cpuMatch) specs.cpu = cleanCpuName(cpuMatch[1]);
 
@@ -329,8 +379,12 @@ export function parseMyDevice(rawText: string, hints: MyDeviceHints = {}): Parse
     else if (memGMatch) specs.ramGB = normalizeRamGB(Number(memGMatch[1]));
     else if (memMiMatch) specs.ramGB = normalizeRamGB(Number(memMiMatch[1]) / 1024);
 
+    // Highest priority: real nvidia-smi output -> lspci -> unmasked WebGL fallback
+    const smiGpu = parseNvidiaSmiGpu(text);
     const lspciGpu = parseLspciGpu(text);
-    if (lspciGpu) {
+    if (smiGpu) {
+      specs.gpu = smiGpu;
+    } else if (lspciGpu) {
       specs.gpu = lspciGpu;
     } else if (webglGpu) {
       specs.gpu = webglGpu;

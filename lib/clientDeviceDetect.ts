@@ -1,217 +1,40 @@
 import { detectSiliconEntries } from "./benchmarks/siliconDb";
-import { cleanWebglRenderer } from "./parseMyDevice";
+import { cleanWebglRenderer, isMaskedOrGenericGpu } from "./parseMyDevice";
 
 export type ClientOsKind = "macos" | "windows" | "linux" | "android" | "ios" | "unknown";
 
+export const VERIFIED_DEVICE_STORAGE_KEY = "delta:verified-my-device:v1";
+
+export interface SavedVerifiedDevice {
+  displayName: string;
+  cpu: string | null;
+  gpu: string | null;
+  ramGB: number | null;
+  os: string;
+  savedAt: string;
+}
+
 export interface LiveDetectedHardware {
+  kind: "android_uach" | "webgl_gpu_only";
   badge: string;
   title: string;
   subtitle: string;
   query: string;
-  secondaryAction?: {
-    label: string;
-    query: string;
-  };
   tags: string[];
 }
 
 export interface DetectedClientEnv {
   os: ClientOsKind;
-  gpu: string | null;
+  gpu: string | null; // Strictly null when masked, virtual, or generic
+  gpuMasked: boolean; // True when browser returned a privacy-masked/virtual/generic WebGL string
   uaModel: string | null;
   cores: number | null;
   memoryGb: number | null;
+  statusBadge: string;
   ctaLabel: string;
   ctaSub: string;
-  directLaunchQuery: string | null; // Android UA-CH direct launch if exact model known
+  directLaunchQuery: string | null; // Android UA-CH exact model only
   liveCard: LiveDetectedHardware | null;
-}
-
-const SOFTWARE_RENDERER_RE = /swiftshader|llvmpipe|software\s*rasterizer|microsoft\s*basic\s*render|subzero|virgl/i;
-
-function isHardwareGpu(gpu: string | null): gpu is string {
-  return Boolean(gpu && gpu.trim() && !SOFTWARE_RENDERER_RE.test(gpu));
-}
-
-function mapCpuTierByCores(cores: number): { name: string; label: string } {
-  if (cores >= 24) return { name: "AMD Ryzen 9 9950X", label: `${cores}스레드 워크스테이션 체급` };
-  if (cores >= 16) return { name: "AMD Ryzen 7 7800X3D", label: `${cores}스레드 하이엔드 데스크톱 체급` };
-  if (cores >= 12) return { name: "AMD Ryzen 5 7500F", label: `${cores}스레드 표준 데스크톱 체급` };
-  return { name: "Intel Core i5-12400F", label: `${cores}스레드 실속 데스크톱 체급` };
-}
-
-function mapAndroidModel(uaModel: string): string {
-  const m = uaModel.trim();
-  if (/^SM-S938/i.test(m)) return "Samsung Galaxy S25 Ultra";
-  if (/^SM-S937/i.test(m)) return "Samsung Galaxy S25 Edge";
-  if (/^SM-S931/i.test(m)) return "Samsung Galaxy S25";
-  if (/^SM-S928/i.test(m)) return "Samsung Galaxy S24 Ultra";
-  return m;
-}
-
-/**
- * Pure synthesizer mapping real browser WebGL GPU + navigator.hardwareConcurrency + OS/UA-CH
- * into a 1st-priority live 1-click launch card for MyDeviceModal.
- */
-export function synthesizeLiveHardwareCard(env: {
-  os: ClientOsKind;
-  gpu: string | null;
-  uaModel: string | null;
-  cores: number | null;
-  memoryGb: number | null;
-}): LiveDetectedHardware | null {
-  const realGpu = isHardwareGpu(env.gpu) ? env.gpu : null;
-  const cores = typeof env.cores === "number" && env.cores >= 2 ? env.cores : null;
-  const tags: string[] = [];
-  if (env.os !== "unknown") tags.push(env.os.toUpperCase());
-  if (realGpu) tags.push(realGpu);
-  if (cores) tags.push(`${cores}스레드`);
-  if (env.memoryGb) tags.push(`${env.memoryGb}GB+ RAM`);
-
-  // 1. Android exact UA-CH model
-  if (env.os === "android" && env.uaModel) {
-    const mapped = mapAndroidModel(env.uaModel);
-    return {
-      badge: "감지된 내 사양 · 1순위",
-      title: mapped,
-      subtitle: `UA-CH 실기 모델(${env.uaModel}) 즉시 매핑`,
-      query: mapped,
-      tags: [env.uaModel, ...tags.filter((t) => t !== env.uaModel)],
-    };
-  }
-
-  // 2. Concrete WebGL GPU detected (RTX / RX / Apple M1~M4 / Intel Arc)
-  if (realGpu) {
-    // 2a. Discrete NVIDIA RTX / AMD RX / Intel Arc B-series
-    const { cpuOrSoc, gpu: matchedGpu } = detectSiliconEntries(realGpu);
-    if (matchedGpu) {
-      const shortGpu = matchedGpu.name.replace(/^NVIDIA\s+GeForce\s+|^AMD\s+Radeon\s+/i, "");
-      if (cores) {
-        const cpuTier = mapCpuTierByCores(cores);
-        const comboQuery = `${cpuTier.name} + ${matchedGpu.name}`;
-        return {
-          badge: "감지된 내 사양 · 1순위",
-          title: `${cpuTier.name.replace(/^AMD\s+|^Intel\s+/i, "")} + ${shortGpu}`,
-          subtitle: `WebGL 실측 GPU(${shortGpu}) + ${cpuTier.label} 자동 합성`,
-          query: comboQuery,
-          secondaryAction: {
-            label: `${shortGpu} 단품만 비교`,
-            query: matchedGpu.name,
-          },
-          tags,
-        };
-      }
-      return {
-        badge: "감지된 내 사양 · 1순위",
-        title: matchedGpu.name,
-        subtitle: `WebGL 실측 GPU(${shortGpu}) 1급 프로필 즉시 등판`,
-        query: matchedGpu.name,
-        tags,
-      };
-    }
-
-    // 2b. Apple Silicon M1~M4 detected directly via WebGL
-    if (cpuOrSoc && cpuOrSoc.kind === "apple_soc") {
-      const macMap: Record<string, string> = {
-        "apple-m4-max": "Apple Mac Studio (M4 Max)",
-        "apple-m4-pro": "Apple MacBook Pro 14 (M4 Pro, 2024)",
-        "apple-m4": "Apple MacBook Air 13 (M4, 2025)",
-        "apple-m3-max": "Apple MacBook Pro 14 (M4 Pro, 2024)",
-        "apple-m3-pro": "Apple MacBook Pro 14 (M4 Pro, 2024)",
-        "apple-m3": "Apple MacBook Air 13 (M3, 2024)",
-        "apple-m2": "Apple MacBook Air 13 (M2, 2022)",
-        "apple-m1": "Apple MacBook Air 13 (M1, 2020)",
-      };
-      const targetDevice = macMap[cpuOrSoc.id] ?? cpuOrSoc.name;
-      return {
-        badge: "감지된 내 사양 · 1순위",
-        title: targetDevice,
-        subtitle: `WebGL ${cpuOrSoc.name} 실리콘 감지 · 즉시 3D 착륙`,
-        query: targetDevice,
-        secondaryAction: {
-          label: `${cpuOrSoc.name} 칩셋 단품 보기`,
-          query: cpuOrSoc.name,
-        },
-        tags,
-      };
-    }
-
-    // 2c. Generic "Apple GPU" on macOS (Safari privacy mask) + cores tier
-    if (/apple\s*gpu/i.test(realGpu) && env.os === "macos") {
-      const targetDevice =
-        cores && cores >= 14
-          ? "Apple Mac Studio (M4 Max)"
-          : cores && cores >= 12
-          ? "Apple MacBook Pro 14 (M4 Pro, 2024)"
-          : cores && cores >= 10
-          ? "Apple MacBook Air 13 (M4, 2025)"
-          : "Apple MacBook Air 13 (M3, 2024)";
-      return {
-        badge: "감지된 내 사양 · 1순위",
-        title: targetDevice,
-        subtitle: `Apple Silicon${cores ? ` · ${cores}코어` : ""} 체급 자동 매핑`,
-        query: targetDevice,
-        tags,
-      };
-    }
-
-    // 2d. Intel Arc integrated / mobile GPU
-    if (/intel.*arc/i.test(realGpu)) {
-      return {
-        badge: "감지된 내 사양 · 1순위",
-        title: "Samsung Galaxy Book5 Pro 14 (Intel Arc 체급)",
-        subtitle: `WebGL ${realGpu}${cores ? ` · ${cores}스레드` : ""} 울트라북 체급 매핑`,
-        query: "Samsung Galaxy Book5 Pro 14",
-        tags,
-      };
-    }
-
-    // 2e. Other recognizable NVIDIA / Radeon GPU string not yet in SILICON_DB
-    if (/\b(rtx|gtx|radeon|rx\s*\d{3,4})\b/i.test(realGpu)) {
-      const cpuTier = cores ? mapCpuTierByCores(cores) : null;
-      const query = cpuTier ? `${cpuTier.name} + ${realGpu}` : realGpu;
-      return {
-        badge: "감지된 내 사양 · 1순위",
-        title: cpuTier ? `${cpuTier.name.replace(/^AMD\s+|^Intel\s+/i, "")} + ${realGpu}` : realGpu,
-        subtitle: `WebGL 실측 GPU(${realGpu}) 자동 합성`,
-        query,
-        tags,
-      };
-    }
-  }
-
-  // 3. Hardware concurrency fallback (e.g. Windows/Linux/macOS when WebGL is masked or software)
-  if (cores) {
-    if (env.os === "macos") {
-      const macTarget =
-        cores >= 14
-          ? "Apple Mac Studio (M4 Max)"
-          : cores >= 12
-          ? "Apple MacBook Pro 14 (M4 Pro, 2024)"
-          : cores >= 10
-          ? "Apple MacBook Air 13 (M4, 2025)"
-          : "Apple MacBook Air 13 (M3, 2024)";
-      return {
-        badge: "감지된 내 사양 · 1순위",
-        title: macTarget,
-        subtitle: `macOS ${cores}코어 체급 자동 매핑`,
-        query: macTarget,
-        tags,
-      };
-    }
-    if (env.os === "windows" || env.os === "linux") {
-      const cpuTier = mapCpuTierByCores(cores);
-      return {
-        badge: "감지된 내 사양 · 1순위",
-        title: `${cpuTier.name} (${cores}스레드 기준)`,
-        subtitle: `${env.os === "linux" ? "Linux" : "Windows"} ${cpuTier.label} 자동 매핑 · 정밀 사양은 하단 Ctrl+V`,
-        query: cpuTier.name,
-        tags,
-      };
-    }
-  }
-
-  return null;
 }
 
 interface NavigatorUAData {
@@ -219,7 +42,7 @@ interface NavigatorUAData {
   getHighEntropyValues?: (hints: string[]) => Promise<{ model?: string; platform?: string }>;
 }
 
-function readWebglRenderer(): string | null {
+function readRawWebglRenderer(): string | null {
   if (typeof document === "undefined") return null;
   try {
     const canvas = document.createElement("canvas");
@@ -228,7 +51,7 @@ function readWebglRenderer(): string | null {
     const ext = (gl as WebGLRenderingContext).getExtension("WEBGL_debug_renderer_info");
     if (!ext) return null;
     const raw = (gl as WebGLRenderingContext).getParameter(ext.UNMASKED_RENDERER_WEBGL);
-    return typeof raw === "string" ? cleanWebglRenderer(raw) : null;
+    return typeof raw === "string" && raw.trim() ? raw.trim() : null;
   } catch {
     return null;
   }
@@ -244,57 +67,153 @@ function detectOs(ua: string, platform?: string): ClientOsKind {
   return "unknown";
 }
 
+function mapAndroidModel(uaModel: string): string {
+  const m = uaModel.trim();
+  if (/^SM-S938/i.test(m)) return "Samsung Galaxy S25 Ultra";
+  if (/^SM-S937/i.test(m)) return "Samsung Galaxy S25 Edge";
+  if (/^SM-S931/i.test(m)) return "Samsung Galaxy S25";
+  if (/^SM-S928/i.test(m)) return "Samsung Galaxy S24 Ultra";
+  return m;
+}
+
+/**
+ * Zero-Guesswork Hardware Verifier:
+ * - NEVER guesses CPU models from `hardwareConcurrency` (e.g. 12T != Ryzen 5 7500F).
+ * - NEVER accepts Firefox privacy buckets (", or similar"), Safari "Apple GPU", or virtual renderers.
+ * - Allows direct mobile launch ONLY when Android UA-CH provides an exact model code.
+ * - Allows GPU-standalone auxiliary chip ONLY when WebGL exposes a 100% unmasked concrete GPU model.
+ */
+export function synthesizeLiveHardwareCard(env: {
+  os: ClientOsKind;
+  gpu: string | null;
+  uaModel: string | null;
+  cores: number | null;
+  memoryGb: number | null;
+}): LiveDetectedHardware | null {
+  // 1. Android exact UA-CH model code (genuine device identity)
+  if (env.os === "android" && env.uaModel && env.uaModel.trim()) {
+    const mapped = mapAndroidModel(env.uaModel);
+    return {
+      kind: "android_uach",
+      badge: "UA-CH 실기 모델 감지",
+      title: mapped,
+      subtitle: `안드로이드 실기 모델(${env.uaModel.trim()}) 즉시 3D 착륙`,
+      query: mapped,
+      tags: ["ANDROID", env.uaModel.trim()],
+    };
+  }
+
+  // 2. Unmasked, concrete WebGL GPU model ONLY (strictly GPU standalone — ZERO CPU guessing)
+  const verifiedGpu = cleanWebglRenderer(env.gpu);
+  if (!verifiedGpu || isMaskedOrGenericGpu(verifiedGpu)) {
+    return null;
+  }
+
+  const { cpuOrSoc, gpu: matchedGpu } = detectSiliconEntries(verifiedGpu);
+
+  if (matchedGpu) {
+    const shortGpu = matchedGpu.name.replace(/^NVIDIA\s+GeForce\s+|^AMD\s+Radeon\s+/i, "");
+    return {
+      kind: "webgl_gpu_only",
+      badge: "WebGL 실측 GPU 감지",
+      title: `WebGL 감지 그래픽카드 단품 보기: ${shortGpu}`,
+      subtitle: "CPU·RAM 포함 전체 PC 비교는 위 실측 복붙 사용",
+      query: matchedGpu.name,
+      tags: [shortGpu],
+    };
+  }
+
+  // Concrete Apple Silicon model exposed cleanly (e.g. "Apple M4 Max", NOT "Apple GPU" or "Apple M1, or similar")
+  if (cpuOrSoc && cpuOrSoc.kind === "apple_soc") {
+    return {
+      kind: "webgl_gpu_only",
+      badge: "WebGL 실리콘 감지",
+      title: `WebGL 감지 그래픽카드 단품 보기: ${cpuOrSoc.name}`,
+      subtitle: "CPU·RAM 포함 전체 기기 비교는 위 실측 복붙 사용",
+      query: cpuOrSoc.name,
+      tags: [cpuOrSoc.name],
+    };
+  }
+
+  // Other concrete discrete GPU model string with explicit model digits (never generic/masked)
+  if (/\b(?:RTX|GTX|RX|Arc\s+[AB])\s*\d{3,4}/i.test(verifiedGpu)) {
+    return {
+      kind: "webgl_gpu_only",
+      badge: "WebGL 실측 GPU 감지",
+      title: `WebGL 감지 그래픽카드 단품 보기: ${verifiedGpu}`,
+      subtitle: "CPU·RAM 포함 전체 PC 비교는 위 실측 복붙 사용",
+      query: verifiedGpu,
+      tags: [verifiedGpu],
+    };
+  }
+
+  return null;
+}
+
+export function buildStatusBadge(os: ClientOsKind, gpu: string | null, gpuMasked: boolean): string {
+  const osTag = os === "unknown" ? "BROWSER" : os.toUpperCase();
+  if (gpu) {
+    return `${osTag} · ${gpu}`;
+  }
+  if (gpuMasked || os === "linux" || os === "windows" || os === "macos") {
+    return `${osTag} · 브라우저 보안으로 GPU 모델 숨김 (실측 복붙 필요)`;
+  }
+  return `${osTag} · 100% 실측 복붙 지원`;
+}
+
 function buildCtaCopy(
   os: ClientOsKind,
   gpu: string | null,
   uaModel: string | null
 ): { ctaLabel: string; ctaSub: string; directLaunchQuery: string | null } {
   if (os === "android" && uaModel) {
-    const isGalaxy = /sm-|galaxy/i.test(uaModel);
+    const mapped = mapAndroidModel(uaModel);
     return {
-      ctaLabel: isGalaxy ? `내 갤럭시 (${uaModel}) 바로 띄우기` : `내 ${uaModel} 바로 띄우기`,
+      ctaLabel: `내 기기 바로 띄우기 · ${mapped}`,
       ctaSub: "모달 없이 즉시 3D 실측 좌표계에 착륙",
-      directLaunchQuery: uaModel,
+      directLaunchQuery: mapped,
     };
   }
   if (os === "android") {
     return {
-      ctaLabel: "지금 쓰는 내 갤럭시 · 안드로이드 바로 띄우기",
-      ctaSub: gpu ? `${gpu} 감지 · 원클릭 선택` : "원클릭 기기 선택 또는 사양 복붙",
+      ctaLabel: "지금 쓰는 내 갤럭시 · 안드로이드 띄우기",
+      ctaSub: "정확한 모델명 입력 또는 사양 복붙 (추측 0%)",
       directLaunchQuery: null,
     };
   }
   if (os === "ios") {
     return {
-      ctaLabel: "지금 쓰는 내 iPhone · iPad 바로 띄우기",
-      ctaSub: "애플 실리콘 모델 0.5초 원클릭 선택",
+      ctaLabel: "지금 쓰는 내 iPhone · iPad 띄우기",
+      ctaSub: "브라우저 보안으로 기기 숨김 · 모델 입력 또는 대표 기기 선택",
       directLaunchQuery: null,
     };
   }
   if (os === "macos") {
     return {
-      ctaLabel: "지금 쓰는 내 Mac 바로 띄우기",
-      ctaSub: gpu ? `${gpu} 감지 · MacBook · Mac Studio 원클릭` : "MacBook Air · Pro · Mac Studio 0.5초 선택",
+      ctaLabel: "지금 쓰는 내 Mac 실측 띄우기",
+      ctaSub: "시스템 정보 1초 Cmd+V · 추측 없이 100% 실측",
       directLaunchQuery: null,
     };
   }
   if (os === "windows") {
     return {
-      ctaLabel: gpu ? `내 PC (${gpu} 감지) 바로 띄우기` : "지금 쓰는 내 Windows PC 바로 띄우기",
-      ctaSub: gpu ? "실측 GPU 자동 결합 · 대표 CPU 원클릭 또는 복붙" : "설정 정보 Ctrl+V 1초 자동 인식",
+      ctaLabel: "지금 쓰는 내 Windows PC 실측 띄우기",
+      ctaSub: gpu
+        ? `${gpu} 감지 · 설정>정보 Ctrl+V로 CPU·RAM 100% 실측 결합`
+        : "내 PC 정보 3초 Ctrl+V · 추측 없이 100% 실측",
       directLaunchQuery: null,
     };
   }
   if (os === "linux") {
     return {
-      ctaLabel: gpu ? `내 Linux 워크스테이션 (${gpu}) 띄우기` : "내 Linux 워크스테이션 띄우기",
-      ctaSub: "lscpu / lspci 1초 복붙 또는 대표 사양 원클릭",
+      ctaLabel: "내 Linux PC 3초 실측 띄우기",
+      ctaSub: "터미널 명령어 복사 → Enter → Ctrl+V 즉시 3D 착륙 (추측 0%)",
       directLaunchQuery: null,
     };
   }
   return {
-    ctaLabel: "지금 쓰는 내 기기 바로 띄우기",
-    ctaSub: "OS · GPU 자동 감지 및 1초 사양 복붙",
+    ctaLabel: "지금 쓰는 내 기기 실측 띄우기",
+    ctaSub: "3초 OS 실측 복붙 · 추측 0%",
     directLaunchQuery: null,
   };
 }
@@ -304,18 +223,21 @@ export async function detectClientDeviceEnv(): Promise<DetectedClientEnv> {
     return {
       os: "unknown",
       gpu: null,
+      gpuMasked: false,
       uaModel: null,
       cores: null,
       memoryGb: null,
-      ctaLabel: "지금 쓰는 내 기기 바로 띄우기",
-      ctaSub: "OS · GPU 자동 감지 및 1초 사양 복붙",
+      statusBadge: "BROWSER · 100% 실측 복붙 지원",
+      ctaLabel: "지금 쓰는 내 기기 실측 띄우기",
+      ctaSub: "3초 OS 실측 복붙 · 추측 0%",
       directLaunchQuery: null,
       liveCard: null,
     };
   }
 
-  const rawGpu = readWebglRenderer();
-  const gpu = isHardwareGpu(rawGpu) ? rawGpu : null;
+  const rawWebgl = readRawWebglRenderer();
+  const gpu = cleanWebglRenderer(rawWebgl);
+  const gpuMasked = Boolean(rawWebgl && !gpu);
   const cores = typeof navigator.hardwareConcurrency === "number" ? navigator.hardwareConcurrency : null;
   const memoryGb =
     "deviceMemory" in navigator && typeof (navigator as Navigator & { deviceMemory?: number }).deviceMemory === "number"
@@ -341,17 +263,68 @@ export async function detectClientDeviceEnv(): Promise<DetectedClientEnv> {
 
   const os = detectOs(navigator.userAgent || "", uaPlatform);
   const { ctaLabel, ctaSub, directLaunchQuery } = buildCtaCopy(os, gpu, uaModel);
+  const statusBadge = buildStatusBadge(os, gpu, gpuMasked);
   const liveCard = synthesizeLiveHardwareCard({ os, gpu, uaModel, cores, memoryGb });
 
   return {
     os,
     gpu,
+    gpuMasked,
     uaModel,
     cores,
     memoryGb,
+    statusBadge,
     ctaLabel,
     ctaSub,
     directLaunchQuery,
     liveCard,
   };
+}
+
+export function loadSavedVerifiedDevice(): SavedVerifiedDevice | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(VERIFIED_DEVICE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedVerifiedDevice>;
+    if (!parsed || typeof parsed.displayName !== "string" || !parsed.displayName.trim()) {
+      return null;
+    }
+    // Reject any legacy polluted saved value containing ", or similar"
+    if (isMaskedOrGenericGpu(parsed.gpu ?? undefined) && parsed.gpu) {
+      parsed.gpu = null;
+    }
+    if (/,\s*or similar\b/i.test(parsed.displayName)) {
+      window.localStorage.removeItem(VERIFIED_DEVICE_STORAGE_KEY);
+      return null;
+    }
+    return {
+      displayName: parsed.displayName.trim(),
+      cpu: typeof parsed.cpu === "string" ? parsed.cpu : null,
+      gpu: typeof parsed.gpu === "string" ? parsed.gpu : null,
+      ramGB: typeof parsed.ramGB === "number" ? parsed.ramGB : null,
+      os: typeof parsed.os === "string" ? parsed.os : "unknown",
+      savedAt: typeof parsed.savedAt === "string" ? parsed.savedAt : new Date().toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveVerifiedDevice(device: SavedVerifiedDevice): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(VERIFIED_DEVICE_STORAGE_KEY, JSON.stringify(device));
+  } catch {
+    // Ignore storage quota/privacy mode failures
+  }
+}
+
+export function clearSavedVerifiedDevice(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(VERIFIED_DEVICE_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
 }

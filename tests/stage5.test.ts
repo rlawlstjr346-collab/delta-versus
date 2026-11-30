@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { POST as analyzePost } from "@/app/api/analyze/route";
 import { getCached, getLruCacheSize, MAX_LRU_ENTRIES, setCached } from "@/lib/cache";
-import { synthesizeLiveHardwareCard } from "@/lib/clientDeviceDetect";
+import { buildStatusBadge, synthesizeLiveHardwareCard } from "@/lib/clientDeviceDetect";
 import {
   buildAxisDomain,
   buildConstellationScene,
@@ -197,7 +197,45 @@ describe("5단계 심화 — 단품 CPU/GPU 1급 승격 · Perceptual 스케일 
     }
   });
 
-  it("WebGL GPU 및 스레드 감지 시 1순위 라이브 하드웨어 합성 카드를 정확히 생성한다", () => {
+  it("추정 0% 원칙: 마스킹 GPU('GTX 980, or similar' 등) 및 12T 스레드만으로 임의 CPU(7500F 등) 추측 합성을 절대 생성하지 않는다", () => {
+    // 1. Firefox/Zen masked GPU + 12 threads -> MUST return null (zero fake GPU, zero 7500F guessing)
+    const maskedCases = [
+      "NVIDIA GeForce GTX 980, or similar",
+      "AMD Radeon RX 5700, or similar",
+      "Intel(R) HD Graphics 400, or similar",
+      "Apple GPU",
+      "Google SwiftShader",
+    ];
+    for (const maskedGpu of maskedCases) {
+      const card = synthesizeLiveHardwareCard({
+        os: "linux",
+        gpu: maskedGpu,
+        uaModel: null,
+        cores: 12,
+        memoryGb: 32,
+      });
+      expect(card).toBeNull();
+    }
+
+    // 2. Thread-only (12T / 16T / 24T) with no GPU -> MUST return null (never guess 7500F / 7800X3D)
+    for (const cores of [8, 12, 16, 24]) {
+      const card = synthesizeLiveHardwareCard({
+        os: "windows",
+        gpu: null,
+        uaModel: null,
+        cores,
+        memoryGb: 16,
+      });
+      expect(card).toBeNull();
+    }
+
+    // 3. Honest status badge when GPU is masked (never leaks "GTX 980")
+    const badge = buildStatusBadge("linux", null, true);
+    expect(badge).toContain("LINUX");
+    expect(badge).toContain("GPU 모델 숨김");
+    expect(badge).not.toContain("GTX 980");
+
+    // 4. Unmasked concrete GPU (Chrome/Edge RTX 4070 Ti + 12T) -> GPU-only auxiliary chip ONLY (zero CPU guessing!)
     const rtxCard = synthesizeLiveHardwareCard({
       os: "windows",
       gpu: "NVIDIA GeForce RTX 4070 Ti",
@@ -206,39 +244,22 @@ describe("5단계 심화 — 단품 CPU/GPU 1급 승격 · Perceptual 스케일 
       memoryGb: 16,
     });
     expect(rtxCard).not.toBeNull();
-    expect(rtxCard?.query).toContain("7500F");
-    expect(rtxCard?.query).toContain("RTX 4070 Ti");
-    expect(rtxCard?.secondaryAction?.query).toBe("NVIDIA GeForce RTX 4070 Ti");
+    expect(rtxCard?.kind).toBe("webgl_gpu_only");
+    expect(rtxCard?.query).toBe("NVIDIA GeForce RTX 4070 Ti");
+    expect(rtxCard?.title).toContain("RTX 4070 Ti");
+    expect(rtxCard?.title).not.toContain("7500F");
+    expect(rtxCard?.query).not.toContain("7500F");
 
-    const rxCard = synthesizeLiveHardwareCard({
-      os: "windows",
-      gpu: "AMD Radeon RX 7800 XT",
-      uaModel: null,
-      cores: 16,
-      memoryGb: 32,
+    // 5. Android UA-CH exact model code -> direct launch allowed
+    const androidCard = synthesizeLiveHardwareCard({
+      os: "android",
+      gpu: null,
+      uaModel: "SM-S938N",
+      cores: 8,
+      memoryGb: 12,
     });
-    expect(rxCard?.query).toContain("7800X3D");
-    expect(rxCard?.query).toContain("RX 7800 XT");
-
-    const macCard = synthesizeLiveHardwareCard({
-      os: "macos",
-      gpu: "Apple M4",
-      uaModel: null,
-      cores: 10,
-      memoryGb: 16,
-    });
-    expect(macCard?.query).toBe("Apple MacBook Air 13 (M4, 2025)");
-
-    const swiftCard = synthesizeLiveHardwareCard({
-      os: "linux",
-      gpu: "Google SwiftShader",
-      uaModel: null,
-      cores: 16,
-      memoryGb: 16,
-    });
-    expect(swiftCard).not.toBeNull();
-    expect(swiftCard?.title).not.toContain("SwiftShader");
-    expect(swiftCard?.query).toContain("7800X3D");
+    expect(androidCard?.kind).toBe("android_uach");
+    expect(androidCard?.query).toBe("Samsung Galaxy S25 Ultra");
   });
 
   it("워커 안전 메모리 LRU 캐시는 최대 250건 상한을 지키며 forceRefresh 시 no-store 헤더를 반환한다", async () => {

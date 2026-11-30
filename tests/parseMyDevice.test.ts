@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseMyDevice, cleanWebglRenderer } from "@/lib/parseMyDevice";
+import { cleanWebglRenderer, isMaskedOrGenericGpu, parseMyDevice } from "@/lib/parseMyDevice";
 
 const WIN_EN = `Device specifications
 Device name	DESKTOP-7Q2K9LM
@@ -141,11 +141,57 @@ describe("parseMyDevice — Android UA-CH / 자연어", () => {
   });
 });
 
-describe("cleanWebglRenderer", () => {
+describe("cleanWebglRenderer & 마스킹 GPU 차단 + nvidia-smi 파싱", () => {
   it("Mac ANGLE Metal", () => {
     expect(cleanWebglRenderer("ANGLE (Apple, ANGLE Metal Renderer: Apple M4 Max, Unspecified Version)")).toBe("Apple M4 Max");
   });
   it("Intel/AMD", () => {
     expect(cleanWebglRenderer("ANGLE (AMD, AMD Radeon RX 7800 XT (0x0000747E) Direct3D11 vs_5_0 ps_5_0, D3D11)")).toBe("AMD Radeon RX 7800 XT");
+  });
+  it("Firefox 프라이버시 마스킹(', or similar'), Safari 'Apple GPU', 가상/포괄 렌더러는 전부 null 차단", () => {
+    const maskedSamples = [
+      "NVIDIA GeForce GTX 980, or similar",
+      "AMD Radeon RX 5700, or similar",
+      "Radeon HD 3200 Graphics, or similar",
+      "Intel(R) HD Graphics 400, or similar",
+      "Apple M1, or similar",
+      "Apple GPU",
+      "ANGLE (Apple, ANGLE Metal Renderer: Apple GPU, Unspecified Version)",
+      "Google SwiftShader",
+      "llvmpipe (LLVM 15.0.7, 256 bits)",
+      "VMware SVGA 3D",
+      "NVIDIA",
+      "Intel Graphics",
+      "Mesa",
+    ];
+    for (const sample of maskedSamples) {
+      expect(isMaskedOrGenericGpu(sample)).toBe(true);
+      expect(cleanWebglRenderer(sample)).toBeNull();
+    }
+    // Windows 설정 복붙 시에도 마스킹 GPU는 절대 병합되지 않음
+    const winWithFirefoxMask = parseMyDevice(WIN_KO, {
+      webglRenderer: "NVIDIA GeForce GTX 980, or similar",
+    });
+    expect(winWithFirefoxMask.specs.gpu).toBeNull();
+    expect(winWithFirefoxMask.displayName).not.toContain("GTX 980");
+  });
+  it("Linux lscpu + free -h + nvidia-smi 복합 출력에서 실제 CPU · NVIDIA GPU · RAM을 정확히 파싱", () => {
+    const linuxWithNvidiaSmi = `Architecture:             x86_64
+CPU(s):                   16
+Model name:               AMD Ryzen 7 9800X3D 8-Core Processor
+Mem:            31Gi       6.2Gi        19Gi       0.5Gi       5.8Gi        24Gi
+GPU_SMI: NVIDIA GeForce RTX 5070 Ti, 16303 MiB
+00:02.0 VGA compatible controller: Advanced Micro Devices, Inc. [AMD/ATI] Granite Ridge (rev c5)`;
+
+    const parsed = parseMyDevice(linuxWithNvidiaSmi, {
+      webglRenderer: "NVIDIA GeForce GTX 980, or similar",
+    });
+    expect(parsed.os).toBe("linux");
+    expect(parsed.specs.cpu).toBe("AMD Ryzen 7 9800X3D");
+    expect(parsed.specs.cpuCores).toBe(16);
+    expect(parsed.specs.gpu).toBe("NVIDIA GeForce RTX 5070 Ti");
+    expect(parsed.specs.ramGB).toBe(32);
+    expect(parsed.displayName).toBe("AMD Ryzen 7 9800X3D + NVIDIA GeForce RTX 5070 Ti 데스크톱");
+    expect(parsed.displayName).not.toContain("GTX 980");
   });
 });
