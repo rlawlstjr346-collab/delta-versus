@@ -18,7 +18,7 @@ import { SHOWCASE_CARDS, SHOWCASE_TABS } from "@/lib/showcase";
 import type { CompareResult, SingleResult } from "@/lib/types";
 
 describe("6단계 화이트 카드 UI — 자동완성 · 용어 툴팁 · 일상 체감 변환 · 개발자 용어 0% 검증", () => {
-  it("한글·영문 초성/짧은 검색어('맥북','아이폰','샤오신','갤럭시','xm','rtx','mpc')가 즉시 정식 모델과 카테고리를 반환한다", () => {
+  it("한글·영문 초성/짧은 검색어('맥북','아이폰','샤오신','갤럭시','로갈리','rtx','스팀덱')가 즉시 정식 모델과 카테고리를 반환한다", () => {
     const catalog = getAutocompleteCatalog();
     expect(catalog.length).toBeGreaterThanOrEqual(40);
 
@@ -27,9 +27,9 @@ describe("6단계 화이트 카드 UI — 자동완성 · 용어 툴팁 · 일�
       { q: "아이폰", expectMatch: /iPhone/i },
       { q: "샤오신", expectMatch: /Xiaoxin/i },
       { q: "갤럭시", expectMatch: /Galaxy/i },
-      { q: "xm", expectMatch: /WH-1000XM|WF-1000XM/i },
+      { q: "로갈리", expectMatch: /ROG Ally/i },
       { q: "rtx", expectMatch: /RTX/i },
-      { q: "mpc", expectMatch: /MPC/i },
+      { q: "스팀덱", expectMatch: /Steam Deck/i },
       { q: "맥북 m4", expectMatch: /MacBook.*M4/i },
       { q: "샤오신 2025", expectMatch: /Xiaoxin.*2025/i },
     ];
@@ -117,12 +117,12 @@ describe("6단계 화이트 카드 UI — 자동완성 · 용어 툴팁 · 일�
     expect(singleExp[0].tierLabels?.length).toBe(3);
   });
 
-  it("인기 비교 쇼케이스 6선과 KREAM 큐레이션 탭 4종이 완비되어 있다", () => {
+  it("인기 비교 쇼케이스 6선과 5대 성능 기기군 탭 4종이 완비되어 있다", () => {
     expect(SHOWCASE_TABS.map((t) => t.label)).toEqual([
       "전체",
-      "노트북·PC",
-      "스마트폰·태블릿",
-      "음향·악기·카메라",
+      "맥 · 노트북",
+      "스마트폰 · 태블릿",
+      "UMPC · PC부품",
     ]);
     expect(SHOWCASE_CARDS.length).toBe(6);
     for (const card of SHOWCASE_CARDS) {

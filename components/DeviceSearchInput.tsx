@@ -12,6 +12,8 @@ interface DeviceSearchInputProps {
   label: string;
   testId: string;
   inputRef?: React.RefObject<HTMLInputElement | null>;
+  variant?: "default" | "sticky";
+  dotTone?: "a" | "b" | "none";
 }
 
 export function DeviceSearchInput({
@@ -23,12 +25,17 @@ export function DeviceSearchInput({
   label,
   testId,
   inputRef,
+  variant = "default",
+  dotTone = "none",
 }: DeviceSearchInputProps) {
   const [open, setOpen] = useState(false);
+  const [edited, setEdited] = useState(false);
   const [activeIndex, setActiveIndex] = useState(-1);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const internalRef = useRef<HTMLInputElement | null>(null);
   const listboxId = useId();
 
+  const resolvedRef = inputRef ?? internalRef;
   const suggestions = useMemo(() => searchAutocompleteDevices(value, 8), [value]);
 
   useEffect(() => {
@@ -39,6 +46,7 @@ export function DeviceSearchInput({
     const onPointerDown = (e: MouseEvent) => {
       if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
         setOpen(false);
+        setEdited(false);
       }
     };
     document.addEventListener("mousedown", onPointerDown);
@@ -48,6 +56,7 @@ export function DeviceSearchInput({
   function commitOption(opt: AutocompleteOption) {
     onChange(opt.name);
     setOpen(false);
+    setEdited(false);
     setActiveIndex(-1);
     onSelectOption?.(opt);
   }
@@ -56,6 +65,7 @@ export function DeviceSearchInput({
     if (e.key === "ArrowDown") {
       if (!open && suggestions.length > 0) {
         setOpen(true);
+        setEdited(true);
       }
       if (suggestions.length > 0) {
         e.preventDefault();
@@ -74,6 +84,7 @@ export function DeviceSearchInput({
 
     if (e.key === "Escape") {
       setOpen(false);
+      setEdited(false);
       setActiveIndex(-1);
       return;
     }
@@ -85,6 +96,7 @@ export function DeviceSearchInput({
         return;
       }
       setOpen(false);
+      setEdited(false);
       if (onSubmitEnter) {
         e.preventDefault();
         onSubmitEnter();
@@ -92,27 +104,54 @@ export function DeviceSearchInput({
     }
   }
 
-  const showDropdown = open && value.trim().length > 0 && suggestions.length > 0;
+  const showDropdown =
+    open &&
+    (variant === "default" || edited) &&
+    value.trim().length > 0 &&
+    suggestions.length > 0;
 
   return (
-    <div className="dsi-wrap" ref={wrapRef}>
-      <label className="dsi-label" htmlFor={`${listboxId}-input`}>
-        {label}
-      </label>
+    <div
+      className={`dsi-wrap ${variant === "sticky" ? "is-sticky" : ""}`}
+      ref={wrapRef}
+    >
+      {variant === "default" && (
+        <label className="dsi-label" htmlFor={`${listboxId}-input`}>
+          {label}
+        </label>
+      )}
       <div className={`dsi-field ${open ? "is-focused" : ""}`}>
-        <span className="dsi-search-icon" aria-hidden="true">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round">
-            <circle cx="11" cy="11" r="7.5" />
-            <path d="m20 20-3.8-3.8" />
-          </svg>
-        </span>
+        {dotTone !== "none" ? (
+          <span
+            className={`dsi-slot-dot ${dotTone === "b" ? "dot-b" : "dot-a"}`}
+            aria-hidden="true"
+          />
+        ) : (
+          <span className="dsi-search-icon" aria-hidden="true">
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.75"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <circle cx="11" cy="11" r="7.5" />
+              <path d="m20 20-3.8-3.8" />
+            </svg>
+          </span>
+        )}
+
         <input
           id={`${listboxId}-input`}
-          ref={inputRef}
+          ref={resolvedRef}
           type="text"
           className="dsi-input"
           value={value}
           placeholder={placeholder}
+          aria-label={label}
           autoComplete="off"
           role="combobox"
           aria-expanded={showDropdown}
@@ -121,14 +160,21 @@ export function DeviceSearchInput({
           aria-activedescendant={
             showDropdown && activeIndex >= 0 ? `${listboxId}-opt-${activeIndex}` : undefined
           }
-          onFocus={() => setOpen(true)}
+          onFocus={(e) => {
+            setOpen(true);
+            if (variant === "sticky" && value.trim().length > 0) {
+              e.currentTarget.select();
+            }
+          }}
           onChange={(e) => {
             onChange(e.target.value);
+            setEdited(true);
             setOpen(true);
           }}
           onKeyDown={handleKeyDown}
           data-testid={testId}
         />
+
         {value.length > 0 && (
           <button
             type="button"
@@ -136,11 +182,20 @@ export function DeviceSearchInput({
             aria-label={`${label} 지우기`}
             onClick={() => {
               onChange("");
-              setOpen(false);
-              inputRef?.current?.focus();
+              setEdited(true);
+              setOpen(true);
+              resolvedRef.current?.focus();
             }}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+            >
               <path d="M18 6 6 18M6 6l12 12" />
             </svg>
           </button>
@@ -163,7 +218,6 @@ export function DeviceSearchInput({
               aria-selected={idx === activeIndex}
               className={`dsi-option ${idx === activeIndex ? "is-active" : ""}`}
               onMouseDown={(e) => {
-                // Prevent input blur before selection commits
                 e.preventDefault();
                 commitOption(opt);
               }}

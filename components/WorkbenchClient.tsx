@@ -218,7 +218,7 @@ export function WorkbenchClient(_props: WorkbenchClientProps) {
 
   return (
     <div className="page-shell">
-      {/* Minimal Clean White Top Navigation */}
+      {/* Slim 56px Solid #FFFFFF Top Header (Left DELTA. | Right Prominent [내 기기 스펙 검증]) */}
       <header className="site-header">
         <div className="site-wrap site-header-inner">
           <button
@@ -230,178 +230,175 @@ export function WorkbenchClient(_props: WorkbenchClientProps) {
             DELTA<span className="site-brand-dot">.</span>
           </button>
 
-          {result && (
-            <button type="button" className="btn-soft btn-xs" onClick={handleResetHome}>
-              인기 비교 보기
-            </button>
-          )}
+          <button
+            type="button"
+            className={`header-verify-btn ${savedDevice ? "has-saved" : ""}`}
+            onClick={() => setModalOpen(true)}
+            title={savedDevice ? `저장된 내 기기: ${savedDevice.displayName}` : "내 PC·노트북 스펙 검증"}
+            data-testid="open-my-device-modal"
+          >
+            {savedDevice && <span className="header-verify-dot" aria-hidden="true" />}
+            <span>내 기기 스펙 검증</span>
+          </button>
         </div>
       </header>
 
-      <main className="site-wrap site-main" data-testid={result ? "result-workspace" : "home-landing"}>
-        {/* Home Headline (only shown before search) */}
-        {!result && !loading && (
-          <section className="home-hero">
-            <h1 className="home-hero-title">
-              바꾸면 얼마나 달라질까,
-              <br />
-              기기 체감 차이를 한눈에 비교하세요
-            </h1>
-            <p className="home-hero-sub">
-              노트북·스마트폰·태블릿부터 그래픽카드·헤드폰·카메라까지, 어려운 점수 대신 쉬운 말로 정리해 드립니다.
-            </p>
-          </section>
-        )}
-
-        {/* Dual Search Bar Card (Always cleanly accessible at top) */}
-        <section className={`clarity-card search-card ${result ? "is-compact" : ""}`} aria-label="기기 검색 및 비교">
-          <form className="dual-search-form" onSubmit={handleFormSubmit}>
-            <div className="dual-search-row">
-              <div className="dual-slot">
-                <DeviceSearchInput
-                  value={inputA}
-                  onChange={setInputA}
-                  onSelectOption={(opt) => {
-                    if (inputB.trim()) {
-                      runAnalyze(opt.name, inputB, regionSku);
-                    }
-                  }}
-                  onSubmitEnter={() => handleFormSubmit()}
-                  placeholder="지금 쓰는 기기 (예: 맥북 에어 M1)"
-                  label="지금 쓰는 기기"
-                  testId="input-a"
-                  inputRef={inputARef}
-                />
-                <div className="slot-helper-row">
-                  <button
-                    type="button"
-                    className="helper-text-btn"
-                    onClick={() => setModalOpen(true)}
-                    data-testid="open-my-device-modal"
-                  >
-                    내 컴퓨터 사양 붙여넣기로 찾기
-                  </button>
-                  {savedDevice && (
-                    <button
-                      type="button"
-                      className="helper-saved-chip"
-                      onClick={() => setInputA(savedDevice.displayName)}
-                    >
-                      저장됨: {savedDevice.displayName}
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <button
-                type="button"
-                className="swap-circle-btn"
-                onClick={handleSwapInputs}
-                aria-label="두 기기 자리 바꾸기"
-                title="두 기기 자리 바꾸기"
-                data-testid="swap-inputs-btn"
-              >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M7 16V4m0 0L3 8m4-4 4 4M17 8v12m0 0 4-4m-4 4-4-4" />
-                </svg>
-              </button>
-
-              <div className="dual-slot">
-                <DeviceSearchInput
-                  value={inputB}
-                  onChange={setInputB}
-                  onSelectOption={(opt) => {
-                    if (inputA.trim()) {
-                      runAnalyze(inputA, opt.name, regionSku);
-                    }
-                  }}
-                  onSubmitEnter={() => handleFormSubmit()}
-                  placeholder="비교할 기기 (비워두면 단독 상세 보기)"
-                  label="비교할 기기"
-                  testId="input-b"
-                  inputRef={inputBRef}
-                />
-              </div>
-
-              <button
-                type="submit"
-                className="btn-solid search-submit-btn"
-                disabled={loading}
-                data-testid="submit-analyze"
-              >
-                {loading ? "불러오는 중..." : submitLabel}
-              </button>
-            </div>
-          </form>
-
-          {error && (
-            <div className="search-error-banner" role="alert">
+      <main className="site-main" data-testid={result ? "result-workspace" : "home-landing"}>
+        {error && (
+          <div className="site-wrap">
+            <div className="error-strip" role="alert">
               <span>{error}</span>
-              <button type="button" className="btn-soft btn-xs" onClick={() => setError(null)}>
+              <button type="button" className="btn-outline btn-xs" onClick={() => setError(null)}>
                 닫기
               </button>
             </div>
-          )}
-        </section>
+          </div>
+        )}
 
         {/* Loading State */}
         {loading && !result && (
-          <section className="clarity-card loading-card" aria-live="polite">
-            <span className="loading-spinner" aria-hidden="true" />
-            <div>
-              <strong className="loading-title">기기 스펙과 체감 데이터를 정리하고 있습니다</strong>
-              <p className="loading-sub">잠시만 기다려 주세요.</p>
-            </div>
-          </section>
+          <div className="site-wrap">
+            <section className="loading-strip" aria-live="polite">
+              <span className="loading-spinner" aria-hidden="true" />
+              <span className="loading-text">스펙과 벤치마크 데이터를 불러오고 있습니다...</span>
+            </section>
+          </div>
         )}
 
-        {/* Initial Home Showcase: 6 Curated Popular Comparisons + KREAM Curation Tabs */}
+        {/* ====================================================================
+            HOME (/): Minimal Apple Compare Selector + 1-Line Popular List
+           ==================================================================== */}
         {!result && !loading && (
-          <section className="showcase-section" aria-label="인기 비교 모음" data-testid="showcase-section">
-            <div className="showcase-head">
-              <h2 className="showcase-title">가장 많이 비교하는 인기 조합</h2>
-              <div className="curation-tabs" role="tablist" aria-label="카테고리 필터">
-                {SHOWCASE_TABS.map((tab) => (
+          <div className="site-wrap home-sheet">
+            {/* Compact Centered Apple Compare 2-Column Selector (No Giant Banner Copy) */}
+            <section className="home-selector-section" aria-label="기기 비교 검색">
+              <div className="home-selector-head">
+                <h1 className="home-title">기기 스펙 비교</h1>
+                <p className="home-meta">
+                  Mac · Windows 노트북·PC부품 · 스마트폰 · 태블릿 · UMPC
+                </p>
+              </div>
+
+              <form className="home-search-form" onSubmit={handleFormSubmit}>
+                <div className="home-search-grid">
+                  <div className="home-slot">
+                    <DeviceSearchInput
+                      value={inputA}
+                      onChange={setInputA}
+                      onSelectOption={(opt) => {
+                        if (inputB.trim()) {
+                          runAnalyze(opt.name, inputB, regionSku);
+                        }
+                      }}
+                      onSubmitEnter={() => handleFormSubmit()}
+                      placeholder="기준 기기 검색 (예: 맥북 에어 M1)"
+                      label="기준 기기"
+                      testId="input-a"
+                      inputRef={inputARef}
+                    />
+                    {savedDevice && (
+                      <button
+                        type="button"
+                        className="saved-quick-link"
+                        onClick={() => setInputA(savedDevice.displayName)}
+                      >
+                        내 기기 입력: {savedDevice.displayName}
+                      </button>
+                    )}
+                  </div>
+
                   <button
-                    key={tab.id}
                     type="button"
-                    role="tab"
-                    aria-selected={showcaseTab === tab.id}
-                    className={`curation-pill ${showcaseTab === tab.id ? "is-active" : ""}`}
-                    onClick={() => setShowcaseTab(tab.id)}
-                    data-testid={`showcase-tab-${tab.id}`}
+                    className="home-swap-btn"
+                    onClick={handleSwapInputs}
+                    aria-label="두 기기 자리 바꾸기"
+                    title="두 기기 자리 바꾸기"
+                    data-testid="swap-inputs-btn"
                   >
-                    {tab.label}
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M7 16V4m0 0L3 8m4-4 4 4M17 8v12m0 0 4-4m-4 4-4-4" />
+                    </svg>
+                  </button>
+
+                  <div className="home-slot">
+                    <DeviceSearchInput
+                      value={inputB}
+                      onChange={setInputB}
+                      onSelectOption={(opt) => {
+                        if (inputA.trim()) {
+                          runAnalyze(inputA, opt.name, regionSku);
+                        }
+                      }}
+                      onSubmitEnter={() => handleFormSubmit()}
+                      placeholder="비교할 기기 검색 (비워두면 단독 조회)"
+                      label="비교할 기기"
+                      testId="input-b"
+                      inputRef={inputBRef}
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    className="btn-ink home-submit-btn"
+                    disabled={loading}
+                    data-testid="submit-analyze"
+                  >
+                    {loading ? "불러오는 중..." : submitLabel}
+                  </button>
+                </div>
+              </form>
+            </section>
+
+            {/* Minimal 1-Line Popular Comparisons Separated by 1px #E5E5EA Hairlines */}
+            <section className="popular-section" aria-label="인기 비교" data-testid="showcase-section">
+              <div className="popular-head">
+                <h2 className="popular-title">인기 비교</h2>
+                <div className="domain-tabs" role="tablist" aria-label="기기군 필터">
+                  {SHOWCASE_TABS.map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={showcaseTab === tab.id}
+                      className={`ac-pill ${showcaseTab === tab.id ? "is-active" : ""}`}
+                      onClick={() => setShowcaseTab(tab.id)}
+                      data-testid={`showcase-tab-${tab.id}`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="popular-list">
+                {filteredShowcase.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="popular-row"
+                    onClick={() =>
+                      runAnalyze(item.inputA, item.inputB, item.regionSku ?? "kr_official")
+                    }
+                    data-testid={`showcase-card-${item.id}`}
+                  >
+                    <div className="popular-row-left">
+                      <span className="popular-cat">{item.categoryTag}</span>
+                      <span className="popular-pair">{item.title}</span>
+                    </div>
+                    <div className="popular-row-right">
+                      <span className="popular-metric tabular">{item.previewBadge}</span>
+                      <span className="popular-arrow" aria-hidden="true">→</span>
+                    </div>
                   </button>
                 ))}
               </div>
-            </div>
-
-            <div className="showcase-grid">
-              {filteredShowcase.map((card) => (
-                <button
-                  key={card.id}
-                  type="button"
-                  className="clarity-card showcase-card"
-                  onClick={() =>
-                    runAnalyze(card.inputA, card.inputB, card.regionSku ?? "kr_official")
-                  }
-                  data-testid={`showcase-card-${card.id}`}
-                >
-                  <div className="sc-top">
-                    <span className="sc-cat">{card.categoryTag}</span>
-                    <span className="sc-arrow" aria-hidden="true">→</span>
-                  </div>
-                  <h3 className="sc-title">{card.title}</h3>
-                  <p className="sc-sub">{card.subtitle}</p>
-                  <div className="sc-badge tabular">{card.previewBadge}</div>
-                </button>
-              ))}
-            </div>
-          </section>
+            </section>
+          </div>
         )}
 
-        {/* 4-Tier Apple Compare x Toss Result View */}
+        {/* ====================================================================
+            RESULT VIEW: Apple Compare Sticky Header + Full-Width 3D + 2-Col Sheet
+           ==================================================================== */}
         {result && (
           <ResultView
             result={result}
@@ -426,7 +423,9 @@ export function WorkbenchClient(_props: WorkbenchClientProps) {
         onClose={() => setModalOpen(false)}
         onApply={(name) => {
           setInputA(name);
-          if (inputB.trim()) {
+          if (result && result.mode === "compare") {
+            runAnalyze(name, result.b.device.name, regionSku);
+          } else if (inputB.trim()) {
             runAnalyze(name, inputB, regionSku);
           } else {
             runAnalyze(name, "", regionSku);

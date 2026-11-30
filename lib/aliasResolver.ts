@@ -556,12 +556,46 @@ const ALIAS_RULES: AliasRule[] = [
   {
     canonicalName: "Valve Steam Deck OLED",
     siliconHint: "AMD Custom APU 6nm (Sephiroth)",
-    aliases: ["스팀덱 oled", "스팀덱 올레드", "steam deck oled", "valve steam deck oled"],
+    aliases: ["스팀덱 oled", "스팀덱 올레드", "스팀덱", "steam deck oled", "steam deck", "valve steam deck oled"],
   },
   {
     canonicalName: "ASUS ROG Ally X",
     siliconHint: "AMD Ryzen Z1 Extreme",
-    aliases: ["rog ally x", "로그 앨라이 x", "로그앨라이 x", "asus rog ally x", "ally x"],
+    aliases: ["rog ally x", "로그 앨라이 x", "로그앨라이 x", "로갈리 x", "로갈리x", "asus rog ally x", "ally x"],
+  },
+  {
+    canonicalName: "ASUS ROG Ally",
+    siliconHint: "AMD Ryzen Z1 Extreme",
+    aliases: ["rog ally", "로그 앨라이", "로그앨라이", "로갈리", "로갈리 1세대", "asus rog ally"],
+  },
+  {
+    canonicalName: "Lenovo Legion Go",
+    siliconHint: "AMD Ryzen Z1 Extreme",
+    aliases: ["legion go", "lenovo legion go", "리전 고", "리전고", "레노버 리전 고"],
+  },
+  {
+    canonicalName: "Lenovo Legion Go S",
+    siliconHint: "AMD Ryzen Z2 Go",
+    aliases: ["legion go s", "lenovo legion go s", "리전 고 s", "리전고 s", "레노버 리전 고 s"],
+  },
+  {
+    canonicalName: "MSI Claw 8 AI+",
+    siliconHint: "Intel Core Ultra 7 258V",
+    aliases: ["msi claw 8 ai+", "msi claw 8", "claw 8 ai+", "claw 8", "클로 8", "msi 클로 8", "클로 8 ai+"],
+  },
+  {
+    canonicalName: "GPD WIN Mini HX 370",
+    siliconHint: "AMD Ryzen AI 9 HX 370",
+    aliases: [
+      "gpd win mini hx 370",
+      "gpd win mini 2025",
+      "gpd win mini",
+      "gpd 윈미니",
+      "gpd 윈 미니",
+      "윈미니 hx 370",
+      "윈미니 2025",
+      "윈미니",
+    ],
   },
   {
     canonicalName: "Nintendo Switch 2",

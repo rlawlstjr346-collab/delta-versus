@@ -1,6 +1,6 @@
 import type { RegionSku } from "./types";
 
-export type ShowcaseTabId = "all" | "laptop_pc" | "mobile_tablet" | "audio_gear";
+export type ShowcaseTabId = "all" | "mac_laptop" | "phone_tablet" | "umpc_pc";
 
 export interface ShowcaseTab {
   id: ShowcaseTabId;
@@ -12,7 +12,6 @@ export interface ShowcaseCardItem {
   tab: Exclude<ShowcaseTabId, "all">;
   categoryTag: string;
   title: string;
-  subtitle: string;
   previewBadge: string;
   inputA: string;
   inputB: string;
@@ -21,71 +20,65 @@ export interface ShowcaseCardItem {
 
 export const SHOWCASE_TABS: ShowcaseTab[] = [
   { id: "all", label: "전체" },
-  { id: "laptop_pc", label: "노트북·PC" },
-  { id: "mobile_tablet", label: "스마트폰·태블릿" },
-  { id: "audio_gear", label: "음향·악기·카메라" },
+  { id: "mac_laptop", label: "맥 · 노트북" },
+  { id: "phone_tablet", label: "스마트폰 · 태블릿" },
+  { id: "umpc_pc", label: "UMPC · PC부품" },
 ];
 
 export const SHOWCASE_CARDS: ShowcaseCardItem[] = [
   {
+    id: "macbook-air-m1-pro-m4",
+    tab: "mac_laptop",
+    categoryTag: "Mac",
+    title: "MacBook Air M1 vs MacBook Pro 14 M4",
+    previewBadge: "멀티 1.8× · 밝기 +588 nits",
+    inputA: "Apple MacBook Air 13 (M1, 2020)",
+    inputB: "Apple MacBook Pro 14 (M4, 2024)",
+  },
+  {
     id: "macbook-air-m1-m4",
-    tab: "laptop_pc",
-    categoryTag: "노트북",
-    title: "맥북 에어 M1 vs M4",
-    subtitle: "4년 만의 세대 교체, 실제로 얼마나 빨라졌을까",
-    previewBadge: "무거운 작업 1.8배 · 무게 -50g",
+    tab: "mac_laptop",
+    categoryTag: "Mac",
+    title: "MacBook Air M1 vs M4",
+    previewBadge: "멀티 1.8× · 무게 -50g",
     inputA: "Apple MacBook Air 13 (M1, 2020)",
     inputB: "Apple MacBook Air 13 (M4, 2025)",
   },
   {
+    id: "iphone-13pro-16pro",
+    tab: "phone_tablet",
+    categoryTag: "스마트폰",
+    title: "iPhone 13 Pro vs 16 Pro",
+    previewBadge: "멀티 1.6× · 120Hz",
+    inputA: "Apple iPhone 13 Pro",
+    inputB: "Apple iPhone 16 Pro",
+  },
+  {
     id: "xiaoxin-2023-2025",
-    tab: "mobile_tablet",
+    tab: "phone_tablet",
     categoryTag: "태블릿",
     title: "샤오신패드 프로 2023 vs 2025",
-    subtitle: "30만원대 가성비 대화면 태블릿 세대 비교",
-    previewBadge: "성능 1.6배 · 45W 고속충전",
+    previewBadge: "성능 1.6× · 45W 충전",
     inputA: "Lenovo Xiaoxin Pad Pro 12.7 2023",
     inputB: "Lenovo Xiaoxin Pad Pro 12.7 2025",
     regionSku: "cn_import",
   },
   {
-    id: "sony-xm5-xm6",
-    tab: "audio_gear",
-    categoryTag: "헤드폰",
-    title: "WH-1000XM5 vs XM6",
-    subtitle: "소니 플래그십 노이즈 캔슬링 헤드폰 비교",
-    previewBadge: "접이식 폴딩 부활 · 12마이크",
-    inputA: "Sony WH-1000XM5",
-    inputB: "Sony WH-1000XM6",
+    id: "rog-ally-x-steam-deck",
+    tab: "umpc_pc",
+    categoryTag: "UMPC",
+    title: "ASUS ROG Ally X vs Steam Deck OLED",
+    previewBadge: "그래픽 1.8× · 80Wh vs OLED",
+    inputA: "ASUS ROG Ally X",
+    inputB: "Valve Steam Deck OLED",
   },
   {
     id: "rtx-4070s-5070",
-    tab: "laptop_pc",
-    categoryTag: "그래픽카드",
+    tab: "umpc_pc",
+    categoryTag: "GPU",
     title: "RTX 4070 Super vs RTX 5070",
-    subtitle: "QHD 게이밍 인기 그래픽카드 세대 비교",
-    previewBadge: "차세대 아키텍처 · 12GB VRAM",
+    previewBadge: "12GB GDDR7 · 대역폭 1.3×",
     inputA: "NVIDIA GeForce RTX 4070 Super",
     inputB: "NVIDIA GeForce RTX 5070",
-  },
-  {
-    id: "iphone-13pro-16pro",
-    tab: "mobile_tablet",
-    categoryTag: "스마트폰",
-    title: "아이폰 13 프로 vs 16 프로",
-    subtitle: "3세대 업그레이드 체감 속도·화면·무게 차이",
-    previewBadge: "작업 속도 1.6배 · 티타늄 경량",
-    inputA: "Apple iPhone 13 Pro",
-    inputB: "Apple iPhone 16 Pro",
-  },
-  {
-    id: "mpc-live-2-3",
-    tab: "audio_gear",
-    categoryTag: "악기·샘플러",
-    title: "Akai MPC Live II vs III",
-    subtitle: "스탠드얼론 그루브박스 세대 업그레이드",
-    previewBadge: "메모리 4배 · 16스텝 시퀀서",
-    inputA: "Akai MPC Live II",
-    inputB: "Akai MPC Live III",
   },
 ];

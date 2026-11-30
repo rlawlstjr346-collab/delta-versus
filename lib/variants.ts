@@ -82,14 +82,14 @@ const RTX_5070_TRIMS: ModelTrimOption[] = [
   { label: "RTX 5080", query: "NVIDIA GeForce RTX 5080" },
 ];
 
-const SONY_XM_TRIMS: ModelTrimOption[] = [
-  { label: "WH-1000XM5", query: "Sony WH-1000XM5" },
-  { label: "WH-1000XM6", query: "Sony WH-1000XM6" },
-];
-
-const MPC_TRIMS: ModelTrimOption[] = [
-  { label: "MPC Live II", query: "Akai MPC Live II" },
-  { label: "MPC Live III", query: "Akai MPC Live III" },
+const UMPC_TRIMS: ModelTrimOption[] = [
+  { label: "Steam Deck OLED", query: "Valve Steam Deck OLED" },
+  { label: "ROG Ally", query: "ASUS ROG Ally" },
+  { label: "ROG Ally X", query: "ASUS ROG Ally X" },
+  { label: "Legion Go", query: "Lenovo Legion Go" },
+  { label: "Legion Go S", query: "Lenovo Legion Go S" },
+  { label: "Claw 8 AI+", query: "MSI Claw 8 AI+" },
+  { label: "WIN Mini HX 370", query: "GPD WIN Mini HX 370" },
 ];
 
 const DEVICE_VARIANT_MAP: Record<string, DeviceVariantConfig> = {
@@ -908,26 +908,180 @@ const DEVICE_VARIANT_MAP: Record<string, DeviceVariantConfig> = {
     ],
   },
 
-  // ---------------- Audio & Instruments ----------------
-  "Sony WH-1000XM5": {
-    familyLabel: "소니 WH-1000XM 시리즈",
-    modelTrims: SONY_XM_TRIMS,
-    skuOptions: [],
+  // ---------------- UMPC / Handheld ----------------
+  "Valve Steam Deck OLED": {
+    familyLabel: "UMPC 라인업",
+    modelTrims: UMPC_TRIMS,
+    skuOptions: [
+      {
+        id: "16g-512g",
+        label: "16GB · 512GB",
+        ramGb: 16,
+        storageGb: 512,
+        priceNew: "신품 약 83.9만원",
+        priceUsed: "중고 약 64~74만원",
+        workloadNote: "7.4형 90Hz OLED · SteamOS 최적화",
+        identSummary: "출시가 83.9만원 · 6nm 4코어 APU · 50Wh · 640g",
+        marketQuery: "스팀덱 OLED 512GB",
+      },
+      {
+        id: "16g-1t",
+        label: "16GB · 1TB (저반사)",
+        ramGb: 16,
+        storageGb: 1024,
+        priceNew: "신품 약 98.9만원",
+        priceUsed: "중고 약 76~86만원",
+        workloadNote: "1TB + 안티글레어 에칭 글라스",
+        identSummary: "출시가 98.9만원 · 6nm 4코어 APU · 50Wh · 640g",
+        marketQuery: "스팀덱 OLED 1TB",
+      },
+    ],
   },
-  "Sony WH-1000XM6": {
-    familyLabel: "소니 WH-1000XM 시리즈",
-    modelTrims: SONY_XM_TRIMS,
-    skuOptions: [],
+  "ASUS ROG Ally X": {
+    familyLabel: "UMPC 라인업",
+    modelTrims: UMPC_TRIMS,
+    skuOptions: [
+      {
+        id: "24g-1t",
+        label: "24GB · 1TB",
+        ramGb: 24,
+        storageGb: 1024,
+        priceNew: "신품 약 119.9만원",
+        priceUsed: "중고 약 92~105만원",
+        workloadNote: "24GB RAM · 80Wh 대용량 배터리",
+        identSummary: "출시가 119.9만원 · Ryzen Z1 Extreme · 80Wh · 678g",
+        marketQuery: "ROG Ally X 1TB",
+      },
+      {
+        id: "24g-2t",
+        label: "24GB · 2TB",
+        ramGb: 24,
+        storageGb: 2048,
+        priceNew: "신품 약 134만원",
+        priceUsed: "중고 약 102~116만원",
+        workloadNote: "2TB SSD 확장 매물 기준",
+        identSummary: "출시가 134만원 · Ryzen Z1 Extreme · 80Wh · 678g",
+        marketQuery: "ROG Ally X 2TB",
+      },
+    ],
   },
-  "Akai MPC Live II": {
-    familyLabel: "Akai MPC Live 시리즈",
-    modelTrims: MPC_TRIMS,
-    skuOptions: [],
+  "ASUS ROG Ally": {
+    familyLabel: "UMPC 라인업",
+    modelTrims: UMPC_TRIMS,
+    skuOptions: [
+      {
+        id: "16g-512g",
+        label: "16GB · 512GB (Z1E)",
+        ramGb: 16,
+        storageGb: 512,
+        priceNew: "신품 약 99.9만원",
+        priceUsed: "중고 약 48~58만원",
+        workloadNote: "608g 경량 · Z1 Extreme 중고 가성비",
+        identSummary: "출시가 99.9만원 · Ryzen Z1 Extreme · 40Wh · 608g",
+        marketQuery: "ROG Ally Z1 Extreme",
+      },
+    ],
   },
-  "Akai MPC Live III": {
-    familyLabel: "Akai MPC Live 시리즈",
-    modelTrims: MPC_TRIMS,
-    skuOptions: [],
+  "Lenovo Legion Go": {
+    familyLabel: "UMPC 라인업",
+    modelTrims: UMPC_TRIMS,
+    skuOptions: [
+      {
+        id: "16g-512g",
+        label: "16GB · 512GB",
+        ramGb: 16,
+        storageGb: 512,
+        priceNew: "신품 약 109.9만원",
+        priceUsed: "중고 약 62~72만원",
+        workloadNote: "8.8형 144Hz 대화면 · 탈착식 패드",
+        identSummary: "출시가 109.9만원 · Ryzen Z1 Extreme · 49.2Wh · 854g",
+        marketQuery: "리전 고 512GB",
+      },
+      {
+        id: "16g-1t",
+        label: "16GB · 1TB",
+        ramGb: 16,
+        storageGb: 1024,
+        priceNew: "신품 약 119.9만원",
+        priceUsed: "중고 약 70~82만원",
+        workloadNote: "1TB 저장공간 여유",
+        identSummary: "출시가 119.9만원 · Ryzen Z1 Extreme · 49.2Wh · 854g",
+        marketQuery: "리전 고 1TB",
+      },
+    ],
+  },
+  "Lenovo Legion Go S": {
+    familyLabel: "UMPC 라인업",
+    modelTrims: UMPC_TRIMS,
+    skuOptions: [
+      {
+        id: "16g-512g",
+        label: "16GB · 512GB",
+        ramGb: 16,
+        storageGb: 512,
+        priceNew: "신품 약 84만원",
+        priceUsed: "중고 약 65~74만원",
+        workloadNote: "8형 120Hz VRR · 일체형 경량",
+        identSummary: "출시가 84만원 · Ryzen Z2 Go · 55.5Wh · 740g",
+        marketQuery: "리전 고 S 512GB",
+      },
+      {
+        id: "32g-1t",
+        label: "32GB · 1TB",
+        ramGb: 32,
+        storageGb: 1024,
+        priceNew: "신품 약 99만원",
+        priceUsed: "중고 약 76~85만원",
+        workloadNote: "32GB RAM · Windows 멀티태스킹 여유",
+        identSummary: "출시가 99만원 · Ryzen Z2 Go · 55.5Wh · 740g",
+        marketQuery: "리전 고 S 32GB",
+      },
+    ],
+  },
+  "MSI Claw 8 AI+": {
+    familyLabel: "UMPC 라인업",
+    modelTrims: UMPC_TRIMS,
+    skuOptions: [
+      {
+        id: "32g-1t",
+        label: "32GB · 1TB",
+        ramGb: 32,
+        storageGb: 1024,
+        priceNew: "신품 약 149.9만원",
+        priceUsed: "중고 약 120~135만원",
+        workloadNote: "32GB 온패키지 RAM · 80Wh 최상위 지속력",
+        identSummary: "출시가 149.9만원 · Core Ultra 7 258V · 80Wh · 795g",
+        marketQuery: "MSI Claw 8 AI+",
+      },
+    ],
+  },
+  "GPD WIN Mini HX 370": {
+    familyLabel: "UMPC 라인업",
+    modelTrims: UMPC_TRIMS,
+    skuOptions: [
+      {
+        id: "32g-1t",
+        label: "32GB · 1TB",
+        ramGb: 32,
+        storageGb: 1024,
+        priceNew: "직구 약 155만원",
+        priceUsed: "중고 약 135~148만원",
+        workloadNote: "555g 초경량 클램쉘 · HX 370 12코어",
+        identSummary: "직구가 155만원 · Ryzen AI 9 HX 370 · 44.2Wh · 555g",
+        marketQuery: "GPD WIN Mini HX 370",
+      },
+      {
+        id: "32g-2t",
+        label: "32GB · 2TB",
+        ramGb: 32,
+        storageGb: 2048,
+        priceNew: "직구 약 175만원",
+        priceUsed: "중고 약 150~165만원",
+        workloadNote: "2TB 대용량 풀사이즈 2280 SSD",
+        identSummary: "직구가 175만원 · Ryzen AI 9 HX 370 · 44.2Wh · 555g",
+        marketQuery: "GPD WIN Mini 2TB",
+      },
+    ],
   },
 };
 

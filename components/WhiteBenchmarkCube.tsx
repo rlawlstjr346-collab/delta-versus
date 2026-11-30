@@ -8,7 +8,6 @@ import {
   clampPitch,
   easeTactileOut,
   INITIAL_CAMERA,
-  makeShortDeviceLabel,
   profileToConstellationPeer,
   projectPoint,
   resolveAxisPresetsForDevices,
@@ -20,8 +19,7 @@ import {
   type PlottedConstellationNode,
   type Vec3,
 } from "@/lib/constellation";
-import type { AnalyzeResult, ConstellationPeer, DeviceProfile, SpecItem } from "@/lib/types";
-import { RichGlossaryText } from "./TermTooltip";
+import type { AnalyzeResult, ConstellationPeer, DeviceProfile } from "@/lib/types";
 
 interface WhiteBenchmarkCubeProps {
   result: AnalyzeResult;
@@ -62,32 +60,27 @@ const CUBE_EDGES: Array<[Vec3, Vec3]> = [
   [{ x: -1, y: -1, z: 1 }, { x: -1, y: 1, z: 1 }],
 ];
 
-const AXIS_SITE_LABELS: Record<string, { label: string; site: string }> = {
-  geekbench6_single: { label: "Geekbench 6", site: "Geekbench DB" },
-  geekbench6_multi: { label: "Geekbench 6 멀티", site: "Geekbench DB" },
-  cinebench_r23_multi: { label: "Cinebench R23", site: "Maxon / Lab" },
-  cinebench_r23_single: { label: "Cinebench R23 싱글", site: "Maxon / Lab" },
-  cinebench_2024_multi: { label: "Cinebench 2024", site: "Maxon / Lab" },
-  geekbench6_gpu: { label: "GPU Compute", site: "Geekbench / Metal" },
-  threemark_timespy: { label: "3DMark Time Spy", site: "UL 3DMark" },
-  threemark_wle: { label: "3DMark WLE", site: "UL 3DMark" },
-  brightness_nits: { label: "화면 밝기 (nits)", site: "RTINGS / Lab" },
-  battery_hours: { label: "배터리 (시간)", site: "GSMArena / Lab" },
-  weight_g: { label: "가벼움 (g)", site: "공식 제원" },
-  ram_gb: { label: "메모리 (RAM)", site: "공식 제원" },
-  storage_gb: { label: "저장공간", site: "공식 제원" },
-  vram_gb: { label: "VRAM (GB)", site: "공식 제원" },
-  mem_bandwidth_gbs: { label: "메모리 대역폭", site: "공식 제원" },
-  power_load_w: { label: "절전 효율 (W)", site: "실측 전력" },
-  mic_count: { label: "마이크 개수", site: "공식 제원" },
-  sensor_area_mm2: { label: "센서 크기", site: "광학 제원" },
-  aperture_f: { label: "조리개 밝기", site: "광학 제원" },
-  battery_shots: { label: "촬영 매수", site: "CIPA 기준" },
+const AXIS_SITE_LABELS: Record<string, string> = {
+  geekbench6_single: "Geekbench 6",
+  geekbench6_multi: "Geekbench 6 멀티",
+  cinebench_r23_multi: "Cinebench R23",
+  cinebench_r23_single: "Cinebench R23 싱글",
+  cinebench_2024_multi: "Cinebench 2024",
+  geekbench6_gpu: "GPU Compute",
+  threemark_timespy: "3DMark Time Spy",
+  threemark_wle: "3DMark WLE",
+  brightness_nits: "화면 밝기 (nits)",
+  battery_hours: "배터리 (시간)",
+  weight_g: "무게 (g)",
+  ram_gb: "메모리 (RAM)",
+  storage_gb: "저장공간",
+  vram_gb: "VRAM (GB)",
+  mem_bandwidth_gbs: "메모리 대역폭",
+  power_load_w: "소비 전력 (W)",
 };
 
 function getAxisPillText(tag: "X" | "Y" | "Z", key: string, fallbackShort: string): string {
-  const mapped = AXIS_SITE_LABELS[key];
-  return `${tag} · ${mapped ? mapped.label : fallbackShort}`;
+  return `${tag} · ${AXIS_SITE_LABELS[key] ?? fallbackShort}`;
 }
 
 function easeExpoOut(t: number): number {
@@ -117,36 +110,6 @@ function drawRoundedRect(
   ctx.closePath();
 }
 
-function findSpecItem(profile: DeviceProfile | null, key: string): SpecItem | null {
-  if (!profile) return null;
-  for (const g of profile.specGroups) {
-    for (const item of g.items) {
-      if (item.key === key) return item;
-    }
-  }
-  return null;
-}
-
-function formatSummaryNumber(item: SpecItem | null): string {
-  if (!item) return "—";
-  if (item.rawNumber !== null && Number.isFinite(item.rawNumber)) {
-    const unit = item.unit ?? "";
-    if (unit === "g" && item.rawNumber >= 1000) {
-      return `${(item.rawNumber / 1000).toFixed(2).replace(/\.?0+$/, "")}kg`;
-    }
-    const n =
-      Math.abs(item.rawNumber) >= 1000
-        ? Math.round(item.rawNumber).toLocaleString("ko-KR")
-        : Number.isInteger(item.rawNumber)
-        ? String(item.rawNumber)
-        : item.rawNumber.toFixed(1).replace(/\.0$/, "");
-    if (unit === "pts") return `${n}점`;
-    if (unit === "시간" || unit === "nits" || unit === "GB/s") return `${n} ${unit}`;
-    return `${n}${unit}`;
-  }
-  return item.value ? item.value.replace(/\s*\([^)]*\)/g, "").slice(0, 22) : "—";
-}
-
 function getPeerAxisDisplay(peer: ConstellationPeer, key: string): string {
   const disp = peer.metricDisplay[key];
   if (disp) return disp.replace(/\s*\([^)]*\)/g, "");
@@ -155,84 +118,6 @@ function getPeerAxisDisplay(peer: ConstellationPeer, key: string): string {
     return raw >= 1000 ? Math.round(raw).toLocaleString("ko-KR") : String(raw);
   }
   return "—";
-}
-
-interface SummaryScoreRow {
-  key: string;
-  label: string;
-  site: string;
-  valA: string;
-  valB: string | null;
-  deltaBadge: string | null;
-  sourceUrl: string | null;
-}
-
-function buildSourceSummaryRows(
-  profileA: DeviceProfile,
-  profileB: DeviceProfile | null
-): SummaryScoreRow[] {
-  const candidates: Array<{ key: string; label: string; defaultSite: string }> = [
-    { key: "geekbench6_single", label: "Geekbench 6 싱글", defaultSite: "Geekbench DB" },
-    { key: "geekbench6_multi", label: "Geekbench 6 멀티", defaultSite: "Geekbench DB" },
-    { key: "cinebench_r23_multi", label: "Cinebench R23 멀티", defaultSite: "Maxon / Notebookcheck" },
-    { key: "cinebench_2024_multi", label: "Cinebench 2024 멀티", defaultSite: "Maxon / Notebookcheck" },
-    { key: "threemark_timespy", label: "3DMark Time Spy", defaultSite: "UL 3DMark" },
-    { key: "threemark_wle", label: "3DMark Wild Life", defaultSite: "UL 3DMark" },
-    { key: "geekbench6_gpu", label: "Geekbench 6 GPU", defaultSite: "Geekbench / Metal" },
-    { key: "vram_gb", label: "그래픽 메모리 (VRAM)", defaultSite: "공식 제원" },
-    { key: "sensor_area_mm2", label: "이미지 센서 크기", defaultSite: "공식 제원" },
-    { key: "mic_count", label: "소음 차단 마이크", defaultSite: "공식 제원" },
-    { key: "ram_gb", label: "메모리 (RAM)", defaultSite: "공식 제원" },
-    { key: "brightness_nits", label: "화면 밝기", defaultSite: "RTINGS / Lab" },
-    { key: "battery_hours", label: "실사용 배터리", defaultSite: "GSMArena / Lab" },
-    { key: "weight_g", label: "본체 무게", defaultSite: "공식 제원" },
-  ];
-
-  const rows: SummaryScoreRow[] = [];
-  for (const c of candidates) {
-    const itemA = findSpecItem(profileA, c.key);
-    const itemB = findSpecItem(profileB, c.key);
-    if (!itemA && !itemB) continue;
-    if (itemA?.rawNumber === null && itemB?.rawNumber === null) continue;
-
-    let deltaBadge: string | null = null;
-    if (profileB && itemA?.rawNumber && itemB?.rawNumber) {
-      const a = itemA.rawNumber;
-      const b = itemB.rawNumber;
-      if (c.key === "weight_g") {
-        const diff = b - a;
-        if (Math.abs(diff) >= 5) {
-          deltaBadge = diff < 0 ? `${Math.round(diff)}g` : `+${Math.round(diff)}g`;
-        }
-      } else if (c.key === "brightness_nits") {
-        const diff = Math.round(b - a);
-        if (Math.abs(diff) >= 15) deltaBadge = diff > 0 ? `+${diff}` : `${diff}`;
-      } else if (c.key === "battery_hours") {
-        const diff = Number((b - a).toFixed(1));
-        if (Math.abs(diff) >= 0.3) deltaBadge = diff > 0 ? `+${diff}h` : `${diff}h`;
-      } else if (a > 0 && b > 0) {
-        const ratio = b / a;
-        if (ratio >= 1.15) deltaBadge = `${ratio.toFixed(1).replace(/\.0$/, "")}배`;
-        else if (ratio <= 0.85) deltaBadge = `${ratio.toFixed(2)}×`;
-      }
-    }
-
-    const srcName = itemB?.sourceName ?? itemA?.sourceName ?? c.defaultSite;
-    const srcUrl = itemB?.sourceUrl ?? itemA?.sourceUrl ?? null;
-
-    rows.push({
-      key: c.key,
-      label: c.label,
-      site: srcName,
-      valA: formatSummaryNumber(itemA),
-      valB: profileB ? formatSummaryNumber(itemB) : null,
-      deltaBadge,
-      sourceUrl: srcUrl,
-    });
-    if (rows.length >= 7) break;
-  }
-
-  return rows;
 }
 
 export function WhiteBenchmarkCube({
@@ -284,15 +169,9 @@ export function WhiteBenchmarkCube({
     [isCompare, primaryPeer, secondaryPeer, peers, activeAxes]
   );
 
-  const summaryRows = useMemo(
-    () => buildSourceSummaryRows(effectiveProfileA, effectiveProfileB),
-    [effectiveProfileA, effectiveProfileB]
-  );
-
-  // Canvas & 60fps zero-re-render animation refs
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const sizeRef = useRef<{ w: number; h: number }>({ w: 680, h: 460 });
+  const sizeRef = useRef<{ w: number; h: number }>({ w: 960, h: 420 });
   const camRef = useRef<CameraState>({ ...INITIAL_CAMERA });
   const isAngleModifiedRef = useRef(false);
   const sceneRef = useRef(scene);
@@ -353,7 +232,7 @@ export function WhiteBenchmarkCube({
 
   const scheduleLoopRef = useRef<() => void>(() => {});
 
-  // 0.95s landing sweep on new device/pair -> full rAF sleep
+  // 0.95s smooth landing sweep -> full rAF sleep
   const lastIdRef = useRef("");
   useEffect(() => {
     if (lastIdRef.current !== identityKey) {
@@ -368,8 +247,8 @@ export function WhiteBenchmarkCube({
         camRef.current = { ...INITIAL_CAMERA };
         camAnimRef.current = null;
       } else {
-        const startYaw = target.yaw - 0.26;
-        const startPitch = clampPitch(target.pitch + 0.07);
+        const startYaw = target.yaw - 0.24;
+        const startPitch = clampPitch(target.pitch + 0.06);
         camRef.current = {
           yaw: startYaw,
           pitch: startPitch,
@@ -397,7 +276,7 @@ export function WhiteBenchmarkCube({
     }
   }, [identityKey, presetResolution.defaultMode, prefersReducedMotion]);
 
-  // Smooth 360ms node morph on axis mode change
+  // Smooth 360ms node morph on axis mode switch
   const prevSigRef = useRef("");
   useEffect(() => {
     const sig = `${scene.axisX.key}|${scene.axisY.key}|${scene.axisZ.key}|${scene.nodes
@@ -500,15 +379,15 @@ export function WhiteBenchmarkCube({
       }
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      // Clean cool-white backdrop
-      ctx.fillStyle = "#F8FAFC";
+      // Clean ultra-light viewport tint (#FAFAFC) inside pure white page
+      ctx.fillStyle = "#FAFAFC";
       ctx.fillRect(0, 0, w, h);
 
-      const fontScale = clamp(Math.min(w, h) / 520, 0.85, 1.38);
+      const fontScale = clamp(Math.min(w, h) / 480, 0.85, 1.32);
       const sansFont = (px: number, weight = 600) =>
         `${weight} ${Math.round(px * fontScale)}px "Pretendard Variable", Pretendard, -apple-system, sans-serif`;
 
-      // 1. Subtle floor surface fill (y = -1)
+      // 1. Subtle floor plane (y = -1)
       const f1 = projectPoint({ x: -1, y: -1, z: -1 }, cam, w, h);
       const f2 = projectPoint({ x: 1, y: -1, z: -1 }, cam, w, h);
       const f3 = projectPoint({ x: 1, y: -1, z: 1 }, cam, w, h);
@@ -520,14 +399,14 @@ export function WhiteBenchmarkCube({
       ctx.lineTo(f3.sx, f3.sy);
       ctx.lineTo(f4.sx, f4.sy);
       ctx.closePath();
-      ctx.fillStyle = "rgba(226, 232, 240, 0.34)";
+      ctx.fillStyle = "rgba(229, 229, 234, 0.36)";
       ctx.fill();
       ctx.restore();
 
-      // 2. Crisp #CBD5E1 1px precision grid lines on floor & back walls
+      // 2. Hairline 1px grid lines
       ctx.save();
       ctx.lineWidth = 1;
-      ctx.strokeStyle = "#CBD5E1";
+      ctx.strokeStyle = "#D4D4DC";
       ctx.setLineDash([2, 4]);
       const gridSteps = [-0.5, 0, 0.5];
       ctx.beginPath();
@@ -565,10 +444,10 @@ export function WhiteBenchmarkCube({
       ctx.stroke();
       ctx.restore();
 
-      // 3. Cube wireframe + crisp primary X/Y/Z axis rails
+      // 3. Cube wireframe + crisp X/Y/Z axis rails
       ctx.save();
       ctx.lineWidth = 1;
-      ctx.strokeStyle = "rgba(148, 163, 184, 0.55)";
+      ctx.strokeStyle = "rgba(161, 161, 170, 0.45)";
       ctx.beginPath();
       for (const [a, b] of CUBE_EDGES) {
         const pa = projectPoint(a, cam, w, h);
@@ -584,7 +463,7 @@ export function WhiteBenchmarkCube({
       const zEnd = projectPoint({ x: -1, y: -1, z: 1 }, cam, w, h);
 
       ctx.lineWidth = 1.5;
-      ctx.strokeStyle = "#475569";
+      ctx.strokeStyle = "#52525B";
       ctx.beginPath();
       ctx.moveTo(originP.sx, originP.sy);
       ctx.lineTo(xEnd.sx, xEnd.sy);
@@ -595,7 +474,7 @@ export function WhiteBenchmarkCube({
       ctx.stroke();
       ctx.restore();
 
-      // 4. Axis Endpoint Badges (placed first for collision avoidance)
+      // 4. Axis Endpoint Pills
       type Box = { x1: number; y1: number; x2: number; y2: number };
       const hardBoxes: Box[] = [];
       const placedBoxes: Box[] = [];
@@ -609,7 +488,7 @@ export function WhiteBenchmarkCube({
       ];
 
       ctx.save();
-      ctx.font = sansFont(10.5, 700);
+      ctx.font = sansFont(10.5, 600);
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
 
@@ -620,16 +499,16 @@ export function WhiteBenchmarkCube({
         const pillW = tw + 18 * fontScale;
         const pillH = 24 * fontScale;
         const sx = clamp(p.sx, pillW / 2 + 12, Math.max(pillW / 2 + 12, w - pillW / 2 - 12));
-        const sy = clamp(p.sy, pillH / 2 + 14, Math.max(pillH / 2 + 14, h - pillH / 2 - 14));
+        const sy = clamp(p.sy, pillH / 2 + 12, Math.max(pillH / 2 + 12, h - pillH / 2 - 12));
 
         drawRoundedRect(ctx, sx - pillW / 2, sy - pillH / 2, pillW, pillH, 999);
         ctx.fillStyle = "#FFFFFF";
         ctx.fill();
         ctx.lineWidth = 1;
-        ctx.strokeStyle = "rgba(15, 23, 42, 0.14)";
+        ctx.strokeStyle = "#E5E5EA";
         ctx.stroke();
 
-        ctx.fillStyle = "#1E293B";
+        ctx.fillStyle = "#1D1D1F";
         ctx.fillText(label, sx, sy + 0.5);
 
         const b = { x1: sx - pillW / 2, y1: sy - pillH / 2, x2: sx + pillW / 2, y2: sy + pillH / 2 };
@@ -638,7 +517,7 @@ export function WhiteBenchmarkCube({
       }
       ctx.restore();
 
-      // 5. Interpolate & project all nodes
+      // 5. Project all nodes
       const projectedList = currentScene.nodes.map((node) => {
         let curPos = node.pos;
         if (morphRef.current.active) {
@@ -654,7 +533,7 @@ export function WhiteBenchmarkCube({
         return { node, curPos, projected };
       });
 
-      // 6. Active device floor drop-lines
+      // 6. Active drop-lines
       for (const entry of projectedList.filter((e) => e.node.role !== "peer")) {
         const { curPos, projected, node } = entry;
         const floorP = projectPoint({ x: curPos.x, y: -1, z: curPos.z }, cam, w, h);
@@ -662,7 +541,7 @@ export function WhiteBenchmarkCube({
         ctx.save();
         ctx.lineWidth = 1.2;
         ctx.setLineDash([3, 3]);
-        ctx.strokeStyle = isBlue ? "rgba(37, 99, 235, 0.52)" : "rgba(17, 17, 17, 0.36)";
+        ctx.strokeStyle = isBlue ? "rgba(37, 99, 235, 0.48)" : "rgba(29, 29, 31, 0.32)";
         ctx.beginPath();
         ctx.moveTo(projected.sx, projected.sy);
         ctx.lineTo(floorP.sx, floorP.sy);
@@ -676,7 +555,7 @@ export function WhiteBenchmarkCube({
         ctx.restore();
       }
 
-      // 7. A -> B 3D Directional Vector Arrow (Cobalt Blue)
+      // 7. A -> B 3D Vector Arrow
       const nodeA = projectedList.find((e) => e.node.role === "compareA");
       const nodeB = projectedList.find((e) => e.node.role === "compareB");
       if (nodeA && nodeB) {
@@ -723,7 +602,7 @@ export function WhiteBenchmarkCube({
         }
       }
 
-      // 8. Painter's Z-Sort Nodes
+      // 8. Z-Sorted Nodes
       const sorted = sortNodesByDepth(projectedList);
       const newHitNodes: HitNode[] = [];
 
@@ -744,7 +623,11 @@ export function WhiteBenchmarkCube({
           }
           ctx.beginPath();
           ctx.arc(projected.sx, projected.sy, r, 0, Math.PI * 2);
-          ctx.fillStyle = isSelected ? "#1D4ED8" : isHovered ? "#334155" : `rgba(148, 163, 184, ${(0.55 + df * 0.35).toFixed(2)})`;
+          ctx.fillStyle = isSelected
+            ? "#1D4ED8"
+            : isHovered
+            ? "#1D1D1F"
+            : `rgba(148, 163, 184, ${(0.55 + df * 0.35).toFixed(2)})`;
           ctx.fill();
           ctx.lineWidth = 1.2;
           ctx.strokeStyle = "#FFFFFF";
@@ -756,13 +639,11 @@ export function WhiteBenchmarkCube({
           const isBlue = node.role === "compareB";
           const r = 6.8 * projected.scale * fontScale;
           ctx.save();
-          // Outer soft halo
           ctx.beginPath();
           ctx.arc(projected.sx, projected.sy, r + 5 * fontScale, 0, Math.PI * 2);
           ctx.fillStyle = isBlue ? "rgba(37, 99, 235, 0.16)" : "rgba(17, 17, 17, 0.12)";
           ctx.fill();
 
-          // Crisp core dot
           ctx.beginPath();
           ctx.arc(projected.sx, projected.sy, r, 0, Math.PI * 2);
           ctx.fillStyle = isBlue ? "#2563EB" : "#111111";
@@ -783,7 +664,7 @@ export function WhiteBenchmarkCube({
       }
       hitNodesRef.current = newHitNodes;
 
-      // 9. Collision-Free Labels for Active A/B + Delta Capsule + Landmark Peers
+      // 9. Collision-Free Pills & Landmark Peer Labels
       const placePill = (
         anchorX: number,
         anchorY: number,
@@ -809,12 +690,12 @@ export function WhiteBenchmarkCube({
         ];
 
         let chosenX = clamp(anchorX, pw / 2 + 10, w - pw / 2 - 10);
-        let chosenY = clamp(anchorY - 22 * fontScale, ph / 2 + 38, h - ph / 2 - 10);
+        let chosenY = clamp(anchorY - 22 * fontScale, ph / 2 + 14, h - ph / 2 - 10);
         let foundClean = false;
 
         for (const [ox, oy] of offsets) {
           const cx = clamp(anchorX + ox, pw / 2 + 10, w - pw / 2 - 10);
-          const cy = clamp(anchorY + oy, ph / 2 + 38, h - ph / 2 - 10);
+          const cy = clamp(anchorY + oy, ph / 2 + 14, h - ph / 2 - 10);
           const bx1 = cx - pw / 2;
           const by1 = cy - ph / 2;
           const bx2 = cx + pw / 2;
@@ -855,7 +736,6 @@ export function WhiteBenchmarkCube({
         placedBoxes.push(box);
       };
 
-      // Active device labels first
       if (nodeB) {
         placePill(
           nodeB.projected.sx,
@@ -891,7 +771,6 @@ export function WhiteBenchmarkCube({
         );
       }
 
-      // Floating delta ratio capsule on midpoint of A -> B vector
       if (nodeA && nodeB && currentScene.deltaSummary) {
         const mx = (nodeA.projected.sx + nodeB.projected.sx) / 2;
         const my = (nodeA.projected.sy + nodeB.projected.sy) / 2;
@@ -899,14 +778,13 @@ export function WhiteBenchmarkCube({
           mx,
           my,
           currentScene.deltaSummary,
-          "#EFF6FF",
+          "#FFFFFF",
           "#1D4ED8",
           "rgba(37, 99, 235, 0.35)",
           true
         );
       }
 
-      // Landmark peer labels (collision-free, max 6 clean labels)
       ctx.save();
       ctx.font = sansFont(9.8, 500);
       ctx.textAlign = "left";
@@ -914,7 +792,7 @@ export function WhiteBenchmarkCube({
       let peerLabelCount = 0;
       const peerEntries = [...sorted].reverse().filter((e) => e.node.role === "peer");
       for (const item of peerEntries) {
-        if (peerLabelCount >= 6) break;
+        if (peerLabelCount >= 7) break;
         const lbl = item.node.peer.shortLabel;
         const tw = ctx.measureText(lbl).width;
         const lx = item.projected.sx + 9;
@@ -923,10 +801,10 @@ export function WhiteBenchmarkCube({
         const by1 = ly - 7;
         const bx2 = lx + tw + 4;
         const by2 = ly + 7;
-        if (bx1 < 10 || bx2 > w - 10 || by1 < 38 || by2 > h - 10) continue;
+        if (bx1 < 10 || bx2 > w - 10 || by1 < 14 || by2 > h - 10) continue;
         if (overlapsList(placedBoxes, bx1, by1, bx2, by2, 6)) continue;
 
-        ctx.fillStyle = "#64748B";
+        ctx.fillStyle = "#6E6E73";
         ctx.fillText(lbl, lx, ly);
         placedBoxes.push({ x1: bx1, y1: by1, x2: bx2, y2: by2 });
         peerLabelCount++;
@@ -952,10 +830,9 @@ export function WhiteBenchmarkCube({
     rafRef.current = requestAnimationFrame(step);
   }, [drawFrame]);
 
-  // Keep ref always fresh synchronously during render so early mount effects trigger drawing
+  // Synchronous ref assignment prevents Strict Mode remount blank-canvas freeze
   scheduleLoopRef.current = scheduleLoop;
 
-  // ResizeObserver for crisp Retina rendering across 390px / 1440px / 3840px
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
@@ -981,7 +858,6 @@ export function WhiteBenchmarkCube({
 
   function findHitNode(x: number, y: number): HitNode | null {
     const hits = hitNodesRef.current;
-    // Traverse in reverse (front-most Z first)
     for (let i = hits.length - 1; i >= 0; i--) {
       const h = hits[i];
       if (Math.hypot(x - h.sx, y - h.sy) <= h.r) return h;
@@ -1106,32 +982,23 @@ export function WhiteBenchmarkCube({
 
   const computeTabLabel =
     presetResolution.defaultMode === "compute"
-      ? "성능 3축 — 공인 벤치마크"
+      ? "성능 3축: Geekbench 6 · Cinebench R23 · 3DMark"
       : presetResolution.computeLabel.replace(/^\d+\s*·\s*/, "");
   const physicalTabLabel =
     presetResolution.defaultMode === "compute"
-      ? "실사용 물리 3축"
+      ? "실사용 3축: 화면 밝기 · 배터리 · 무게"
       : presetResolution.physicalLabel.replace(/^\d+\s*·\s*/, "");
 
   return (
-    <section className="clarity-card wbc-card" data-testid="white-3d-cube">
-      {/* Header */}
-      <div className="wbc-header">
-        <div>
-          <h2 className="rv-section-title">
-            {isCompare ? "3D 다중 벤치마크 입체 비교" : "3D 다중 벤치마크 체급 위치"}
-          </h2>
-          <p className="rv-section-sub">
-            마우스·터치로 돌려 보거나 주변 기기 점을 눌러 바로 비교할 수 있습니다.
-          </p>
-        </div>
-
-        <div className="seg-switch" role="tablist" aria-label="3D 그래프 축 선택">
+    <section className="wbc-section" data-testid="white-3d-cube" aria-label="3D 다중 벤치마크 그래프">
+      {/* Top Minimal Control Strip */}
+      <div className="wbc-toolbar">
+        <div className="wbc-mode-switch" role="tablist" aria-label="3D 그래프 축 선택">
           <button
             type="button"
             role="tab"
             aria-selected={axisMode === "compute"}
-            className={`seg-btn ${axisMode === "compute" ? "is-active" : ""}`}
+            className={`wbc-mode-btn ${axisMode === "compute" ? "is-active" : ""}`}
             onClick={() => setAxisMode("compute")}
             data-testid="cube-mode-compute"
           >
@@ -1141,199 +1008,144 @@ export function WhiteBenchmarkCube({
             type="button"
             role="tab"
             aria-selected={axisMode === "physical"}
-            className={`seg-btn ${axisMode === "physical" ? "is-active" : ""}`}
+            className={`wbc-mode-btn ${axisMode === "physical" ? "is-active" : ""}`}
             onClick={() => setAxisMode("physical")}
             data-testid="cube-mode-physical"
           >
             {physicalTabLabel}
           </button>
         </div>
+
+        <div className="wbc-actions">
+          {isAngleModified && (
+            <button
+              type="button"
+              className="wbc-action-btn"
+              onClick={handleResetAngle}
+              data-testid="cube-reset-angle"
+            >
+              각도 초기화 ↺
+            </button>
+          )}
+          <button
+            type="button"
+            className="wbc-action-btn"
+            onClick={handleExportPng}
+            data-testid="cube-save-png"
+          >
+            이미지 저장
+          </button>
+        </div>
       </div>
 
-      {/* Desktop 62% 3D Canvas / 38% Multi-Benchmark Source Panel */}
-      <div className="wbc-grid">
-        <div className="wbc-stage-frame">
-          {/* Dedicated Top Strip above Canvas: Zero overlap with 3D Axis Pills on Mobile & Desktop */}
-          <div className="wbc-stage-bar">
-            <div className="wbc-legend-bar">
-              <span className="wbc-legend-chip">
-                <span className="wbc-dot dot-ink" />
-                {isCompare ? `A · ${primaryPeer.shortLabel}` : primaryPeer.shortLabel}
+      {/* Full-Width Single #FAFAFC 3D Viewport (Zero Outer Card Border) */}
+      <div className="wbc-stage-wrap" ref={stageRef}>
+        <canvas
+          ref={canvasRef}
+          className="wbc-canvas"
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerLeave={() => {
+            hoveredIdRef.current = null;
+            setHovered(null);
+            scheduleLoop();
+          }}
+          aria-label="인터랙티브 3D 벤치마크 그래프"
+          data-testid="white-3d-canvas"
+        />
+
+        {/* Hover Popover */}
+        {hovered && !selectedPeer && (
+          <div
+            className="wbc-hover-card tabular"
+            style={{
+              left: `${clamp(hovered.sx + 14, 14, Math.max(14, sizeRef.current.w - 240))}px`,
+              top: `${clamp(hovered.sy - 14, 14, Math.max(14, sizeRef.current.h - 115))}px`,
+            }}
+          >
+            <strong className="wbc-hover-name">{hovered.node.peer.name}</strong>
+            <div className="wbc-hover-metrics">
+              <span>
+                {scene.axisX.def.shortLabel}: {getPeerAxisDisplay(hovered.node.peer, scene.axisX.key)}
               </span>
-              {secondaryPeer && (
-                <span className="wbc-legend-chip">
-                  <span className="wbc-dot dot-blue" />
-                  {`B · ${secondaryPeer.shortLabel}`}
-                </span>
-              )}
-              <span className="wbc-legend-chip is-muted">
-                <span className="wbc-dot dot-peer" />
-                주변 기기 ({peers.length})
+              <span>
+                {scene.axisY.def.shortLabel}: {getPeerAxisDisplay(hovered.node.peer, scene.axisY.key)}
+              </span>
+              <span>
+                {scene.axisZ.def.shortLabel}: {getPeerAxisDisplay(hovered.node.peer, scene.axisZ.key)}
               </span>
             </div>
+            {hovered.node.role === "peer" && (
+              <span className="wbc-hover-hint">클릭해서 바로 비교</span>
+            )}
+          </div>
+        )}
 
-            <div className="wbc-canvas-actions">
-              {isAngleModified && (
-                <button
-                  type="button"
-                  className="wbc-pill-btn"
-                  onClick={handleResetAngle}
-                  data-testid="cube-reset-angle"
-                >
-                  각도 초기화 ↺
-                </button>
-              )}
+        {/* Clicked Peer Action Popover inside Canvas */}
+        {selectedPeer && (
+          <div className="wbc-peer-popover" data-testid="cube-peer-action-card">
+            <div className="wbc-peer-head">
+              <strong className="wbc-peer-name">{selectedPeer.peer.name}</strong>
               <button
                 type="button"
-                className="wbc-pill-btn"
-                onClick={handleExportPng}
-                data-testid="cube-save-png"
+                className="wbc-peer-close"
+                onClick={() => setSelectedPeer(null)}
+                aria-label="선택 닫기"
               >
-                그래프 이미지 저장
+                ×
+              </button>
+            </div>
+            <div className="wbc-peer-stats tabular">
+              <span>
+                {scene.axisX.def.shortLabel} <strong>{getPeerAxisDisplay(selectedPeer.peer, scene.axisX.key)}</strong>
+              </span>
+              <span>
+                {scene.axisY.def.shortLabel} <strong>{getPeerAxisDisplay(selectedPeer.peer, scene.axisY.key)}</strong>
+              </span>
+              <span>
+                {scene.axisZ.def.shortLabel} <strong>{getPeerAxisDisplay(selectedPeer.peer, scene.axisZ.key)}</strong>
+              </span>
+            </div>
+            <div className="wbc-peer-btns">
+              <button
+                type="button"
+                className="btn-ink btn-xs"
+                onClick={() => onCompareWithPeer(selectedPeer.peer.name)}
+              >
+                이 기기와 바로 비교
+              </button>
+              <button
+                type="button"
+                className="btn-outline btn-xs"
+                onClick={() => onSelectPeerSingle(selectedPeer.peer.name)}
+              >
+                단독 스펙 보기
               </button>
             </div>
           </div>
+        )}
+      </div>
 
-          <div className="wbc-stage-wrap" ref={stageRef}>
-            <canvas
-              ref={canvasRef}
-              className="wbc-canvas"
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              onPointerLeave={() => {
-                hoveredIdRef.current = null;
-                setHovered(null);
-                scheduleLoop();
-              }}
-              aria-label="인터랙티브 3D 벤치마크 그래프"
-              data-testid="white-3d-canvas"
-            />
-
-            {/* Hover Tooltip inside Canvas */}
-            {hovered && !selectedPeer && (
-              <div
-                className="wbc-hover-card tabular"
-                style={{
-                  left: `${clamp(hovered.sx + 14, 14, Math.max(14, sizeRef.current.w - 230))}px`,
-                  top: `${clamp(hovered.sy - 14, 14, Math.max(14, sizeRef.current.h - 115))}px`,
-                }}
-              >
-                <strong className="wbc-hover-name">{hovered.node.peer.name}</strong>
-                <div className="wbc-hover-metrics">
-                  <span>
-                    {scene.axisX.def.shortLabel}: {getPeerAxisDisplay(hovered.node.peer, scene.axisX.key)}
-                  </span>
-                  <span>
-                    {scene.axisY.def.shortLabel}: {getPeerAxisDisplay(hovered.node.peer, scene.axisY.key)}
-                  </span>
-                  <span>
-                    {scene.axisZ.def.shortLabel}: {getPeerAxisDisplay(hovered.node.peer, scene.axisZ.key)}
-                  </span>
-                </div>
-                {hovered.node.role === "peer" && (
-                  <span className="wbc-hover-hint">클릭해서 바로 비교하기</span>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Right 38%: Multi-Benchmark Source Summary + Selected Peer Quick Actions */}
-        <aside className="wbc-side">
-          {selectedPeer && (
-            <div className="wbc-peer-card" data-testid="cube-peer-action-card">
-              <div className="wbc-peer-head">
-                <div>
-                  <span className="wbc-peer-kicker">그래프에서 선택한 기기</span>
-                  <h3 className="wbc-peer-name">{selectedPeer.peer.name}</h3>
-                </div>
-                <button
-                  type="button"
-                  className="wbc-peer-close"
-                  onClick={() => setSelectedPeer(null)}
-                  aria-label="선택 닫기"
-                >
-                  ×
-                </button>
-              </div>
-              <div className="wbc-peer-stats tabular">
-                <div>
-                  <span>{scene.axisX.def.shortLabel}</span>
-                  <strong>{getPeerAxisDisplay(selectedPeer.peer, scene.axisX.key)}</strong>
-                </div>
-                <div>
-                  <span>{scene.axisY.def.shortLabel}</span>
-                  <strong>{getPeerAxisDisplay(selectedPeer.peer, scene.axisY.key)}</strong>
-                </div>
-                <div>
-                  <span>{scene.axisZ.def.shortLabel}</span>
-                  <strong>{getPeerAxisDisplay(selectedPeer.peer, scene.axisZ.key)}</strong>
-                </div>
-              </div>
-              <div className="wbc-peer-btns">
-                <button
-                  type="button"
-                  className="btn-solid btn-xs"
-                  onClick={() => onCompareWithPeer(selectedPeer.peer.name)}
-                >
-                  이 기기와 바로 비교
-                </button>
-                <button
-                  type="button"
-                  className="btn-soft btn-xs"
-                  onClick={() => onSelectPeerSingle(selectedPeer.peer.name)}
-                >
-                  단독 스펙 보기
-                </button>
-              </div>
-            </div>
+      {/* Minimal Bottom Legend */}
+      <div className="wbc-legend-footer">
+        <div className="wbc-legend-items">
+          <span className="wbc-legend-item">
+            <span className="wbc-dot dot-ink" />
+            {isCompare ? `A · ${primaryPeer.shortLabel}` : primaryPeer.shortLabel}
+          </span>
+          {secondaryPeer && (
+            <span className="wbc-legend-item">
+              <span className="wbc-dot dot-blue" />
+              {`B · ${secondaryPeer.shortLabel}`}
+            </span>
           )}
-
-          <div className="wbc-score-box">
-            <div className="wbc-score-head">
-              <h3 className="wbc-score-title">공인 벤치마크 · 출처 요약</h3>
-              <span className="wbc-score-sub">Geekbench · Cinebench · 3DMark</span>
-            </div>
-
-            <div className="wbc-score-list tabular">
-              {summaryRows.map((row) => (
-                <div key={row.key} className="wbc-score-row">
-                  <div className="wbc-sr-left">
-                    <span className="wbc-sr-label">
-                      <RichGlossaryText text={row.label} maxTooltips={1} />
-                    </span>
-                    {row.sourceUrl ? (
-                      <a
-                        href={row.sourceUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="wbc-sr-site"
-                      >
-                        {row.site} ↗
-                      </a>
-                    ) : (
-                      <span className="wbc-sr-site">{row.site}</span>
-                    )}
-                  </div>
-
-                  <div className="wbc-sr-right">
-                    {isCompare ? (
-                      <div className="wbc-sr-compare">
-                        <span className="wbc-sr-a">{row.valA}</span>
-                        <span className="wbc-sr-arrow">→</span>
-                        <strong className="wbc-sr-b">{row.valB}</strong>
-                        {row.deltaBadge && <span className="wbc-sr-delta">{row.deltaBadge}</span>}
-                      </div>
-                    ) : (
-                      <strong className="wbc-sr-single">{row.valA}</strong>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </aside>
+          <span className="wbc-legend-item is-muted">
+            <span className="wbc-dot dot-peer" />
+            주변 기기 ({peers.length})
+          </span>
+        </div>
+        <span className="wbc-legend-hint">드래그로 회전 · 점 클릭으로 비교</span>
       </div>
     </section>
   );

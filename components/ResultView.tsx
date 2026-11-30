@@ -6,11 +6,6 @@ import { isChinaDomestic } from "@/lib/category";
 import { compareDevices } from "@/lib/compare";
 import { makeShortDeviceLabel } from "@/lib/constellation";
 import {
-  buildBigNumberCards,
-  buildExperienceItems,
-  buildPlainConclusion,
-} from "@/lib/plainExperience";
-import {
   applySkuToProfile,
   buildOptionMarketLinks,
   getVariantConfig,
@@ -21,11 +16,13 @@ import type {
   AnalyzeResult,
   Checkpoint,
   DataKind,
+  DeviceProfile,
   MarketLink,
   RegionSku,
+  SpecItem,
 } from "@/lib/types";
+import { DeviceSearchInput } from "./DeviceSearchInput";
 import { RichGlossaryText, TermTooltip } from "./TermTooltip";
-import { VideoPanel } from "./VideoPanel";
 import { WhiteBenchmarkCube } from "./WhiteBenchmarkCube";
 
 interface ResultViewProps {
@@ -44,120 +41,211 @@ const DATA_KIND_LABEL: Record<DataKind, string> = {
 };
 
 const MARKET_KIND_LABEL: Record<MarketLink["kind"], string> = {
-  new: "최저가·신품",
-  resale: "리셀 시세",
-  used: "중고 시세",
-  community: "장터·커뮤니티",
-  global: "해외·직구",
+  new: "최저가",
+  resale: "리셀",
+  used: "중고",
+  community: "장터",
+  global: "직구",
 };
 
-function getChipsetSummary(result: AnalyzeResult): string | null {
-  const groups = result.mode === "single" ? result.specGroups : result.b.specGroups;
-  for (const g of groups) {
+function findSpec(profile: DeviceProfile | null, key: string): SpecItem | null {
+  if (!profile) return null;
+  for (const g of profile.specGroups) {
     for (const item of g.items) {
-      if (item.key === "chipset" && item.value) return item.value;
+      if (item.key === key) return item;
     }
   }
   return null;
 }
 
-interface VariantOptionBarProps {
-  slotLabel?: string;
-  slotTone?: "a" | "b" | "single";
+function findFirstSpec(profile: DeviceProfile | null, keys: string[]): SpecItem | null {
+  for (const k of keys) {
+    const found = findSpec(profile, k);
+    if (found && (found.rawNumber !== null || (found.value && found.value !== "확인 불가"))) {
+      return found;
+    }
+  }
+  return null;
+}
+
+function fmtScore(item: SpecItem | null): string {
+  if (!item) return "—";
+  if (item.rawNumber !== null && Number.isFinite(item.rawNumber)) {
+    const n =
+      Math.abs(item.rawNumber) >= 100
+        ? Math.round(item.rawNumber).toLocaleString("ko-KR")
+        : Number.isInteger(item.rawNumber)
+        ? String(item.rawNumber)
+        : item.rawNumber.toFixed(1).replace(/\.0$/, "");
+    return item.unit === "pts" ? `${n}점` : `${n}${item.unit ? ` ${item.unit}` : ""}`;
+  }
+  return item.value ? item.value.replace(/\s*\([^)]*\)/g, "").slice(0, 28) : "—";
+}
+
+function fmtWeight(item: SpecItem | null): string {
+  if (!item || item.rawNumber === null) return item?.value ?? "—";
+  const g = item.rawNumber;
+  if (g >= 1000) {
+    return `${(g / 1000).toFixed(2).replace(/\.?0+$/, "")} kg`;
+  }
+  return `${Math.round(g)} g`;
+}
+
+function fmtStorage(gb: number): string {
+  if (gb >= 1000) {
+    const tb = gb % 1024 === 0 ? gb / 1024 : gb / 1000;
+    return `${tb.toFixed(1).replace(/\.0$/, "")}TB`;
+  }
+  return `${Math.round(gb)}GB`;
+}
+
+function fmtHours(item: SpecItem | null): string {
+  if (!item || item.rawNumber === null) return item?.value ?? "—";
+  const h = Number.isInteger(item.rawNumber)
+    ? String(item.rawNumber)
+    : item.rawNumber.toFixed(1).replace(/\.0$/, "");
+  return `${h}시간`;
+}
+
+function formatRatioBadge(
+  valA: number | null,
+  valB: number | null,
+  higherIsBetter = true
+): { winner: "A" | "B" | null; badge: string | null } {
+  if (valA === null || valB === null || valA <= 0 || valB <= 0) {
+    return { winner: null, badge: null };
+  }
+  const hi = Math.max(valA, valB);
+  const lo = Math.min(valA, valB);
+  const ratio = hi / lo;
+  if (ratio < 1.05) return { winner: null, badge: "동급" };
+  const winner: "A" | "B" = higherIsBetter ? (valB > valA ? "B" : "A") : valB < valA ? "B" : "A";
+  const label = `${ratio.toFixed(ratio >= 2 ? 1 : 2).replace(/\.00?$/, "")}×`;
+  return { winner, badge: label };
+}
+
+interface SlimOptionColumnProps {
+  slotTone: "a" | "b" | "single";
   deviceName: string;
-  config: DeviceVariantConfig;
+  config: DeviceVariantConfig | null;
   selectedSkuId: string | null;
+  fallbackGenerations?: Array<{ label: string; query: string }>;
+  fallbackPriceBands: Array<{ label: string; text: string }>;
   onSelectModelTrim: (query: string) => void;
   onSelectSku: (skuId: string) => void;
 }
 
-function VariantOptionBar({
-  slotLabel,
-  slotTone = "single",
+function SlimOptionColumn({
+  slotTone,
   deviceName,
   config,
   selectedSkuId,
+  fallbackGenerations = [],
+  fallbackPriceBands,
   onSelectModelTrim,
   onSelectSku,
-}: VariantOptionBarProps) {
+}: SlimOptionColumnProps) {
   const activeSku: SkuOption | null =
-    config.skuOptions.find((o) => o.id === selectedSkuId) ?? config.skuOptions[0] ?? null;
+    config?.skuOptions.find((o) => o.id === selectedSkuId) ?? config?.skuOptions[0] ?? null;
+
+  const hasTrims = Boolean(config && config.modelTrims.length > 1);
+  const hasSkus = Boolean(config && config.skuOptions.length > 0);
+  const hasFallbackGen = !hasTrims && fallbackGenerations.length > 1;
+  const priceLine = activeSku
+    ? `${activeSku.priceNew} · ${activeSku.priceUsed}`
+    : fallbackPriceBands.length > 0
+    ? fallbackPriceBands
+        .slice(0, 2)
+        .map((pb) => `${pb.label} ${pb.text}`)
+        .join(" · ")
+    : null;
+
+  if (!hasTrims && !hasSkus && !hasFallbackGen && !priceLine) {
+    return <div className="ac-opt-col is-empty" />;
+  }
 
   return (
-    <div
-      className={`sku-box tone-${slotTone}`}
-      data-testid={`variant-bar-${slotTone}`}
-    >
-      {slotLabel && (
-        <div className="sku-slot-head">
-          <span className={`rv-slot-dot ${slotTone === "b" ? "dot-b" : "dot-a"}`} />
-          <span className="sku-slot-title">{slotLabel}</span>
-          <span className="sku-family-tag">{config.familyLabel}</span>
+    <div className="ac-opt-col" data-testid={`variant-bar-${slotTone}`}>
+      {/* Tier 1: Model / Chip Trim Slim Pills */}
+      {hasTrims && config && (
+        <div className="ac-pill-group" role="group" aria-label="칩 및 모델 등급 선택">
+          {config.modelTrims.map((trim) => {
+            const isCurrent = trim.query.toLowerCase() === deviceName.toLowerCase();
+            return (
+              <button
+                key={trim.query}
+                type="button"
+                className={`ac-pill ${isCurrent ? "is-active" : ""}`}
+                onClick={() => {
+                  if (!isCurrent) onSelectModelTrim(trim.query);
+                }}
+                data-testid={`trim-pill-${trim.label}`}
+              >
+                {trim.label}
+              </button>
+            );
+          })}
         </div>
       )}
 
-      {/* Tier 1: Model / Chip Trim Switcher */}
-      {config.modelTrims.length > 1 && (
-        <div className="sku-row">
-          <span className="sku-row-label">모델 · 칩</span>
-          <div className="sku-pills" role="group" aria-label="세부 모델 선택">
-            {config.modelTrims.map((trim) => {
-              const isCurrent = trim.query.toLowerCase() === deviceName.toLowerCase();
-              return (
-                <button
-                  key={trim.query}
-                  type="button"
-                  className={`sku-pill ${isCurrent ? "is-active" : ""}`}
-                  onClick={() => {
-                    if (!isCurrent) onSelectModelTrim(trim.query);
-                  }}
-                  data-testid={`trim-pill-${trim.label}`}
-                >
-                  <span>{trim.label}</span>
-                  {trim.chipTag && <span className="sku-pill-sub">{trim.chipTag}</span>}
-                </button>
-              );
-            })}
-          </div>
+      {/* Fallback Generation Pills */}
+      {hasFallbackGen && (
+        <div className="ac-pill-group" role="group" aria-label="세대 전환">
+          {fallbackGenerations.map((gen) => {
+            const isCurrent = gen.query.toLowerCase() === deviceName.toLowerCase();
+            return (
+              <button
+                key={gen.query}
+                type="button"
+                className={`ac-pill ${isCurrent ? "is-active" : ""}`}
+                onClick={() => {
+                  if (!isCurrent) onSelectModelTrim(gen.query);
+                }}
+              >
+                {gen.label}
+              </button>
+            );
+          })}
         </div>
       )}
 
-      {/* Tier 2: RAM / Storage / Distribution SKU Switcher */}
-      {config.skuOptions.length > 0 && (
-        <div className="sku-row">
-          <span className="sku-row-label">옵션 · 용량</span>
-          <div className="sku-pills" role="group" aria-label="메모리 및 저장용량 옵션 선택">
-            {config.skuOptions.map((opt) => {
-              const isSelected = activeSku?.id === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className={`sku-pill sku-pill-opt tabular ${isSelected ? "is-active" : ""}`}
-                  onClick={() => onSelectSku(opt.id)}
-                  data-testid={`sku-pill-${slotTone}-${opt.id}`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
+      {/* Tier 2: RAM / Storage SKU Slim Pills */}
+      {hasSkus && config && (
+        <div className="ac-pill-group" role="group" aria-label="RAM 및 용량 옵션 선택">
+          {config.skuOptions.map((opt) => {
+            const isSelected = activeSku?.id === opt.id;
+            return (
+              <button
+                key={opt.id}
+                type="button"
+                className={`ac-pill tabular ${isSelected ? "is-active" : ""}`}
+                onClick={() => onSelectSku(opt.id)}
+                data-testid={`sku-pill-${slotTone}-${opt.id}`}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
         </div>
       )}
 
-      {/* Live Option Summary Strip: Price Band + Workload Guidance + Model Ident */}
-      {activeSku && (
-        <div className="sku-summary" data-testid={`sku-summary-${slotTone}`}>
-          <div className="sku-price-pair tabular">
-            <span className="sku-price-chip">{activeSku.priceNew}</span>
-            <span className="sku-price-chip is-used">{activeSku.priceUsed}</span>
-          </div>
-          <p className="sku-workload-line">{activeSku.workloadNote}</p>
-          <div className="sku-ident-line tabular">{activeSku.identSummary}</div>
+      {/* 1-Line Estimated Price ONLY */}
+      {priceLine && (
+        <div className="ac-price-line tabular" data-testid={`sku-summary-${slotTone}`}>
+          {priceLine}
         </div>
       )}
     </div>
   );
+}
+
+interface BenchmarkRowSpec {
+  id: string;
+  label: string;
+  tooltipTerm: string;
+  itemA: SpecItem | null;
+  itemB: SpecItem | null;
+  unitLabel: string;
 }
 
 export function ResultView({
@@ -173,6 +261,18 @@ export function ResultView({
   const isCompare = result.mode === "compare";
   const baseNameA = isCompare ? result.a.device.name : result.device.name;
   const baseNameB = isCompare ? result.b.device.name : null;
+
+  // Sticky inline selector drafts synced with active devices
+  const [draftA, setDraftA] = useState(baseNameA);
+  const [draftB, setDraftB] = useState(baseNameB ?? "");
+
+  useEffect(() => {
+    setDraftA(baseNameA);
+  }, [baseNameA]);
+
+  useEffect(() => {
+    setDraftB(baseNameB ?? "");
+  }, [baseNameB]);
 
   const variantA = useMemo(() => getVariantConfig(baseNameA), [baseNameA]);
   const variantB = useMemo(() => (baseNameB ? getVariantConfig(baseNameB) : null), [baseNameB]);
@@ -197,7 +297,7 @@ export function ResultView({
     [variantB, skuIdB]
   );
 
-  // Build effective AnalyzeResult reflecting chosen RAM / storage options live
+  // Live effective result reflecting chosen RAM/storage options
   const effectiveResult = useMemo<AnalyzeResult>(() => {
     if (result.mode === "single") {
       if (!activeSkuA) return result;
@@ -246,16 +346,120 @@ export function ResultView({
     };
   }, [result, activeSkuA, activeSkuB, regionSku]);
 
-  const effectiveProfileA = effectiveResult.mode === "compare" ? effectiveResult.a : effectiveResult;
-  const effectiveProfileB = effectiveResult.mode === "compare" ? effectiveResult.b : null;
+  const profileA = effectiveResult.mode === "compare" ? effectiveResult.a : effectiveResult;
+  const profileB = effectiveResult.mode === "compare" ? effectiveResult.b : null;
 
-  const shortA = makeShortDeviceLabel(effectiveProfileA.device.name);
-  const shortB = effectiveProfileB ? makeShortDeviceLabel(effectiveProfileB.device.name) : null;
+  const shortA = makeShortDeviceLabel(profileA.device.name);
+  const shortB = profileB ? makeShortDeviceLabel(profileB.device.name) : null;
 
-  const plainConclusion = useMemo(() => buildPlainConclusion(effectiveResult), [effectiveResult]);
-  const bigCards = useMemo(() => buildBigNumberCards(effectiveResult), [effectiveResult]);
-  const experienceItems = useMemo(() => buildExperienceItems(effectiveResult), [effectiveResult]);
+  // 1. Core Benchmark Rows (Single / Multi / Graphics)
+  const benchmarkRows = useMemo<BenchmarkRowSpec[]>(() => {
+    const rows: BenchmarkRowSpec[] = [];
 
+    const singleA = findFirstSpec(profileA, ["geekbench6_single", "cinebench_r23_single"]);
+    const singleB = findFirstSpec(profileB, ["geekbench6_single", "cinebench_r23_single"]);
+    if (singleA || singleB) {
+      const isCb = (singleA?.key ?? singleB?.key) === "cinebench_r23_single";
+      rows.push({
+        id: "single",
+        label: isCb ? "싱글코어 (Cinebench R23)" : "싱글코어 (Geekbench 6)",
+        tooltipTerm: isCb ? "Cinebench" : "Geekbench",
+        itemA: singleA,
+        itemB: singleB,
+        unitLabel: "pts",
+      });
+    }
+
+    const multiKeys =
+      findSpec(profileA, "cinebench_r23_multi") || findSpec(profileB, "cinebench_r23_multi")
+        ? ["cinebench_r23_multi", "geekbench6_multi", "cinebench_2024_multi"]
+        : ["geekbench6_multi", "cinebench_r23_multi", "cinebench_2024_multi"];
+    const multiA = findFirstSpec(profileA, multiKeys);
+    const multiB = findFirstSpec(profileB, multiKeys);
+    if (multiA || multiB) {
+      const k = multiA?.key ?? multiB?.key ?? "cinebench_r23_multi";
+      const label =
+        k === "cinebench_r23_multi"
+          ? "멀티코어 (Cinebench R23)"
+          : k === "cinebench_2024_multi"
+          ? "멀티코어 (Cinebench 2024)"
+          : "멀티코어 (Geekbench 6)";
+      rows.push({
+        id: "multi",
+        label,
+        tooltipTerm: k.startsWith("cinebench") ? "Cinebench" : "Geekbench",
+        itemA: multiA,
+        itemB: multiB,
+        unitLabel: "pts",
+      });
+    }
+
+    const gpuKeys =
+      findSpec(profileA, "threemark_timespy") || findSpec(profileB, "threemark_timespy")
+        ? ["threemark_timespy", "threemark_wle", "geekbench6_gpu"]
+        : findSpec(profileA, "threemark_wle") || findSpec(profileB, "threemark_wle")
+        ? ["threemark_wle", "threemark_timespy", "geekbench6_gpu"]
+        : ["geekbench6_gpu", "threemark_timespy", "threemark_wle"];
+    const gpuA = findFirstSpec(profileA, gpuKeys);
+    const gpuB = findFirstSpec(profileB, gpuKeys);
+    if (gpuA || gpuB) {
+      const k = gpuA?.key ?? gpuB?.key ?? "threemark_timespy";
+      const label =
+        k === "threemark_timespy"
+          ? "그래픽 (3DMark Time Spy)"
+          : k === "threemark_wle"
+          ? "그래픽 (3DMark Wild Life)"
+          : "그래픽 (Geekbench GPU)";
+      rows.push({
+        id: "graphics",
+        label,
+        tooltipTerm: k.startsWith("threemark") ? "3DMark" : "Geekbench",
+        itemA: gpuA,
+        itemB: gpuB,
+        unitLabel: "pts",
+      });
+    }
+
+    return rows;
+  }, [profileA, profileB]);
+
+  // 2. Chip & Memory specs
+  const chipA = findSpec(profileA, "chipset");
+  const chipB = findSpec(profileB, "chipset");
+  const ramA = findFirstSpec(profileA, ["ram_gb", "vram_gb"]);
+  const ramB = findFirstSpec(profileB, ["ram_gb", "vram_gb"]);
+  const bwA = findSpec(profileA, "mem_bandwidth_gbs");
+  const bwB = findSpec(profileB, "mem_bandwidth_gbs");
+  const storageA = findSpec(profileA, "storage_gb");
+  const storageB = findSpec(profileB, "storage_gb");
+
+  // 3. Display specs
+  const dispSizeA = findSpec(profileA, "display_size");
+  const dispSizeB = findSpec(profileB, "display_size");
+  const hzA = findSpec(profileA, "refresh_hz");
+  const hzB = findSpec(profileB, "refresh_hz");
+  const nitsA = findSpec(profileA, "brightness_nits");
+  const nitsB = findSpec(profileB, "brightness_nits");
+  const pwmA = findSpec(profileA, "display_pwm_hz");
+  const pwmB = findSpec(profileB, "display_pwm_hz");
+  const hasDisplaySection = Boolean(dispSizeA || dispSizeB || hzA || hzB || nitsA || nitsB);
+
+  // 4. Battery / Portability / Power specs
+  const batHoursA = findSpec(profileA, "battery_hours");
+  const batHoursB = findSpec(profileB, "battery_hours");
+  const batMahA = findSpec(profileA, "battery_mah");
+  const batMahB = findSpec(profileB, "battery_mah");
+  const chargeA = findSpec(profileA, "charging_w");
+  const chargeB = findSpec(profileB, "charging_w");
+  const weightA = findSpec(profileA, "weight_g");
+  const weightB = findSpec(profileB, "weight_g");
+  const powerA = findSpec(profileA, "power_load_w");
+  const powerB = findSpec(profileB, "power_load_w");
+  const hasMobilitySection = Boolean(
+    batHoursA || batHoursB || batMahA || batMahB || weightA || weightB || powerA || powerB
+  );
+
+  // Raw tables for collapsible bottom full-spec drawer
   const rawSingleBars = useMemo(
     () => (effectiveResult.mode === "single" ? extractBenchmarkMetrics(effectiveResult) : []),
     [effectiveResult]
@@ -268,21 +472,8 @@ export function ResultView({
     [effectiveResult]
   );
 
-  // Fallback generation pills ONLY when no VariantOptionBar covers that device
-  const fallbackGenerations = useMemo(() => {
-    if (effectiveResult.mode === "single") {
-      if (variantA && variantA.modelTrims.length > 1) return [];
-      return effectiveResult.device.generations ?? [];
-    }
-    if ((variantA && variantA.modelTrims.length > 1) || (variantB && variantB.modelTrims.length > 1)) {
-      return [];
-    }
-    return effectiveResult.b.device.generations ?? effectiveResult.a.device.generations ?? [];
-  }, [effectiveResult, variantA, variantB]);
-
-  const activeGenName = isCompare ? baseNameB ?? baseNameA : baseNameA;
-
-  const checkpoints = useMemo<Array<{ owner?: string; cp: Checkpoint }>>(() => {
+  // Factual notes (Widevine / CN ROM / Power TCO) tucked cleanly inside the bottom details drawer
+  const factualNotes = useMemo<Array<{ owner?: string; cp: Checkpoint }>>(() => {
     const filterByRegion = (list: Checkpoint[]) =>
       list.filter((cp) => !cp.regions || cp.regions.includes(regionSku));
 
@@ -314,682 +505,782 @@ export function ResultView({
     );
   }, [effectiveResult, regionSku]);
 
-  const hasPowerNote = effectiveResult.mode === "compare" && Boolean(effectiveResult.powerTcoNote);
-  const hasCheckpointCard = checkpoints.length > 0 || hasPowerNote || showRegionSwitch;
-  const chipsetText = getChipsetSummary(effectiveResult);
+  const marketsA = effectiveResult.mode === "compare" ? effectiveResult.marketLinks.a : effectiveResult.marketLinks;
+  const marketsB = effectiveResult.mode === "compare" ? effectiveResult.marketLinks.b : [];
+
+  function handleCommitA(name: string) {
+    const clean = name.trim();
+    if (!clean) return;
+    if (profileB) {
+      onCompareWith(clean, profileB.device.name);
+    } else {
+      onSelectSingle(clean);
+    }
+  }
+
+  function handleCommitB(name: string) {
+    const clean = name.trim();
+    if (!clean) return;
+    onCompareWith(profileA.device.name, clean);
+  }
 
   return (
     <div
-      className="rv-stack"
+      className="ac-result-root"
       data-testid={isCompare ? "compare-result" : "single-result"}
     >
       {/* ====================================================================
-          TIER 1: 한눈에 보는 결론 & 옵션 SKU 선택기 & 빅 넘버 요약 카드
+          1. STICKY 2-COLUMN APPLE COMPARE HEADER (#FFFFFF + 1px #E5E5EA)
          ==================================================================== */}
-      <section className="clarity-card rv-hero-card" aria-label="핵심 요약">
-        <div className="rv-header-top">
-          <div className="rv-meta-row">
-            <span className="rv-cat-badge">
-              {isCompare && effectiveProfileB
-                ? effectiveProfileA.device.categoryLabel === effectiveProfileB.device.categoryLabel
-                  ? `${effectiveProfileA.device.categoryLabel} 비교`
-                  : `${effectiveProfileA.device.categoryLabel} vs ${effectiveProfileB.device.categoryLabel}`
-                : effectiveProfileA.device.categoryLabel}
-            </span>
-            {!isCompare && effectiveProfileA.device.releaseDate && (
-              <span className="rv-meta-text tabular">{effectiveProfileA.device.releaseDate} 출시</span>
-            )}
-            {isCompare && effectiveProfileB && (
-              <span className="rv-meta-text tabular">
-                {[effectiveProfileA.device.releaseDate, effectiveProfileB.device.releaseDate]
-                  .filter(Boolean)
-                  .join(" → ")}
-              </span>
-            )}
+      <div className="ac-sticky-bar" data-testid="sticky-compare-header">
+        <div className={`site-wrap ac-sticky-inner ${isCompare ? "is-compare" : ""}`}>
+          <div className="ac-sticky-slot">
+            <DeviceSearchInput
+              variant="sticky"
+              dotTone="a"
+              value={draftA}
+              onChange={setDraftA}
+              onSelectOption={(opt) => handleCommitA(opt.name)}
+              onSubmitEnter={() => handleCommitA(draftA)}
+              placeholder="기준 기기 선택"
+              label="기준 기기"
+              testId="sticky-input-a"
+            />
           </div>
 
           {isCompare && (
             <button
               type="button"
-              className="btn-soft btn-xs"
+              className="ac-swap-btn"
               onClick={onSwapCompare}
+              aria-label="두 기기 자리 바꾸기"
+              title="두 기기 자리 바꾸기"
               data-testid="result-swap-btn"
             >
-              기준 기기 바꾸기 ⇄
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M7 16V4m0 0L3 8m4-4 4 4M17 8v12m0 0 4-4m-4 4-4-4" />
+              </svg>
             </button>
           )}
+
+          <div className="ac-sticky-slot">
+            <DeviceSearchInput
+              variant="sticky"
+              dotTone={isCompare ? "b" : "none"}
+              value={draftB}
+              onChange={setDraftB}
+              onSelectOption={(opt) => handleCommitB(opt.name)}
+              onSubmitEnter={() => handleCommitB(draftB)}
+              placeholder="+ 비교 기기 선택"
+              label="비교할 기기"
+              testId="sticky-input-b"
+            />
+          </div>
         </div>
+      </div>
 
-        {/* Device Title(s) */}
-        {isCompare && effectiveProfileB ? (
-          <div className="rv-compare-title-row">
-            <button
-              type="button"
-              className="rv-device-link rv-device-a"
-              onClick={() => onSelectSingle(effectiveProfileA.device.name)}
-              title={`${effectiveProfileA.device.name} 단독 상세 보기`}
-            >
-              <span className="rv-slot-dot dot-a" aria-hidden="true" />
-              <span className="rv-slot-name">{effectiveProfileA.device.name}</span>
-            </button>
-            <span className="rv-vs-pill">VS</span>
-            <button
-              type="button"
-              className="rv-device-link rv-device-b"
-              onClick={() => onSelectSingle(effectiveProfileB.device.name)}
-              title={`${effectiveProfileB.device.name} 단독 상세 보기`}
-            >
-              <span className="rv-slot-dot dot-b" aria-hidden="true" />
-              <span className="rv-slot-name">{effectiveProfileB.device.name}</span>
-            </button>
-          </div>
-        ) : (
-          <div className="rv-single-title-wrap">
-            <h1 className="rv-single-title">{effectiveProfileA.device.name}</h1>
-            {chipsetText && (
-              <p className="rv-chipset-line">
-                <RichGlossaryText text={chipsetText} maxTooltips={2} />
-              </p>
-            )}
-          </div>
-        )}
+      {/* Main Single-Sheet Container */}
+      <div className="site-wrap ac-sheet-wrap">
+        {/* ====================================================================
+            2. KREAM SLIM OPTION PILLS (Chip Trim + RAM/Storage + 1-Line Price)
+           ==================================================================== */}
+        <section className="ac-options-strip" aria-label="세부 모델 및 용량 옵션">
+          <div className="ac-col-2">
+            <SlimOptionColumn
+              slotTone={isCompare ? "a" : "single"}
+              deviceName={baseNameA}
+              config={variantA}
+              selectedSkuId={skuIdA}
+              fallbackGenerations={profileA.device.generations ?? []}
+              fallbackPriceBands={profileA.device.priceBands}
+              onSelectModelTrim={(q) => {
+                if (profileB) onCompareWith(q, profileB.device.name);
+                else onSelectSingle(q);
+              }}
+              onSelectSku={setSkuIdA}
+            />
 
-        {/* 2-Tier Model Trim & RAM/Storage SKU Option Selector */}
-        {!isCompare && variantA && (variantA.modelTrims.length > 1 || variantA.skuOptions.length > 0) && (
-          <VariantOptionBar
-            slotTone="single"
-            deviceName={baseNameA}
-            config={variantA}
-            selectedSkuId={skuIdA}
-            onSelectModelTrim={(q) => onSelectSingle(q)}
-            onSelectSku={setSkuIdA}
-          />
-        )}
-
-        {isCompare && effectiveProfileB && (variantA || variantB) && (
-          <div className={`sku-compare-grid ${variantA && variantB ? "cols-2" : "cols-1"}`}>
-            {variantA && (variantA.modelTrims.length > 1 || variantA.skuOptions.length > 0) && (
-              <VariantOptionBar
-                slotLabel={`A · ${shortA}`}
-                slotTone="a"
-                deviceName={baseNameA}
-                config={variantA}
-                selectedSkuId={skuIdA}
-                onSelectModelTrim={(q) => onCompareWith(q, effectiveProfileB.device.name)}
-                onSelectSku={setSkuIdA}
-              />
-            )}
-            {variantB && (variantB.modelTrims.length > 1 || variantB.skuOptions.length > 0) && (
-              <VariantOptionBar
-                slotLabel={`B · ${shortB}`}
+            {isCompare && profileB ? (
+              <SlimOptionColumn
                 slotTone="b"
                 deviceName={baseNameB ?? ""}
                 config={variantB}
                 selectedSkuId={skuIdB}
-                onSelectModelTrim={(q) => onCompareWith(effectiveProfileA.device.name, q)}
+                fallbackGenerations={profileB.device.generations ?? []}
+                fallbackPriceBands={profileB.device.priceBands}
+                onSelectModelTrim={(q) => onCompareWith(profileA.device.name, q)}
                 onSelectSku={setSkuIdB}
               />
+            ) : (
+              <div className="ac-opt-col ac-single-rival-col" data-testid="single-quick-compare">
+                {effectiveResult.mode === "single" && effectiveResult.suggestedRivals.length > 0 && (
+                  <>
+                    <span className="ac-rival-kicker">바로 비교</span>
+                    <div className="ac-pill-group">
+                      {effectiveResult.suggestedRivals.slice(0, 4).map((rival) => (
+                        <button
+                          key={rival.name}
+                          type="button"
+                          className="ac-pill"
+                          onClick={() => onCompareWith(profileA.device.name, rival.name)}
+                        >
+                          vs {makeShortDeviceLabel(rival.name)}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
             )}
           </div>
-        )}
+        </section>
 
-        {/* Fallback Price Bands (for devices without custom SKU option bar) */}
-        {!isCompare && !variantA?.skuOptions.length && effectiveProfileA.device.priceBands.length > 0 && (
-          <div className="rv-price-row">
-            {effectiveProfileA.device.priceBands.map((pb, idx) => (
-              <div key={`${pb.label}-${idx}`} className="rv-price-pill tabular">
-                <span className="rv-price-kind">{pb.label}</span>
-                <span className="rv-price-val">{pb.text}</span>
-              </div>
-            ))}
-          </div>
-        )}
+        {/* ====================================================================
+            3. FULL-WIDTH WHITE 3D MULTI-BENCHMARK STAGE (No Outer Card Border)
+           ==================================================================== */}
+        <WhiteBenchmarkCube
+          result={effectiveResult}
+          effectiveProfileA={profileA}
+          effectiveProfileB={profileB}
+          onCompareWithPeer={(peerName) => onCompareWith(profileA.device.name, peerName)}
+          onSelectPeerSingle={onSelectSingle}
+        />
 
-        {isCompare &&
-          effectiveProfileB &&
-          !variantA?.skuOptions.length &&
-          !variantB?.skuOptions.length &&
-          (effectiveProfileA.device.priceBands[0] || effectiveProfileB.device.priceBands[0]) && (
-            <div className="rv-price-compare-row tabular">
-              {effectiveProfileA.device.priceBands[0] && (
-                <div className="rv-price-pill">
-                  <span className="rv-price-kind">
-                    {shortA} {effectiveProfileA.device.priceBands[0].label}
-                  </span>
-                  <span className="rv-price-val">{effectiveProfileA.device.priceBands[0].text}</span>
-                </div>
-              )}
-              {effectiveProfileB.device.priceBands[0] && (
-                <div className="rv-price-pill">
-                  <span className="rv-price-kind">
-                    {shortB} {effectiveProfileB.device.priceBands[0].label}
-                  </span>
-                  <span className="rv-price-val">{effectiveProfileB.device.priceBands[0].text}</span>
-                </div>
-              )}
-            </div>
-          )}
+        {/* ====================================================================
+            4. APPLE COMPARE 2-COLUMN SYMMETRICAL SHEET (1px #E5E5EA Rules ONLY)
+           ==================================================================== */}
 
-        {/* Fallback Generation Pills */}
-        {fallbackGenerations.length > 1 && (
-          <div className="rv-gen-bar" role="group" aria-label="세대 빠른 전환">
-            <span className="rv-gen-label">세대 전환</span>
-            <div className="rv-gen-pills">
-              {fallbackGenerations.map((gen) => {
-                const isCurrent = gen.query.toLowerCase() === activeGenName.toLowerCase();
+        {/* Section A: 벤치마크 점수 */}
+        {benchmarkRows.length > 0 && (
+          <section className="ac-section" aria-label="벤치마크 점수" data-testid="sheet-benchmarks">
+            <h2 className="ac-section-title">벤치마크 점수</h2>
+
+            <div className="ac-rows">
+              {benchmarkRows.map((row) => {
+                const rawA = row.itemA?.rawNumber ?? null;
+                const rawB = row.itemB?.rawNumber ?? null;
+                const maxVal = Math.max(rawA ?? 0, rawB ?? 0, 1);
+                const pctA = rawA ? Math.max(0.06, rawA / maxVal) : 0;
+                const pctB = rawB ? Math.max(0.06, rawB / maxVal) : 0;
+                const ratio = isCompare ? formatRatioBadge(rawA, rawB, true) : { winner: null, badge: null };
+                const srcUrl = row.itemB?.sourceUrl ?? row.itemA?.sourceUrl ?? null;
+                const srcName = row.itemB?.sourceName ?? row.itemA?.sourceName ?? null;
+
                 return (
-                  <button
-                    key={gen.query}
-                    type="button"
-                    className={`rv-gen-pill ${isCurrent ? "is-active" : ""}`}
-                    onClick={() => {
-                      if (isCompare) {
-                        onCompareWith(effectiveProfileA.device.name, gen.query);
-                      } else {
-                        onSelectSingle(gen.query);
-                      }
-                    }}
-                  >
-                    {gen.label}
-                  </button>
+                  <div key={row.id} className="ac-row" data-testid={`bench-row-${row.id}`}>
+                    <div className="ac-row-head">
+                      <span className="ac-row-label">
+                        <TermTooltip term={row.tooltipTerm}>{row.label}</TermTooltip>
+                      </span>
+                      {srcName &&
+                        (srcUrl ? (
+                          <a
+                            href={srcUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="ac-src-link"
+                          >
+                            {srcName} ↗
+                          </a>
+                        ) : (
+                          <span className="ac-src-text">{srcName}</span>
+                        ))}
+                    </div>
+
+                    <div className="ac-col-2">
+                      {/* Left: Device A */}
+                      <div className="ac-cell">
+                        <div className="ac-stat-line">
+                          <span className={`ac-big-num tabular ${ratio.winner === "A" ? "is-win" : ""}`}>
+                            {fmtScore(row.itemA)}
+                          </span>
+                          {ratio.winner === "A" && ratio.badge && (
+                            <span className="ac-ratio-badge is-win-a tabular">{ratio.badge}</span>
+                          )}
+                        </div>
+                        {rawA !== null && (
+                          <div className="ac-bar-track" aria-hidden="true">
+                            <div
+                              className={`ac-bar-fill ${isCompare ? "fill-a" : "fill-ink"}`}
+                              style={{ transform: `scaleX(${isCompare ? pctA : 1})` }}
+                            />
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Right: Device B */}
+                      <div className="ac-cell">
+                        {isCompare ? (
+                          <>
+                            <div className="ac-stat-line">
+                              <span className={`ac-big-num tabular ${ratio.winner === "B" ? "is-win-b" : ""}`}>
+                                {fmtScore(row.itemB)}
+                              </span>
+                              {ratio.winner === "B" && ratio.badge && (
+                                <span className="ac-ratio-badge is-win-b tabular">{ratio.badge}</span>
+                              )}
+                              {ratio.winner === null && ratio.badge && (
+                                <span className="ac-ratio-badge is-tie tabular">{ratio.badge}</span>
+                              )}
+                            </div>
+                            {rawB !== null && (
+                              <div className="ac-bar-track" aria-hidden="true">
+                                <div
+                                  className="ac-bar-fill fill-b"
+                                  style={{ transform: `scaleX(${pctB})` }}
+                                />
+                              </div>
+                            )}
+                          </>
+                        ) : (
+                          <span className="ac-empty-dash">—</span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
                 );
               })}
             </div>
-          </div>
+          </section>
         )}
 
-        {/* Single-mode 1-click quick compare chips */}
-        {effectiveResult.mode === "single" && effectiveResult.suggestedRivals.length > 0 && (
-          <div className="rv-rival-bar" data-testid="single-quick-compare">
-            <span className="rv-rival-label">이 기기와 바로 비교해보기</span>
-            <div className="rv-rival-chips">
-              {effectiveResult.suggestedRivals.slice(0, 4).map((rival) => (
-                <button
-                  key={rival.name}
-                  type="button"
-                  className="rv-rival-chip"
-                  onClick={() => onCompareWith(effectiveResult.device.name, rival.name)}
-                  title={rival.reason}
-                >
-                  <span className="rv-rival-rel">{rival.relation}</span>
-                  <span>vs {makeShortDeviceLabel(rival.name)}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
+        {/* Section B: 칩 · 메모리 */}
+        {(chipA || chipB || ramA || ramB) && (
+          <section className="ac-section" aria-label="칩 · 메모리" data-testid="sheet-silicon">
+            <h2 className="ac-section-title">칩 · 메모리</h2>
 
-        {/* Plain-Korean 1-Line Conclusion */}
-        <div className="rv-conclusion-box" data-testid="plain-conclusion">
-          <span className="rv-conclusion-kicker">한 줄 결론</span>
-          <p className="rv-conclusion-text">
-            <RichGlossaryText text={plainConclusion} maxTooltips={2} />
-          </p>
-        </div>
-
-        {/* 3~4 Big Number Bento Cards */}
-        {bigCards.length > 0 && (
-          <div
-            className={`rv-bento-grid cols-${Math.min(4, Math.max(2, bigCards.length))}`}
-            data-testid="big-number-grid"
-          >
-            {bigCards.map((card) => (
-              <div key={card.id} className={`rv-bento-tile tone-${card.tone}`}>
-                <div className="rv-bento-label">
-                  {card.tooltipTerm ? (
-                    <TermTooltip term={card.tooltipTerm}>{card.label}</TermTooltip>
-                  ) : (
-                    card.label
-                  )}
-                </div>
-                <div className="rv-bento-value tabular">{card.bigValue}</div>
-                <div className="rv-bento-sub tabular">
-                  <RichGlossaryText text={card.sub} maxTooltips={1} />
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* ====================================================================
-          WHITE 3D MULTI-BENCHMARK STAGE (Right below Tier 1 Summary Card)
-         ==================================================================== */}
-      <WhiteBenchmarkCube
-        result={effectiveResult}
-        effectiveProfileA={effectiveProfileA}
-        effectiveProfileB={effectiveProfileB}
-        onCompareWithPeer={(peerName) => onCompareWith(effectiveProfileA.device.name, peerName)}
-        onSelectPeerSingle={onSelectSingle}
-      />
-
-      {/* ====================================================================
-          TIER 2: 쉬운 말 항목별 체감 비교 보드 + 전문용어 호버 툴팁
-         ==================================================================== */}
-      {experienceItems.length > 0 && (
-        <section className="clarity-card rv-exp-section" data-testid="experience-board">
-          <div className="rv-section-head">
-            <div>
-              <h2 className="rv-section-title">
-                {isCompare ? "항목별 실생활 체감 비교" : "항목별 성능 · 체감 수준"}
-              </h2>
-              <p className="rv-section-sub">
-                점선이 그어진 용어에 마우스를 올리거나 눌러 보시면 쉬운 설명을 볼 수 있습니다.
-              </p>
-            </div>
-            {isCompare && (
-              <div className="rv-legend">
-                <span className="rv-legend-item">
-                  <span className="rv-slot-dot dot-a" />
-                  {shortA}
-                </span>
-                <span className="rv-legend-item">
-                  <span className="rv-slot-dot dot-b" />
-                  {shortB}
-                </span>
-              </div>
-            )}
-          </div>
-
-          <div className="rv-exp-grid">
-            {experienceItems.map((item) => (
-              <article key={item.id} className="rv-exp-card" data-testid={`exp-card-${item.id}`}>
-                <div className="rv-exp-card-head">
-                  <h3 className="rv-exp-title">
-                    <RichGlossaryText text={item.title} maxTooltips={1} />
-                  </h3>
-                  <span className={`rv-delta-badge tone-${item.badgeTone} tabular`}>
-                    {item.badgeText}
-                  </span>
-                </div>
-
-                {isCompare ? (
-                  <div className="rv-compare-bars">
-                    <div className="rv-bar-row">
-                      <span className="rv-bar-name">{shortA}</span>
-                      <div className="rv-bar-track">
-                        <div
-                          className="rv-bar-fill fill-a"
-                          style={{ transform: `scaleX(${Math.max(0.05, item.percentA / 100)})` }}
-                        />
+            <div className="ac-rows">
+              {(chipA || chipB) && (
+                <div className="ac-row">
+                  <div className="ac-row-head">
+                    <span className="ac-row-label">프로세서 · 코어 구성</span>
+                  </div>
+                  <div className="ac-col-2">
+                    <div className="ac-cell">
+                      <div className="ac-val-strong">
+                        {chipA?.value ? <RichGlossaryText text={chipA.value} maxTooltips={2} /> : "—"}
                       </div>
-                      <span className="rv-bar-val tabular">{item.labelA}</span>
                     </div>
-                    <div className="rv-bar-row">
-                      <span className="rv-bar-name is-b">{shortB}</span>
-                      <div className="rv-bar-track">
-                        <div
-                          className="rv-bar-fill fill-b"
-                          style={{
-                            transform: `scaleX(${Math.max(0.05, (item.percentB ?? 0) / 100)})`,
-                          }}
-                        />
+                    <div className="ac-cell">
+                      {isCompare ? (
+                        <div className="ac-val-strong">
+                          {chipB?.value ? <RichGlossaryText text={chipB.value} maxTooltips={2} /> : "—"}
+                        </div>
+                      ) : (
+                        <span className="ac-empty-dash">—</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {(ramA || ramB || bwA || bwB) && (
+                <div className="ac-row">
+                  <div className="ac-row-head">
+                    <span className="ac-row-label">
+                      {ramA?.key === "vram_gb" || ramB?.key === "vram_gb"
+                        ? "그래픽 메모리 (VRAM) · 대역폭"
+                        : "메모리 용량 · 대역폭"}
+                    </span>
+                  </div>
+                  <div className="ac-col-2">
+                    <div className="ac-cell">
+                      <div className="ac-big-num tabular">
+                        {ramA?.rawNumber ? `${ramA.rawNumber} GB` : ramA?.value ?? "—"}
                       </div>
-                      <span className="rv-bar-val is-b tabular">{item.labelB}</span>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="rv-single-bar-wrap">
-                    <div className="rv-single-bar-top">
-                      <span className="rv-single-bar-val tabular">{item.labelA}</span>
-                    </div>
-                    <div className="rv-bar-track rv-bar-track-lg">
-                      <div
-                        className="rv-bar-fill fill-b"
-                        style={{ transform: `scaleX(${Math.max(0.06, item.percentA / 100)})` }}
-                      />
-                    </div>
-                    {item.tierLabels && (
-                      <div className="rv-tier-scale">
-                        <span>{item.tierLabels[0]}</span>
-                        <span>{item.tierLabels[1]}</span>
-                        <span>{item.tierLabels[2]}</span>
+                      <div className="ac-sub-line tabular">
+                        {[
+                          bwA?.rawNumber ? `대역폭 ${bwA.rawNumber} GB/s` : null,
+                          storageA?.rawNumber ? `저장장치 ${fmtStorage(storageA.rawNumber)}` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ") || "공식 제원 기준"}
                       </div>
-                    )}
-                  </div>
-                )}
-
-                <p className="rv-exp-tip">
-                  <RichGlossaryText text={item.lifeTip} maxTooltips={2} />
-                </p>
-
-                <div className="rv-exp-evidence tabular">
-                  <span>
-                    <RichGlossaryText text={item.evidenceText} maxTooltips={2} />
-                  </span>
-                  {item.sourceUrl && (
-                    <a
-                      href={item.sourceUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="rv-src-link"
-                    >
-                      근거 보기 ↗
-                    </a>
-                  )}
-                </div>
-              </article>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* ====================================================================
-          TIER 3: 구매 전 체크포인트 & 접이식 전체 상세 스펙
-         ==================================================================== */}
-      {hasCheckpointCard && (
-        <section className="clarity-card rv-check-section" data-testid="checkpoints-section">
-          <div className="rv-section-head">
-            <div>
-              <h2 className="rv-section-title">구매 전 꼭 확인할 점</h2>
-              <p className="rv-section-sub">
-                사용 환경과 유통 방식에 따라 미리 확인해 두면 좋은 사항을 모았습니다.
-              </p>
-            </div>
-
-            {showRegionSwitch && (
-              <div className="seg-switch" role="group" aria-label="유통 방식 선택" data-testid="region-switch">
-                <button
-                  type="button"
-                  className={`seg-btn ${regionSku === "kr_official" ? "is-active" : ""}`}
-                  onClick={() => onRegionChange("kr_official")}
-                  data-testid="region-kr_official"
-                >
-                  국내 정발
-                </button>
-                <button
-                  type="button"
-                  className={`seg-btn ${regionSku === "cn_import" ? "is-active" : ""}`}
-                  onClick={() => onRegionChange("cn_import")}
-                  data-testid="region-cn_import"
-                >
-                  중국 직구
-                </button>
-              </div>
-            )}
-          </div>
-
-          <div className="rv-check-list">
-            {effectiveResult.mode === "compare" && effectiveResult.powerTcoNote && (
-              <div className="rv-check-item sev-info" data-testid="power-cost-card">
-                <span className="rv-check-pill sev-info">전기요금</span>
-                <div className="rv-check-body">
-                  <div className="rv-check-title tabular">
-                    월 예상 전기요금 차이{" "}
-                    <strong>
-                      {effectiveResult.powerTcoNote.monthlyCostDeltaKrw > 0 ? "+" : ""}
-                      {effectiveResult.powerTcoNote.monthlyCostDeltaKrw.toLocaleString("ko-KR")}원
-                    </strong>
-                  </div>
-                  <p className="rv-check-detail tabular">
-                    {effectiveResult.powerTcoNote.text}{" "}
-                    <a
-                      href={effectiveResult.powerTcoNote.sourceUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="rv-src-link"
-                    >
-                      요금표 기준 ↗
-                    </a>
-                  </p>
-                </div>
-              </div>
-            )}
-
-            {checkpoints.map(({ owner, cp }, idx) => (
-              <div key={`${cp.title}-${idx}`} className={`rv-check-item sev-${cp.severity}`}>
-                <span className={`rv-check-pill sev-${cp.severity}`}>
-                  {cp.severity === "critical" ? "주의" : cp.severity === "warn" ? "확인" : "참고"}
-                </span>
-                <div className="rv-check-body">
-                  <div className="rv-check-title">
-                    {owner && <span className="rv-check-owner">{owner} · </span>}
-                    <RichGlossaryText text={cp.title} maxTooltips={2} />
-                  </div>
-                  <p className="rv-check-detail">
-                    <RichGlossaryText text={cp.detail} maxTooltips={3} />
-                  </p>
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Collapsible Accordion: Full Raw Benchmarks + Complete Hardware Spec Sheet */}
-      <section className="clarity-card rv-accordion-card" data-testid="full-specs-accordion">
-        <button
-          type="button"
-          className="rv-accordion-trigger"
-          aria-expanded={specsOpen}
-          onClick={() => setSpecsOpen((v) => !v)}
-          data-testid="toggle-full-specs"
-        >
-          <div className="rv-accordion-left">
-            <span className="rv-accordion-title">전문 벤치마크 점수 · 전체 상세 제원 펼쳐보기</span>
-            <span className="rv-accordion-meta tabular">
-              {effectiveResult.mode === "compare"
-                ? `정밀 측정 ${rawCompareBars.length}개 · 상세 항목 ${effectiveResult.comparisonRows.length}개`
-                : `정밀 측정 ${rawSingleBars.length}개 · 상세 그룹 ${effectiveResult.specGroups.length}개`}
-            </span>
-          </div>
-          <span className={`rv-accordion-chevron ${specsOpen ? "is-open" : ""}`} aria-hidden="true">
-            ▾
-          </span>
-        </button>
-
-        {specsOpen && (
-          <div className="rv-accordion-body" data-testid="full-specs-body">
-            {(effectiveResult.mode === "compare" ? rawCompareBars.length > 0 : rawSingleBars.length > 0) && (
-              <div className="rv-raw-block">
-                <h3 className="rv-sub-heading">전문 벤치마크 · 정밀 측정표</h3>
-                <div className="rv-table-wrap">
-                  <table className="rv-spec-table tabular">
-                    <thead>
-                      <tr>
-                        <th>측정 항목</th>
-                        {effectiveResult.mode === "compare" ? (
-                          <>
-                            <th>{shortA}</th>
-                            <th>{shortB}</th>
-                            <th>차이</th>
-                          </>
-                        ) : (
-                          <>
-                            <th>측정값</th>
-                            <th>구분</th>
-                          </>
-                        )}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {effectiveResult.mode === "compare"
-                        ? rawCompareBars.map((bar) => (
-                            <tr key={bar.key}>
-                              <td className="rv-td-label">
-                                <RichGlossaryText text={bar.label.replace(/\s*\(APL\s*100%\)/gi, "")} maxTooltips={2} />
-                              </td>
-                              <td>{bar.displayA}</td>
-                              <td className={bar.winner === "B" ? "rv-td-win" : ""}>{bar.displayB}</td>
-                              <td className="rv-td-delta">{bar.deltaBadge ?? "—"}</td>
-                            </tr>
-                          ))
-                        : rawSingleBars.map((bar) => (
-                            <tr key={bar.key}>
-                              <td className="rv-td-label">
-                                <RichGlossaryText text={bar.label.replace(/\s*\(APL\s*100%\)/gi, "")} maxTooltips={2} />
-                              </td>
-                              <td className="rv-td-win">{bar.displayValue}</td>
-                              <td>{DATA_KIND_LABEL[bar.dataKind]}</td>
-                            </tr>
-                          ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-
-            <div className="rv-raw-block">
-              <h3 className="rv-sub-heading">전체 상세 제원표</h3>
-              {effectiveResult.mode === "compare" ? (
-                <div className="rv-table-wrap">
-                  <table className="rv-spec-table tabular">
-                    <thead>
-                      <tr>
-                        <th>항목</th>
-                        <th>{shortA}</th>
-                        <th>{shortB}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {effectiveResult.comparisonRows.map((row) => (
-                        <tr key={row.key}>
-                          <td className="rv-td-label">
-                            <RichGlossaryText text={row.label} maxTooltips={2} />
-                          </td>
-                          <td className={row.winner === "A" ? "rv-td-win" : ""}>
-                            {row.valueA ? <RichGlossaryText text={row.valueA} maxTooltips={2} /> : "—"}
-                          </td>
-                          <td className={row.winner === "B" ? "rv-td-win" : ""}>
-                            {row.valueB ? <RichGlossaryText text={row.valueB} maxTooltips={2} /> : "—"}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div className="rv-spec-groups">
-                  {effectiveResult.specGroups.map((group) => (
-                    <div key={group.group} className="rv-spec-group">
-                      <h4 className="rv-spec-group-title">{group.group}</h4>
-                      <dl className="rv-spec-dl">
-                        {group.items.map((item) => (
-                          <div key={item.key} className="rv-spec-dl-row">
-                            <dt>
-                              <RichGlossaryText text={item.label} maxTooltips={2} />
-                            </dt>
-                            <dd className="tabular">
-                              <div className="rv-spec-dd-val">
-                                {item.value ? (
-                                  <RichGlossaryText text={item.value} maxTooltips={2} />
-                                ) : (
-                                  "확인 불가"
-                                )}
-                              </div>
-                              {item.lifeTip && (
-                                <div className="rv-spec-dd-tip">
-                                  <RichGlossaryText text={item.lifeTip} maxTooltips={2} />
-                                </div>
-                              )}
-                            </dd>
+                    </div>
+                    <div className="ac-cell">
+                      {isCompare ? (
+                        <>
+                          <div className="ac-big-num tabular">
+                            {ramB?.rawNumber ? `${ramB.rawNumber} GB` : ramB?.value ?? "—"}
                           </div>
-                        ))}
-                      </dl>
+                          <div className="ac-sub-line tabular">
+                            {[
+                              bwB?.rawNumber ? `대역폭 ${bwB.rawNumber} GB/s` : null,
+                              storageB?.rawNumber ? `저장장치 ${fmtStorage(storageB.rawNumber)}` : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ") || "공식 제원 기준"}
+                          </div>
+                        </>
+                      ) : (
+                        <span className="ac-empty-dash">—</span>
+                      )}
                     </div>
-                  ))}
+                  </div>
                 </div>
               )}
             </div>
-          </div>
+          </section>
         )}
-      </section>
 
-      {/* ====================================================================
-          TIER 4: 신품·중고 시세 바로가기 (선택 옵션 연동) & 실제 유튜브 영상
-         ==================================================================== */}
-      <section className="clarity-card rv-market-section" data-testid="market-links-section">
-        <div className="rv-section-head">
-          <div>
-            <h2 className="rv-section-title">신품 최저가 · 중고 시세 바로 확인</h2>
-            <p className="rv-section-sub">
-              위에서 고른 메모리·저장용량 옵션 검색어에 맞춰 국내 주요 장터와 시세 페이지로 바로 연결됩니다.
-            </p>
-          </div>
-        </div>
+        {/* Section C: 디스플레이 */}
+        {hasDisplaySection && (
+          <section className="ac-section" aria-label="디스플레이" data-testid="sheet-display">
+            <h2 className="ac-section-title">디스플레이</h2>
 
-        {effectiveResult.mode === "compare" ? (
-          <div className="rv-market-split">
-            <div className="rv-market-col">
-              <div className="rv-market-col-head">
-                <span className="rv-slot-dot dot-a" />
-                <strong>{shortA}</strong>
-                {activeSkuA && <span className="rv-market-opt-tag tabular">{activeSkuA.label}</span>}
-                <span className="rv-market-col-sub">내 기기 중고 시세</span>
+            <div className="ac-rows">
+              <div className="ac-row">
+                <div className="ac-row-head">
+                  <span className="ac-row-label">
+                    화면 크기 · <TermTooltip term="Hz">주사율(Hz)</TermTooltip> ·{" "}
+                    <TermTooltip term="nits">실측 최대 밝기(nits)</TermTooltip>
+                  </span>
+                </div>
+                <div className="ac-col-2">
+                  <div className="ac-cell">
+                    <div className="ac-stat-line">
+                      <span className="ac-big-num tabular">
+                        {nitsA?.rawNumber
+                          ? `${Math.round(nitsA.rawNumber).toLocaleString("ko-KR")} nits`
+                          : hzA?.rawNumber
+                          ? `${hzA.rawNumber} Hz`
+                          : dispSizeA?.value ?? "—"}
+                      </span>
+                      {isCompare &&
+                        nitsA?.rawNumber &&
+                        nitsB?.rawNumber &&
+                        nitsA.rawNumber - nitsB.rawNumber >= 30 && (
+                          <span className="ac-ratio-badge is-win-a tabular">
+                            +{Math.round(nitsA.rawNumber - nitsB.rawNumber)} nits
+                          </span>
+                        )}
+                    </div>
+                    <div className="ac-sub-line tabular">
+                      {[
+                        dispSizeA?.value?.replace(/\s*\([^)]*\)/g, ""),
+                        hzA?.rawNumber ? `${hzA.rawNumber}Hz` : null,
+                        pwmA?.value ? pwmA.value.replace(/\s*\([^)]*\)/g, "") : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    </div>
+                  </div>
+
+                  <div className="ac-cell">
+                    {isCompare ? (
+                      <>
+                        <div className="ac-stat-line">
+                          <span className="ac-big-num tabular">
+                            {nitsB?.rawNumber
+                              ? `${Math.round(nitsB.rawNumber).toLocaleString("ko-KR")} nits`
+                              : hzB?.rawNumber
+                              ? `${hzB.rawNumber} Hz`
+                              : dispSizeB?.value ?? "—"}
+                          </span>
+                          {nitsA?.rawNumber &&
+                            nitsB?.rawNumber &&
+                            nitsB.rawNumber - nitsA.rawNumber >= 30 && (
+                              <span className="ac-ratio-badge is-win-b tabular">
+                                +{Math.round(nitsB.rawNumber - nitsA.rawNumber)} nits
+                              </span>
+                            )}
+                        </div>
+                        <div className="ac-sub-line tabular">
+                          {[
+                            dispSizeB?.value?.replace(/\s*\([^)]*\)/g, ""),
+                            hzB?.rawNumber ? `${hzB.rawNumber}Hz` : null,
+                            pwmB?.value ? pwmB.value.replace(/\s*\([^)]*\)/g, "") : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </div>
+                      </>
+                    ) : (
+                      <span className="ac-empty-dash">—</span>
+                    )}
+                  </div>
+                </div>
               </div>
-              <div className="rv-market-pills">
-                {effectiveResult.marketLinks.a.map((link) => (
+            </div>
+          </section>
+        )}
+
+        {/* Section D: 배터리 · 휴대성 (or 소비 전력 for Desktop Parts) */}
+        {hasMobilitySection && (
+          <section className="ac-section" aria-label="배터리 및 휴대성" data-testid="sheet-mobility">
+            <h2 className="ac-section-title">
+              {batHoursA || batHoursB || weightA || weightB ? "배터리 · 휴대성" : "전력 · 효율"}
+            </h2>
+
+            <div className="ac-rows">
+              {(batHoursA || batHoursB || batMahA || batMahB) && (
+                <div className="ac-row">
+                  <div className="ac-row-head">
+                    <span className="ac-row-label">배터리 사용시간 · 충전</span>
+                  </div>
+                  <div className="ac-col-2">
+                    <div className="ac-cell">
+                      <div className="ac-stat-line">
+                        <span className="ac-big-num tabular">
+                          {batHoursA
+                            ? fmtHours(batHoursA)
+                            : batMahA?.rawNumber
+                            ? `${Math.round(batMahA.rawNumber).toLocaleString("ko-KR")} mAh`
+                            : "—"}
+                        </span>
+                        {isCompare &&
+                          batHoursA?.rawNumber &&
+                          batHoursB?.rawNumber &&
+                          batHoursA.rawNumber - batHoursB.rawNumber >= 0.5 && (
+                            <span className="ac-ratio-badge is-win-a tabular">
+                              +{(batHoursA.rawNumber - batHoursB.rawNumber).toFixed(1).replace(/\.0$/, "")}시간
+                            </span>
+                          )}
+                      </div>
+                      <div className="ac-sub-line tabular">
+                        {[
+                          batMahA?.rawNumber ? `${Math.round(batMahA.rawNumber).toLocaleString("ko-KR")} mAh` : null,
+                          chargeA?.rawNumber ? `최대 ${chargeA.rawNumber}W 충전` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ") || "실사용 측정 기준"}
+                      </div>
+                    </div>
+
+                    <div className="ac-cell">
+                      {isCompare ? (
+                        <>
+                          <div className="ac-stat-line">
+                            <span className="ac-big-num tabular">
+                              {batHoursB
+                                ? fmtHours(batHoursB)
+                                : batMahB?.rawNumber
+                                ? `${Math.round(batMahB.rawNumber).toLocaleString("ko-KR")} mAh`
+                                : "—"}
+                            </span>
+                            {batHoursA?.rawNumber &&
+                              batHoursB?.rawNumber &&
+                              batHoursB.rawNumber - batHoursA.rawNumber >= 0.5 && (
+                                <span className="ac-ratio-badge is-win-b tabular">
+                                  +{(batHoursB.rawNumber - batHoursA.rawNumber).toFixed(1).replace(/\.0$/, "")}시간
+                                </span>
+                              )}
+                          </div>
+                          <div className="ac-sub-line tabular">
+                            {[
+                              batMahB?.rawNumber ? `${Math.round(batMahB.rawNumber).toLocaleString("ko-KR")} mAh` : null,
+                              chargeB?.rawNumber ? `최대 ${chargeB.rawNumber}W 충전` : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ") || "실사용 측정 기준"}
+                          </div>
+                        </>
+                      ) : (
+                        <span className="ac-empty-dash">—</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {(weightA || weightB) && (
+                <div className="ac-row">
+                  <div className="ac-row-head">
+                    <span className="ac-row-label">무게</span>
+                  </div>
+                  <div className="ac-col-2">
+                    <div className="ac-cell">
+                      <div className="ac-stat-line">
+                        <span className="ac-big-num tabular">{fmtWeight(weightA)}</span>
+                        {isCompare &&
+                          weightA?.rawNumber &&
+                          weightB?.rawNumber &&
+                          weightB.rawNumber - weightA.rawNumber >= 15 && (
+                            <span className="ac-ratio-badge is-win-a tabular">
+                              {Math.round(weightB.rawNumber - weightA.rawNumber)}g 가벼움
+                            </span>
+                          )}
+                      </div>
+                    </div>
+                    <div className="ac-cell">
+                      {isCompare ? (
+                        <div className="ac-stat-line">
+                          <span className="ac-big-num tabular">{fmtWeight(weightB)}</span>
+                          {weightA?.rawNumber &&
+                            weightB?.rawNumber &&
+                            weightA.rawNumber - weightB.rawNumber >= 15 && (
+                              <span className="ac-ratio-badge is-win-b tabular">
+                                {Math.round(weightA.rawNumber - weightB.rawNumber)}g 가벼움
+                              </span>
+                            )}
+                        </div>
+                      ) : (
+                        <span className="ac-empty-dash">—</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {!batHoursA && !batHoursB && (powerA || powerB) && (
+                <div className="ac-row">
+                  <div className="ac-row-head">
+                    <span className="ac-row-label">
+                      <TermTooltip term="TDP">소비 전력 (부하 실측)</TermTooltip>
+                    </span>
+                  </div>
+                  <div className="ac-col-2">
+                    <div className="ac-cell">
+                      <span className="ac-big-num tabular">
+                        {powerA?.rawNumber ? `${Math.round(powerA.rawNumber)} W` : powerA?.value ?? "—"}
+                      </span>
+                    </div>
+                    <div className="ac-cell">
+                      {isCompare ? (
+                        <span className="ac-big-num tabular">
+                          {powerB?.rawNumber ? `${Math.round(powerB.rawNumber)} W` : powerB?.value ?? "—"}
+                        </span>
+                      ) : (
+                        <span className="ac-empty-dash">—</span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+
+        {/* Section E: 시세 · 매물 확인 */}
+        <section className="ac-section" aria-label="시세 및 매물 확인" data-testid="market-links-section">
+          <h2 className="ac-section-title">시세 · 매물 확인</h2>
+
+          <div className="ac-col-2 ac-market-grid">
+            <div className="ac-market-col">
+              <div className="ac-market-head">
+                <span className="ac-market-name">{shortA}</span>
+                {activeSkuA && <span className="ac-market-opt tabular">{activeSkuA.label}</span>}
+              </div>
+              <div className="ac-pill-group">
+                {marketsA.map((link) => (
                   <a
                     key={link.url}
                     href={link.url}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="rv-market-pill"
+                    className="ac-market-pill"
                   >
-                    <span className="rv-mp-name">{link.platform}</span>
-                    <span className="rv-mp-kind">{MARKET_KIND_LABEL[link.kind] ?? link.kind}</span>
+                    <span>{link.platform}</span>
+                    <span className="ac-mp-kind">{MARKET_KIND_LABEL[link.kind] ?? link.kind}</span>
                   </a>
                 ))}
               </div>
             </div>
 
-            <div className="rv-market-col">
-              <div className="rv-market-col-head">
-                <span className="rv-slot-dot dot-b" />
-                <strong>{shortB}</strong>
-                {activeSkuB && <span className="rv-market-opt-tag tabular">{activeSkuB.label}</span>}
-                <span className="rv-market-col-sub">새 기기 최저가 · 중고 시세</span>
-              </div>
-              <div className="rv-market-pills">
-                {effectiveResult.marketLinks.b.map((link) => (
-                  <a
-                    key={link.url}
-                    href={link.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="rv-market-pill"
-                  >
-                    <span className="rv-mp-name">{link.platform}</span>
-                    <span className="rv-mp-kind">{MARKET_KIND_LABEL[link.kind] ?? link.kind}</span>
-                  </a>
-                ))}
-              </div>
+            <div className="ac-market-col">
+              {isCompare && profileB ? (
+                <>
+                  <div className="ac-market-head">
+                    <span className="ac-market-name">{shortB}</span>
+                    {activeSkuB && <span className="ac-market-opt tabular">{activeSkuB.label}</span>}
+                  </div>
+                  <div className="ac-pill-group">
+                    {marketsB.map((link) => (
+                      <a
+                        key={link.url}
+                        href={link.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="ac-market-pill"
+                      >
+                        <span>{link.platform}</span>
+                        <span className="ac-mp-kind">{MARKET_KIND_LABEL[link.kind] ?? link.kind}</span>
+                      </a>
+                    ))}
+                  </div>
+                </>
+              ) : (
+                <span className="ac-empty-dash">—</span>
+              )}
             </div>
           </div>
-        ) : (
-          <div className="rv-market-single-wrap">
-            {activeSkuA && (
-              <div className="rv-market-query-note tabular">
-                연동 검색어: <strong>{activeSkuA.marketQuery}</strong>
-              </div>
-            )}
-            <div className="rv-market-pills">
-              {effectiveResult.marketLinks.map((link) => (
-                <a
-                  key={link.url}
-                  href={link.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="rv-market-pill"
-                >
-                  <span className="rv-mp-name">{link.platform}</span>
-                  <span className="rv-mp-kind">{MARKET_KIND_LABEL[link.kind] ?? link.kind}</span>
-                </a>
-              ))}
-            </div>
-          </div>
-        )}
-      </section>
+        </section>
 
-      <section className="clarity-card rv-video-section">
-        <VideoPanel
-          mode={effectiveResult.mode}
-          nameA={effectiveProfileA.device.name}
-          nameB={effectiveProfileB ? effectiveProfileB.device.name : null}
-          category={effectiveProfileB ? effectiveProfileB.device.category : effectiveProfileA.device.category}
-          embedded
-        />
-      </section>
+        {/* ====================================================================
+            5. BOTTOM SINGLE TOGGLE: [전체 세부 제원 펼쳐보기 +]
+           ==================================================================== */}
+        <section className="ac-details-section" data-testid="full-specs-accordion">
+          <button
+            type="button"
+            className="ac-details-toggle"
+            aria-expanded={specsOpen}
+            onClick={() => setSpecsOpen((v) => !v)}
+            data-testid="toggle-full-specs"
+          >
+            <span>{specsOpen ? "전체 세부 제원 접기" : "전체 세부 제원 펼쳐보기"}</span>
+            <span className="ac-toggle-sign" aria-hidden="true">
+              {specsOpen ? "−" : "+"}
+            </span>
+          </button>
+
+          {specsOpen && (
+            <div className="ac-details-body" data-testid="full-specs-body">
+              {showRegionSwitch && (
+                <div className="ac-region-bar" data-testid="region-switch">
+                  <span className="ac-region-label">유통 기준</span>
+                  <div className="ac-pill-group">
+                    <button
+                      type="button"
+                      className={`ac-pill ${regionSku === "kr_official" ? "is-active" : ""}`}
+                      onClick={() => onRegionChange("kr_official")}
+                      data-testid="region-kr_official"
+                    >
+                      국내 정발
+                    </button>
+                    <button
+                      type="button"
+                      className={`ac-pill ${regionSku === "cn_import" ? "is-active" : ""}`}
+                      onClick={() => onRegionChange("cn_import")}
+                      data-testid="region-cn_import"
+                    >
+                      중국 직구
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Compact 1-Line Factual Notes (Widevine / Power TCO) — Plain Hairline Rows */}
+              {(factualNotes.length > 0 || (effectiveResult.mode === "compare" && effectiveResult.powerTcoNote)) && (
+                <div className="ac-notes-block">
+                  <h3 className="ac-sub-heading">유통 · 전력 참고 사항</h3>
+                  <ul className="ac-notes-list">
+                    {effectiveResult.mode === "compare" && effectiveResult.powerTcoNote && (
+                      <li className="tabular">
+                        <strong>월 예상 전기요금 차이</strong>{" "}
+                        {effectiveResult.powerTcoNote.monthlyCostDeltaKrw > 0 ? "+" : ""}
+                        {effectiveResult.powerTcoNote.monthlyCostDeltaKrw.toLocaleString("ko-KR")}원 —{" "}
+                        {effectiveResult.powerTcoNote.text}
+                      </li>
+                    )}
+                    {factualNotes.map(({ owner, cp }, idx) => (
+                      <li key={`${cp.title}-${idx}`}>
+                        <strong>
+                          {owner ? `${owner} · ` : ""}
+                          <RichGlossaryText text={cp.title} maxTooltips={1} />
+                        </strong>{" "}
+                        — <RichGlossaryText text={cp.detail} maxTooltips={2} />
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {/* Full Raw Benchmarks Table */}
+              {(effectiveResult.mode === "compare" ? rawCompareBars.length > 0 : rawSingleBars.length > 0) && (
+                <div className="ac-table-block">
+                  <h3 className="ac-sub-heading">전체 벤치마크 측정표</h3>
+                  <div className="ac-table-scroll">
+                    <table className="ac-table tabular">
+                      <thead>
+                        <tr>
+                          <th>항목</th>
+                          {effectiveResult.mode === "compare" ? (
+                            <>
+                              <th>{shortA}</th>
+                              <th>{shortB}</th>
+                              <th>차이</th>
+                            </>
+                          ) : (
+                            <>
+                              <th>측정값</th>
+                              <th>구분</th>
+                            </>
+                          )}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {effectiveResult.mode === "compare"
+                          ? rawCompareBars.map((bar) => (
+                              <tr key={bar.key}>
+                                <td className="ac-td-label">
+                                  <RichGlossaryText text={bar.label.replace(/\s*\(APL\s*100%\)/gi, "")} maxTooltips={1} />
+                                </td>
+                                <td>{bar.displayA}</td>
+                                <td className={bar.winner === "B" ? "ac-td-win" : ""}>{bar.displayB}</td>
+                                <td className="ac-td-delta">{bar.deltaBadge ?? "—"}</td>
+                              </tr>
+                            ))
+                          : rawSingleBars.map((bar) => (
+                              <tr key={bar.key}>
+                                <td className="ac-td-label">
+                                  <RichGlossaryText text={bar.label.replace(/\s*\(APL\s*100%\)/gi, "")} maxTooltips={1} />
+                                </td>
+                                <td className="ac-td-win">{bar.displayValue}</td>
+                                <td>{DATA_KIND_LABEL[bar.dataKind]}</td>
+                              </tr>
+                            ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* Full Hardware Spec Sheet (Ports, Wireless, Dimensions, etc.) */}
+              <div className="ac-table-block">
+                <h3 className="ac-sub-heading">전체 세부 제원</h3>
+                {effectiveResult.mode === "compare" ? (
+                  <div className="ac-table-scroll">
+                    <table className="ac-table tabular">
+                      <thead>
+                        <tr>
+                          <th>항목</th>
+                          <th>{shortA}</th>
+                          <th>{shortB}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {effectiveResult.comparisonRows.map((row) => (
+                          <tr key={row.key}>
+                            <td className="ac-td-label">
+                              <RichGlossaryText text={row.label} maxTooltips={1} />
+                            </td>
+                            <td className={row.winner === "A" ? "ac-td-win" : ""}>
+                              {row.valueA ? <RichGlossaryText text={row.valueA} maxTooltips={1} /> : "—"}
+                            </td>
+                            <td className={row.winner === "B" ? "ac-td-win" : ""}>
+                              {row.valueB ? <RichGlossaryText text={row.valueB} maxTooltips={1} /> : "—"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="ac-spec-groups">
+                    {effectiveResult.specGroups.map((group) => (
+                      <div key={group.group} className="ac-spec-group">
+                        <h4 className="ac-spec-group-title">{group.group}</h4>
+                        <dl className="ac-spec-dl">
+                          {group.items.map((item) => (
+                            <div key={item.key} className="ac-spec-dl-row">
+                              <dt>
+                                <RichGlossaryText text={item.label} maxTooltips={1} />
+                              </dt>
+                              <dd className="tabular">
+                                {item.value ? <RichGlossaryText text={item.value} maxTooltips={1} /> : "—"}
+                              </dd>
+                            </div>
+                          ))}
+                        </dl>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
     </div>
   );
 }
