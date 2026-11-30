@@ -3,20 +3,20 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://delta-versus.workers.dev"),
-  title: "DELTA. — 3D 하드웨어 텔레메트리 · 실측 비교 워크벤치",
+  title: "DELTA. — 기기 스펙 · 체감 비교",
   description:
-    "다크 3D 별자리 좌표계와 실측 벤치마크(Geekbench 6 · Cinebench R23 · 3DMark · 디스플레이 광학 · 배터리 · 무게)로 모든 하드웨어를 입체 해부·비교하는 정밀 텔레메트리 조종석",
+    "노트북, 스마트폰, 태블릿, 그래픽카드, 헤드폰, 카메라까지 어려운 숫자 대신 실생활 체감으로 한눈에 비교하세요.",
   openGraph: {
-    title: "DELTA. — 3D 하드웨어 텔레메트리 · 실측 비교 워크벤치",
-    description: "실측 벤치마크 3D 좌표계 · 기변 체감 판독기",
-    images: [{ url: "/og.png", width: 1200, height: 630, alt: "DELTA. 3D Hardware Telemetry Workbench" }],
+    title: "DELTA. — 기기 스펙 · 체감 비교",
+    description: "지금 쓰는 기기와 바꿀 기기의 실생활 체감 차이를 한눈에 비교합니다.",
+    images: [{ url: "/og.png", width: 1200, height: 630, alt: "DELTA. 기기 스펙 체감 비교" }],
     type: "website",
     locale: "ko_KR",
   },
   twitter: {
     card: "summary_large_image",
-    title: "DELTA. — 3D 하드웨어 텔레메트리 · 실측 비교 워크벤치",
-    description: "실측 벤치마크 3D 좌표계 · 기변 체감 판독기",
+    title: "DELTA. — 기기 스펙 · 체감 비교",
+    description: "지금 쓰는 기기와 바꿀 기기의 실생활 체감 차이를 한눈에 비교합니다.",
     images: ["/og.png"],
   },
 };
@@ -28,10 +28,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <link
           rel="stylesheet"
           href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css"
-        />
-        <link
-          rel="stylesheet"
-          href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap"
         />
       </head>
       <body>{children}</body>

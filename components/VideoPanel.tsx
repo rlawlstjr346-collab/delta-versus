@@ -12,7 +12,7 @@ interface VideoPanelProps {
   embedded?: boolean;
 }
 
-export function VideoPanel({ mode, nameA, nameB, category, embedded = false }: VideoPanelProps) {
+export function VideoPanel({ mode, nameA, nameB, category }: VideoPanelProps) {
   const [lang, setLang] = useState<"ko" | "global">("ko");
   const [excludeShorts, setExcludeShorts] = useState(true);
   const [data, setData] = useState<VideosResponse | null>(null);
@@ -36,7 +36,7 @@ export function VideoPanel({ mode, nameA, nameB, category, embedded = false }: V
         if (refreshTick > 0) params.set("refresh", "1");
 
         const res = await fetch(`/api/videos?${params.toString()}`);
-        if (!res.ok) throw new Error(`영상 조회 실패 (${res.status})`);
+        if (!res.ok) throw new Error(`영상을 불러오지 못했습니다 (${res.status})`);
         const json = (await res.json()) as VideosResponse;
         if (!cancelled) {
           setData(json);
@@ -60,45 +60,41 @@ export function VideoPanel({ mode, nameA, nameB, category, embedded = false }: V
   const currentBucket = data?.buckets.find((b) => b.bucket === activeBucket) ?? data?.buckets[0] ?? null;
 
   return (
-    <div className={embedded ? "video-embedded" : "panel"} data-testid="video-panel">
-      <div className="section-head" style={{ marginBottom: 10 }}>
+    <div className="vp-root" data-testid="video-panel">
+      <div className="vp-head">
         <div>
-          <h2 className="section-title" style={{ marginBottom: 2 }}>
-            실존 유튜브 리뷰 · 실측 영상 (페이지 내 즉시 재생)
-          </h2>
-          <div style={{ fontSize: "0.8rem", color: "var(--ink-muted)" }}>
-            클릭 전에는 iframe을 로드하지 않으며(Lite Facade), 썸네일 클릭 시 바로 인라인 재생됩니다.
-          </div>
+          <h3 className="vp-title">실제 유튜브 리뷰 · 비교 영상</h3>
+          <p className="vp-sub">썸네일을 누르면 이 페이지 안에서 바로 재생됩니다.</p>
         </div>
 
-        <div className="toolbar-actions">
-          <div className="region-switch" role="group" aria-label="영상 언어 선택">
+        <div className="vp-controls">
+          <div className="seg-switch" role="group" aria-label="영상 언어 선택">
             <button
               type="button"
-              className={`region-btn ${lang === "ko" ? "active" : ""}`}
+              className={`seg-btn ${lang === "ko" ? "is-active" : ""}`}
               onClick={() => setLang("ko")}
             >
               한국어
             </button>
             <button
               type="button"
-              className={`region-btn ${lang === "global" ? "active" : ""}`}
+              className={`seg-btn ${lang === "global" ? "is-active" : ""}`}
               onClick={() => setLang("global")}
             >
               글로벌
             </button>
           </div>
-          <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: "0.8rem", color: "var(--ink-secondary)" }}>
+          <label className="vp-checkbox">
             <input
               type="checkbox"
               checked={excludeShorts}
               onChange={(e) => setExcludeShorts(e.target.checked)}
             />
-            60초 미만 쇼츠 제외
+            <span>쇼츠 제외</span>
           </label>
           <button
             type="button"
-            className="btn btn-sm"
+            className="btn-soft btn-xs"
             onClick={() => setRefreshTick((t) => t + 1)}
             disabled={loading}
           >
@@ -108,14 +104,14 @@ export function VideoPanel({ mode, nameA, nameB, category, embedded = false }: V
       </div>
 
       {data && data.buckets.length > 0 && (
-        <div className="video-tabs" role="tablist">
+        <div className="vp-tabs" role="tablist">
           {data.buckets.map((b) => (
             <button
               key={b.bucket}
               type="button"
               role="tab"
               aria-selected={currentBucket?.bucket === b.bucket}
-              className={`tab-btn ${currentBucket?.bucket === b.bucket ? "active" : ""}`}
+              className={`vp-tab ${currentBucket?.bucket === b.bucket ? "is-active" : ""}`}
               onClick={() => setActiveBucket(b.bucket)}
             >
               {b.label} <span className="tabular">({b.videos.length})</span>
@@ -125,12 +121,13 @@ export function VideoPanel({ mode, nameA, nameB, category, embedded = false }: V
       )}
 
       {loading && (
-        <div style={{ padding: "20px 0", fontSize: "0.88rem", color: "var(--ink-muted)" }}>
-          실존 유튜브 영상 ID 리졸브 및 oEmbed 검증 중...
+        <div className="vp-loading">
+          <span className="vp-spinner" aria-hidden="true" />
+          <span>관련 유튜브 영상을 찾고 있습니다...</span>
         </div>
       )}
 
-      {error && <div className="status-banner error">{error}</div>}
+      {error && <div className="vp-empty">{error}</div>}
 
       {!loading && currentBucket && currentBucket.videos.length > 0 && (
         <div className="video-grid">
@@ -141,9 +138,9 @@ export function VideoPanel({ mode, nameA, nameB, category, embedded = false }: V
       )}
 
       {!loading && currentBucket && currentBucket.videos.length === 0 && !error && (
-        <div style={{ padding: "14px 0", fontSize: "0.86rem", color: "var(--ink-muted)" }}>
-          현재 언어({lang === "ko" ? "한국어" : "글로벌"})에서 검증된 영상이 없습니다. 상단 언어 스위치를{" "}
-          <strong>{lang === "ko" ? "글로벌" : "한국어"}</strong>로 전환해 확인해 보세요.
+        <div className="vp-empty">
+          현재 언어({lang === "ko" ? "한국어" : "글로벌"})에서 표시할 영상이 없습니다. 상단 스위치를{" "}
+          <strong>{lang === "ko" ? "글로벌" : "한국어"}</strong>로 전환해 보세요.
         </div>
       )}
     </div>

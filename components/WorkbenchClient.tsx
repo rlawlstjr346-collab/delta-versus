@@ -7,23 +7,16 @@ import {
   type DetectedClientEnv,
   type SavedVerifiedDevice,
 } from "@/lib/clientDeviceDetect";
-import { makeShortDeviceLabel, profileToConstellationPeer } from "@/lib/constellation";
 import { parseIntent } from "@/lib/intent";
+import { SHOWCASE_CARDS, SHOWCASE_TABS, type ShowcaseTabId } from "@/lib/showcase";
 import type { AnalyzeResult, ConstellationPeer, RegionSku } from "@/lib/types";
+import { DeviceSearchInput } from "./DeviceSearchInput";
 import { MyDeviceModal } from "./MyDeviceModal";
-import { SpatialConstellationCube } from "./SpatialConstellationCube";
-import { TelemetryInspector, type InspectorTab } from "./TelemetryInspector";
+import { ResultView } from "./ResultView";
 
 interface WorkbenchClientProps {
-  initialPeers: ConstellationPeer[];
+  initialPeers?: ConstellationPeer[];
 }
-
-const LAUNCHER_PILLS: Array<{ label: string; query: string; region?: RegionSku }> = [
-  { label: "맥북 에어 M1 vs M4", query: "맥북 에어 M1 vs 맥북 에어 M4" },
-  { label: "샤오신패드 프로 2025", query: "샤오신패드 프로 12.7 2025", region: "cn_import" },
-  { label: "WH-1000XM5 vs XM6", query: "XM5 vs XM6" },
-  { label: "Akai MPC Live III", query: "Akai MPC Live III" },
-];
 
 const DEFAULT_CLIENT_ENV: DetectedClientEnv = {
   os: "unknown",
@@ -32,35 +25,29 @@ const DEFAULT_CLIENT_ENV: DetectedClientEnv = {
   uaModel: null,
   cores: null,
   memoryGb: null,
-  statusBadge: "BROWSER · 100% 실측 복붙 지원",
-  ctaLabel: "지금 쓰는 내 기기 실측 띄우기",
-  ctaSub: "3초 OS 실측 복붙 · 추측 0%",
+  statusBadge: "",
+  ctaLabel: "",
+  ctaSub: "",
   directLaunchQuery: null,
   liveCard: null,
 };
 
-export function WorkbenchClient({ initialPeers }: WorkbenchClientProps) {
-  const [queryText, setQueryText] = useState("");
+export function WorkbenchClient(_props: WorkbenchClientProps) {
+  const [inputA, setInputA] = useState("");
+  const [inputB, setInputB] = useState("");
   const [regionSku, setRegionSku] = useState<RegionSku>("kr_official");
   const [result, setResult] = useState<AnalyzeResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showcaseTab, setShowcaseTab] = useState<ShowcaseTabId>("all");
+
   const [modalOpen, setModalOpen] = useState(false);
-  const [modalTarget, setModalTarget] = useState<"A" | "B">("A");
-  const [comparePromptOpen, setComparePromptOpen] = useState(false);
-  const [compareDraft, setCompareDraft] = useState("");
   const [clientEnv, setClientEnv] = useState<DetectedClientEnv>(DEFAULT_CLIENT_ENV);
   const [savedDevice, setSavedDevice] = useState<SavedVerifiedDevice | null>(null);
 
-  // Synced state between 3D Stage & 3-Tab Inspector
-  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("metrics");
-  const [focusedMetricKey, setFocusedMetricKey] = useState<string | null>(null);
-  const [focusedAxisTag, setFocusedAxisTag] = useState<"X" | "Y" | "Z" | null>(null);
+  const inputARef = useRef<HTMLInputElement | null>(null);
+  const inputBRef = useRef<HTMLInputElement | null>(null);
 
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const compareInputRef = useRef<HTMLInputElement | null>(null);
-
-  // Detect client OS / unmasked WebGL GPU / Android UA-CH + load saved verified device
   useEffect(() => {
     let active = true;
     setSavedDevice(loadSavedVerifiedDevice());
@@ -71,27 +58,6 @@ export function WorkbenchClient({ initialPeers }: WorkbenchClientProps) {
       active = false;
     };
   }, []);
-
-  // Global "/" shortcut focuses the unified command capsule (Perplexity / Raycast ergonomics)
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (modalOpen) return;
-      const tag = (document.activeElement?.tagName ?? "").toLowerCase();
-      if (tag === "input" || tag === "textarea" || tag === "select") return;
-      if (e.key === "/") {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [modalOpen]);
-
-  useEffect(() => {
-    if (comparePromptOpen) {
-      window.setTimeout(() => compareInputRef.current?.focus(), 30);
-    }
-  }, [comparePromptOpen]);
 
   const syncUrl = useCallback(
     (aVal: string, bVal: string, region: RegionSku, replace = false) => {
@@ -132,13 +98,12 @@ export function WorkbenchClient({ initialPeers }: WorkbenchClientProps) {
       if (!cleanA) return;
 
       const intent = parseIntent(cleanA, cleanB);
-      setQueryText("");
-      setComparePromptOpen(false);
-      setCompareDraft("");
+      setInputA(intent.a);
+      setInputB(intent.mode === "compare" ? intent.b : "");
       setRegionSku(region);
 
       if (!options.skipPushState) {
-        syncUrl(intent.a, intent.b ?? "", region, false);
+        syncUrl(intent.a, intent.mode === "compare" ? intent.b : "", region, false);
       }
 
       setLoading(true);
@@ -149,21 +114,26 @@ export function WorkbenchClient({ initialPeers }: WorkbenchClientProps) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             inputA: intent.a,
-            inputB: intent.b ?? undefined,
+            inputB: intent.mode === "compare" ? intent.b : undefined,
             regionSku: region,
             forceRefresh: Boolean(options.forceRefresh),
           }),
         });
         const json = await res.json();
         if (!res.ok) {
-          throw new Error(json?.error || `분석 요청 실패 (${res.status})`);
+          throw new Error(json?.error || `기기를 불러오지 못했습니다 (${res.status})`);
         }
-        setResult(json as AnalyzeResult);
-        setFocusedMetricKey(null);
-        setFocusedAxisTag(null);
-        setInspectorTab("metrics");
+        const parsed = json as AnalyzeResult;
+        setResult(parsed);
+        if (parsed.mode === "compare") {
+          setInputA(parsed.a.device.name);
+          setInputB(parsed.b.device.name);
+        } else {
+          setInputA(parsed.device.name);
+          setInputB("");
+        }
       } catch (e) {
-        setError(e instanceof Error ? e.message : "분석 중 오류가 발생했습니다.");
+        setError(e instanceof Error ? e.message : "분석 중 잠시 문제가 생겼습니다. 다시 시도해 주세요.");
       } finally {
         setLoading(false);
       }
@@ -188,6 +158,8 @@ export function WorkbenchClient({ initialPeers }: WorkbenchClientProps) {
         runAnalyze(q, "", reg, { skipPushState: true });
       } else {
         setResult(null);
+        setInputA("");
+        setInputB("");
       }
     };
 
@@ -196,32 +168,33 @@ export function WorkbenchClient({ initialPeers }: WorkbenchClientProps) {
     return () => window.removeEventListener("popstate", readUrlAndRun);
   }, [runAnalyze]);
 
-  function handleSearchSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!queryText.trim()) return;
-    runAnalyze(queryText, "", regionSku);
-  }
-
-  function handleCompareDraftSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!compareDraft.trim() || !result) return;
-    const baseA = result.mode === "compare" ? result.a.device.name : result.device.name;
-    runAnalyze(baseA, compareDraft, regionSku);
-  }
-
-  function handleMyDevicePrimaryClick() {
-    // 1. Saved 100% verified device -> launch immediately without modal
-    if (savedDevice && !result) {
-      runAnalyze(savedDevice.displayName, "", regionSku);
+  function handleFormSubmit(e?: React.FormEvent) {
+    e?.preventDefault();
+    if (!inputA.trim()) {
+      inputARef.current?.focus();
       return;
     }
-    // 2. Android UA-CH exact model -> direct launch
-    if (clientEnv.directLaunchQuery && !result) {
-      runAnalyze(clientEnv.directLaunchQuery, "", regionSku);
-      return;
+    runAnalyze(inputA, inputB, regionSku);
+  }
+
+  function handleSwapInputs() {
+    const nextA = inputB;
+    const nextB = inputA;
+    setInputA(nextA);
+    setInputB(nextB);
+    if (result && nextA.trim() && nextB.trim()) {
+      runAnalyze(nextA, nextB, regionSku);
     }
-    setModalTarget("A");
-    setModalOpen(true);
+  }
+
+  function handleResetHome() {
+    setInputA("");
+    setInputB("");
+    setResult(null);
+    setError(null);
+    const url = new URL(window.location.href);
+    url.search = "";
+    window.history.pushState({}, "", url.toString());
   }
 
   function handleRegionChange(nextRegion: RegionSku) {
@@ -235,366 +208,232 @@ export function WorkbenchClient({ initialPeers }: WorkbenchClientProps) {
     }
   }
 
-  function handleCompareRival(rivalName: string) {
-    if (!result) {
-      runAnalyze(rivalName, "", regionSku);
-      return;
-    }
-    const baseA = result.mode === "compare" ? result.a.device.name : result.device.name;
-    runAnalyze(baseA, rivalName, regionSku);
-  }
+  const filteredShowcase = useMemo(() => {
+    if (showcaseTab === "all") return SHOWCASE_CARDS;
+    return SHOWCASE_CARDS.filter((c) => c.tab === showcaseTab);
+  }, [showcaseTab]);
 
-  function handleSwap() {
-    if (result && result.mode === "compare") {
-      runAnalyze(result.b.device.name, result.a.device.name, regionSku);
-    }
-  }
+  const isCompareDraft = inputB.trim().length > 0 || /\s+vs\.?\s+/i.test(inputA);
+  const submitLabel = isCompareDraft ? "비교하기" : "스펙 보기";
 
-  function handleClearCompareB() {
-    if (result && result.mode === "compare") {
-      runAnalyze(result.a.device.name, "", regionSku);
-    }
-  }
+  return (
+    <div className="page-shell">
+      {/* Minimal Clean White Top Navigation */}
+      <header className="site-header">
+        <div className="site-wrap site-header-inner">
+          <button
+            type="button"
+            className="site-brand"
+            onClick={handleResetHome}
+            aria-label="DELTA 홈으로 돌아가기"
+          >
+            DELTA<span className="site-brand-dot">.</span>
+          </button>
 
-  function handleOpenSingle(deviceName: string) {
-    runAnalyze(deviceName, "", regionSku);
-  }
-
-  function handleResetHome() {
-    setQueryText("");
-    setResult(null);
-    setError(null);
-    setComparePromptOpen(false);
-    setFocusedMetricKey(null);
-    setFocusedAxisTag(null);
-    const url = new URL(window.location.href);
-    url.search = "";
-    window.history.pushState({}, "", url.toString());
-  }
-
-  const stageData = useMemo(() => {
-    if (!result) return null;
-    if (result.mode === "single") {
-      return {
-        mode: "single" as const,
-        primaryPeer: profileToConstellationPeer(result),
-        secondaryPeer: null,
-        peers: result.peers && result.peers.length > 0 ? result.peers : initialPeers,
-        generations: result.device.generations,
-        suggestedRivals: result.suggestedRivals,
-        currentDeviceName: result.device.name,
-      };
-    }
-    return {
-      mode: "compare" as const,
-      primaryPeer: profileToConstellationPeer(result.a),
-      secondaryPeer: profileToConstellationPeer(result.b),
-      peers: result.peers && result.peers.length > 0 ? result.peers : initialPeers,
-      generations: result.b.device.generations ?? result.a.device.generations,
-      suggestedRivals: result.b.suggestedRivals,
-      currentDeviceName: result.b.device.name,
-    };
-  }, [result, initialPeers]);
-
-  const handleFocusAxis = useCallback((metricKey: string, axisTag: "X" | "Y" | "Z") => {
-    setFocusedMetricKey(metricKey);
-    setFocusedAxisTag(axisTag);
-    setInspectorTab("metrics");
-  }, []);
-
-  const handleFocusMetric = useCallback((metricKey: string) => {
-    setFocusedMetricKey(metricKey);
-    setFocusedAxisTag(null);
-  }, []);
-
-  // =========================================================================
-  // 1. PERPLEXITY-STYLE CENTRAL FOCUS LAUNCHER (`/` without query)
-  // =========================================================================
-  if (!result && !loading) {
-    return (
-      <main className="launcher-shell" data-testid="launcher-home">
-        <div className="launcher-center">
-          <div className="launcher-brand">
-            <h1 className="launcher-title">
-              DELTA<span className="brand-dot">.</span>
-            </h1>
-            <p className="launcher-slogan">실측 벤치마크 3D 좌표계 · 기변 체감 판독기</p>
-          </div>
-
-          {/* Primary 1-Button: Launch My Current Device (Instant launch if verified device saved) */}
-          <div className="launcher-mydevice-wrap">
-            <button
-              type="button"
-              className="launcher-mydevice-btn"
-              onClick={handleMyDevicePrimaryClick}
-              data-testid="open-my-device-modal"
-            >
-              <span className="lmb-main">
-                {savedDevice ? `내 기기 바로 띄우기 · ${savedDevice.displayName}` : clientEnv.ctaLabel}
-              </span>
-              <span className="lmb-sub">
-                {savedDevice
-                  ? "저장된 100% 실측 사양으로 모달 없이 즉시 3D 좌표계 착륙"
-                  : clientEnv.ctaSub}
-              </span>
+          {result && (
+            <button type="button" className="btn-soft btn-xs" onClick={handleResetHome}>
+              인기 비교 보기
             </button>
-            {savedDevice && (
+          )}
+        </div>
+      </header>
+
+      <main className="site-wrap site-main" data-testid={result ? "result-workspace" : "home-landing"}>
+        {/* Home Headline (only shown before search) */}
+        {!result && !loading && (
+          <section className="home-hero">
+            <h1 className="home-hero-title">
+              바꾸면 얼마나 달라질까,
+              <br />
+              기기 체감 차이를 한눈에 비교하세요
+            </h1>
+            <p className="home-hero-sub">
+              노트북·스마트폰·태블릿부터 그래픽카드·헤드폰·카메라까지, 어려운 점수 대신 쉬운 말로 정리해 드립니다.
+            </p>
+          </section>
+        )}
+
+        {/* Dual Search Bar Card (Always cleanly accessible at top) */}
+        <section className={`clarity-card search-card ${result ? "is-compact" : ""}`} aria-label="기기 검색 및 비교">
+          <form className="dual-search-form" onSubmit={handleFormSubmit}>
+            <div className="dual-search-row">
+              <div className="dual-slot">
+                <DeviceSearchInput
+                  value={inputA}
+                  onChange={setInputA}
+                  onSelectOption={(opt) => {
+                    if (inputB.trim()) {
+                      runAnalyze(opt.name, inputB, regionSku);
+                    }
+                  }}
+                  onSubmitEnter={() => handleFormSubmit()}
+                  placeholder="지금 쓰는 기기 (예: 맥북 에어 M1)"
+                  label="지금 쓰는 기기"
+                  testId="input-a"
+                  inputRef={inputARef}
+                />
+                <div className="slot-helper-row">
+                  <button
+                    type="button"
+                    className="helper-text-btn"
+                    onClick={() => setModalOpen(true)}
+                    data-testid="open-my-device-modal"
+                  >
+                    내 컴퓨터 사양 붙여넣기로 찾기
+                  </button>
+                  {savedDevice && (
+                    <button
+                      type="button"
+                      className="helper-saved-chip"
+                      onClick={() => setInputA(savedDevice.displayName)}
+                    >
+                      저장됨: {savedDevice.displayName}
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <button
                 type="button"
-                className="launcher-remeasure-btn"
-                onClick={() => {
-                  setModalTarget("A");
-                  setModalOpen(true);
-                }}
-                data-testid="open-remeasure-modal"
+                className="swap-circle-btn"
+                onClick={handleSwapInputs}
+                aria-label="두 기기 자리 바꾸기"
+                title="두 기기 자리 바꾸기"
+                data-testid="swap-inputs-btn"
               >
-                실측 사양 다시 측정 / 변경
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M7 16V4m0 0L3 8m4-4 4 4M17 8v12m0 0 4-4m-4 4-4-4" />
+                </svg>
               </button>
-            )}
-          </div>
 
-          {/* Perplexity Unified Search Capsule */}
-          <form className="launcher-search-form" onSubmit={handleSearchSubmit}>
-            <div className="launcher-search-capsule">
-              <input
-                ref={searchInputRef}
-                type="text"
-                className="launcher-search-input"
-                placeholder="기기명 입력 또는 'M1 에어 vs M4 에어' 바로 비교..."
-                value={queryText}
-                onChange={(e) => setQueryText(e.target.value)}
-                aria-label="기기명 또는 비교식 검색"
-                data-testid="input-a"
-              />
-              <kbd className="kbd-cap" title="검색창 바로가기 (/)">
-                /
-              </kbd>
+              <div className="dual-slot">
+                <DeviceSearchInput
+                  value={inputB}
+                  onChange={setInputB}
+                  onSelectOption={(opt) => {
+                    if (inputA.trim()) {
+                      runAnalyze(inputA, opt.name, regionSku);
+                    }
+                  }}
+                  onSubmitEnter={() => handleFormSubmit()}
+                  placeholder="비교할 기기 (비워두면 단독 상세 보기)"
+                  label="비교할 기기"
+                  testId="input-b"
+                  inputRef={inputBRef}
+                />
+              </div>
+
               <button
                 type="submit"
-                className="capsule-go-btn"
-                disabled={!queryText.trim()}
-                aria-label="검색 실행"
+                className="btn-solid search-submit-btn"
+                disabled={loading}
                 data-testid="submit-analyze"
               >
-                →
+                {loading ? "불러오는 중..." : submitLabel}
               </button>
             </div>
           </form>
 
-          {error && <div className="launcher-error">{error}</div>}
-
-          {/* 4 Curated One-Click Starter Pills */}
-          <div className="launcher-pills" role="group" aria-label="추천 체험 기기">
-            {LAUNCHER_PILLS.map((pill) => (
-              <button
-                key={pill.label}
-                type="button"
-                className="launcher-pill"
-                onClick={() => runAnalyze(pill.query, "", pill.region ?? "kr_official")}
-              >
-                {pill.label}
+          {error && (
+            <div className="search-error-banner" role="alert">
+              <span>{error}</span>
+              <button type="button" className="btn-soft btn-xs" onClick={() => setError(null)}>
+                닫기
               </button>
-            ))}
-          </div>
-        </div>
+            </div>
+          )}
+        </section>
 
-        <MyDeviceModal
-          open={modalOpen}
-          clientEnv={clientEnv}
-          savedDevice={savedDevice}
-          targetSlot={modalTarget}
-          onClose={() => setModalOpen(false)}
-          onApply={(name, target) => runAnalyze(name, target === "B" ? "" : "", regionSku)}
-          onSavedDeviceChange={setSavedDevice}
-        />
-      </main>
-    );
-  }
+        {/* Loading State */}
+        {loading && !result && (
+          <section className="clarity-card loading-card" aria-live="polite">
+            <span className="loading-spinner" aria-hidden="true" />
+            <div>
+              <strong className="loading-title">기기 스펙과 체감 데이터를 정리하고 있습니다</strong>
+              <p className="loading-sub">잠시만 기다려 주세요.</p>
+            </div>
+          </section>
+        )}
 
-  // =========================================================================
-  // 2. MINIMAL 56px HEADER + CONCENTRIC 16px ROUNDED DARK BEZEL COCKPIT
-  // =========================================================================
-  return (
-    <main className="cockpit-shell cockpit-enter">
-      {/* Ultra-Clean 56px Header: Brand + Single Unified Search Capsule + 2 Action Pills */}
-      <header className="cockpit-topbar">
-        <button
-          type="button"
-          className="brand-mark"
-          onClick={handleResetHome}
-          title="홈 런처로 돌아가기"
-        >
-          DELTA<span className="brand-dot">.</span>
-        </button>
-
-        {/* Unified Search Capsule with Embedded Active Device/Compare Chip */}
-        <form className="unified-capsule-form" onSubmit={handleSearchSubmit}>
-          <div className="unified-capsule">
-            {result && (
-              <div className="capsule-context-chip">
-                <span className="ccc-name">
-                  {result.mode === "compare"
-                    ? makeShortDeviceLabel(result.a.device.name)
-                    : makeShortDeviceLabel(result.device.name)}
-                </span>
-                {result.mode === "compare" && (
-                  <>
-                    <button
-                      type="button"
-                      className="ccc-icon-btn"
-                      onClick={handleSwap}
-                      title="A와 B 자리 바꾸기"
-                      aria-label="A와 B 스왑"
-                      data-testid="capsule-swap"
-                    >
-                      ⇄
-                    </button>
-                    <span className="ccc-name ccc-b">{makeShortDeviceLabel(result.b.device.name)}</span>
-                    <button
-                      type="button"
-                      className="ccc-icon-btn"
-                      onClick={handleClearCompareB}
-                      title="비교 해제하고 단독 보기"
-                      aria-label="비교 해제"
-                      data-testid="capsule-clear-compare"
-                    >
-                      ×
-                    </button>
-                  </>
-                )}
+        {/* Initial Home Showcase: 6 Curated Popular Comparisons + KREAM Curation Tabs */}
+        {!result && !loading && (
+          <section className="showcase-section" aria-label="인기 비교 모음" data-testid="showcase-section">
+            <div className="showcase-head">
+              <h2 className="showcase-title">가장 많이 비교하는 인기 조합</h2>
+              <div className="curation-tabs" role="tablist" aria-label="카테고리 필터">
+                {SHOWCASE_TABS.map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={showcaseTab === tab.id}
+                    className={`curation-pill ${showcaseTab === tab.id ? "is-active" : ""}`}
+                    onClick={() => setShowcaseTab(tab.id)}
+                    data-testid={`showcase-tab-${tab.id}`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
               </div>
-            )}
+            </div>
 
-            <input
-              ref={searchInputRef}
-              type="text"
-              className="unified-capsule-input"
-              placeholder="다른 기기 검색 또는 'A vs B' 비교..."
-              value={queryText}
-              onChange={(e) => setQueryText(e.target.value)}
-              aria-label="통합 기기 검색"
-              data-testid="input-a"
-            />
-            <kbd className="kbd-cap kbd-hide-sm">/</kbd>
-          </div>
-        </form>
+            <div className="showcase-grid">
+              {filteredShowcase.map((card) => (
+                <button
+                  key={card.id}
+                  type="button"
+                  className="clarity-card showcase-card"
+                  onClick={() =>
+                    runAnalyze(card.inputA, card.inputB, card.regionSku ?? "kr_official")
+                  }
+                  data-testid={`showcase-card-${card.id}`}
+                >
+                  <div className="sc-top">
+                    <span className="sc-cat">{card.categoryTag}</span>
+                    <span className="sc-arrow" aria-hidden="true">→</span>
+                  </div>
+                  <h3 className="sc-title">{card.title}</h3>
+                  <p className="sc-sub">{card.subtitle}</p>
+                  <div className="sc-badge tabular">{card.previewBadge}</div>
+                </button>
+              ))}
+            </div>
+          </section>
+        )}
 
-        {/* Right: Strictly 2 Pill Triggers */}
-        <div className="topbar-pills">
-          <button
-            type="button"
-            className="header-pill"
-            onClick={() => {
-              setModalTarget("A");
-              setModalOpen(true);
+        {/* 4-Tier Apple Compare x Toss Result View */}
+        {result && (
+          <ResultView
+            result={result}
+            regionSku={regionSku}
+            onRegionChange={handleRegionChange}
+            onSelectSingle={(name) => runAnalyze(name, "", regionSku)}
+            onCompareWith={(a, b) => runAnalyze(a, b, regionSku)}
+            onSwapCompare={() => {
+              if (result.mode === "compare") {
+                runAnalyze(result.b.device.name, result.a.device.name, regionSku);
+              }
             }}
-            data-testid="open-my-device-modal"
-          >
-            내 기기 띄우기
-          </button>
-          <button
-            type="button"
-            className="header-pill header-pill-accent"
-            onClick={() => setComparePromptOpen((v) => !v)}
-            data-testid="add-compare-pill"
-          >
-            + 비교 기기 추가
-          </button>
-        </div>
-      </header>
-
-      {/* Inline Contextual Compare Add Popover (only when "+ 비교 기기 추가" clicked) */}
-      {comparePromptOpen && result && (
-        <form className="compare-popover" onSubmit={handleCompareDraftSubmit} data-testid="compare-popover">
-          <input
-            ref={compareInputRef}
-            type="text"
-            className="compare-popover-input"
-            placeholder={`${makeShortDeviceLabel(
-              result.mode === "compare" ? result.a.device.name : result.device.name
-            )}와 비교할 기기 B 입력 (예: MacBook Air M4, Mac Studio)`}
-            value={compareDraft}
-            onChange={(e) => setCompareDraft(e.target.value)}
           />
-          <button type="submit" className="pill-cta pill-cta-sm" disabled={!compareDraft.trim()}>
-            비교 실행
-          </button>
-          <button
-            type="button"
-            className="rm-util-pill"
-            onClick={() => setComparePromptOpen(false)}
-          >
-            취소
-          </button>
-        </form>
-      )}
-
-      {error && (
-        <div className="cockpit-error-bar" role="alert">
-          <span>{error}</span>
-          <button type="button" className="rm-util-pill" onClick={() => setError(null)}>
-            닫기
-          </button>
-        </div>
-      )}
-
-      {/* Concentric 16px Rounded Dark Bezel Split Workspace */}
-      {loading && !result ? (
-        <div className="cockpit-loading-screen">
-          <span className="signal-dot" />
-          <span>실측 벤치마크 · 3D 별자리 좌표 동기화 중...</span>
-        </div>
-      ) : (
-        result &&
-        stageData && (
-          <div className="cockpit-workspace">
-            <SpatialConstellationCube
-              mode={stageData.mode}
-              primaryPeer={stageData.primaryPeer}
-              secondaryPeer={stageData.secondaryPeer}
-              peers={stageData.peers}
-              focusedMetricKey={focusedMetricKey}
-              generations={stageData.generations}
-              suggestedRivals={stageData.suggestedRivals}
-              currentDeviceName={stageData.currentDeviceName}
-              loading={loading}
-              onFocusAxis={handleFocusAxis}
-              onSelectPeerForCompare={handleCompareRival}
-              onSelectDeviceSingle={handleOpenSingle}
-              onCompareRival={handleCompareRival}
-            />
-
-            <TelemetryInspector
-              result={result}
-              regionSku={regionSku}
-              activeTab={inspectorTab}
-              focusedMetricKey={focusedMetricKey}
-              focusedAxisTag={focusedAxisTag}
-              onTabChange={setInspectorTab}
-              onRegionChange={handleRegionChange}
-              onFocusMetric={handleFocusMetric}
-              onOpenSingle={handleOpenSingle}
-            />
-          </div>
-        )
-      )}
+        )}
+      </main>
 
       <MyDeviceModal
         open={modalOpen}
         clientEnv={clientEnv}
         savedDevice={savedDevice}
-        targetSlot={modalTarget}
+        targetSlot="A"
         onClose={() => setModalOpen(false)}
-        onApply={(name, target) => {
-          if (target === "B" && result) {
-            const baseA = result.mode === "compare" ? result.a.device.name : result.device.name;
-            runAnalyze(baseA, name, regionSku);
+        onApply={(name) => {
+          setInputA(name);
+          if (inputB.trim()) {
+            runAnalyze(name, inputB, regionSku);
           } else {
             runAnalyze(name, "", regionSku);
           }
         }}
         onSavedDeviceChange={setSavedDevice}
       />
-    </main>
+    </div>
   );
 }
