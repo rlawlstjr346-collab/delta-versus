@@ -1,0 +1,282 @@
+import { getGenerationsForDevice, resolveDeviceAlias } from "./aliasResolver";
+import { enrichProfileWithSilicon } from "./benchmarks/siliconDb";
+import { CACHE_VERSION, getCached, normalizeCacheKey, setCached } from "./cache";
+import { CATEGORY_LABEL, detectCategory, isChinaDomestic } from "./category";
+import { callGeminiFromOpenWeb, callGeminiGrounded, hasGeminiKey } from "./gemini";
+import { fetchOpenWebDevice } from "./openweb";
+import { isCacheableProfile, sanitizeDeviceProfile } from "./sanitize";
+import { findSeedProfile } from "./seeds";
+import type { Checkpoint, DeviceProfile, GenerationOption, PipelineKind, RegionSku } from "./types";
+
+export interface ResolveOptions {
+  regionSku?: RegionSku;
+  forceRefresh?: boolean;
+  skipNetwork?: boolean;
+}
+
+export interface ResolvedDevice {
+  profile: DeviceProfile;
+  pipeline: PipelineKind;
+  model: string | null;
+  cached: boolean;
+  notes: string[];
+}
+
+interface CachedProfileEnvelope {
+  profile: DeviceProfile;
+  pipeline: PipelineKind;
+  model: string | null;
+  notes: string[];
+}
+
+function filterCheckpointsByRegion(checkpoints: Checkpoint[], regionSku: RegionSku): Checkpoint[] {
+  return checkpoints.filter((c) => !c.regions || c.regions.length === 0 || c.regions.includes(regionSku));
+}
+
+function attachGenerations(profile: DeviceProfile, generations?: GenerationOption[]): DeviceProfile {
+  const gens = generations ?? getGenerationsForDevice(profile.device.name);
+  if (gens && gens.length > 0) {
+    profile.device.generations = gens;
+  }
+  return profile;
+}
+
+function addRegionDefaultCheckpoints(profile: DeviceProfile, regionSku: RegionSku): DeviceProfile {
+  const existingTitles = new Set(profile.checkpoints.map((c) => c.title));
+  const extra: Checkpoint[] = [];
+
+  if ((regionSku === "cn_import" || isChinaDomestic(profile.device.name)) && profile.checkpoints.length === 0) {
+    extra.push({
+      title: "해외/중국 직구 유통 체크 (전압·ROM·국내 AS)",
+      detail:
+        "중국 내수 모델은 순정롬(Widevine L1 유지) 여부, 국내 공식 AS 불가 가능성, 220V 플러그 어댑터 호환을 구매 전 확인하세요.",
+      severity: "warn",
+      regions: ["cn_import"],
+    });
+  } else if (regionSku === "global" && profile.checkpoints.length === 0) {
+    extra.push({
+      title: "해외 직구 관부가세 및 프리볼트·월드워런티 확인",
+      detail:
+        "미화 $150(미국 목록통관 $200) 초과 시 부가세 10%가 부과되며, 국내 정식 A/S 지원 여부와 프리볼트(100-240V) 어댑터를 확인하세요.",
+      severity: "info",
+      regions: ["global"],
+    });
+  }
+
+  for (const c of extra) {
+    if (!existingTitles.has(c.title)) profile.checkpoints.push(c);
+  }
+  profile.checkpoints = filterCheckpointsByRegion(profile.checkpoints, regionSku);
+  return profile;
+}
+
+function buildUnresolvedProfile(query: string): DeviceProfile {
+  const category = detectCategory(query);
+  return sanitizeDeviceProfile(
+    {
+      device: {
+        name: query.trim(),
+        brand: null,
+        category,
+        categoryLabel: CATEGORY_LABEL[category],
+        releaseDate: null,
+        priceBands: [],
+        oneLiner: "외부 계측 데이터베이스에서 확인된 수치가 없어 미계측 상태로 표시됩니다.",
+      },
+      specGroups: [
+        {
+          group: "확인 상태",
+          items: [
+            {
+              key: "chipset",
+              label: "핵심 칩셋 / 구조",
+              category: "확인 상태",
+              value: null,
+              rawNumber: null,
+              unit: null,
+              dataKind: "fact",
+              lifeTip: "신규 모델이거나 오프라인 상태입니다. 정확한 공식 모델명으로 다시 조회하거나 하단 실측 영상을 확인하세요.",
+              sourceName: null,
+              sourceUrl: null,
+            },
+            {
+              key: "weight_g",
+              label: "무게",
+              category: "확인 상태",
+              value: null,
+              rawNumber: null,
+              unit: null,
+              dataKind: "fact",
+              lifeTip: null,
+              sourceName: null,
+              sourceUrl: null,
+            },
+          ],
+        },
+      ],
+      checkpoints: [],
+      suggestedRivals: [],
+    },
+    query
+  );
+}
+
+function cacheIfQualified(cacheKey: string, envelope: CachedProfileEnvelope): void {
+  if (isCacheableProfile(envelope.profile)) {
+    setCached(cacheKey, envelope);
+  }
+}
+
+export async function resolveDeviceProfile(query: string, options: ResolveOptions = {}): Promise<ResolvedDevice> {
+  const regionSku: RegionSku = options.regionSku ?? "kr_official";
+  const cleaned = query.trim();
+  const alias = resolveDeviceAlias(cleaned);
+  const canonicalName = alias.canonicalName;
+  const cacheKey = `profile:${CACHE_VERSION}:${normalizeCacheKey(canonicalName)}`;
+  const notes: string[] = [];
+
+  if (alias.matchedAlias && canonicalName.toLowerCase() !== cleaned.toLowerCase()) {
+    notes.push(`별칭 정규화: "${cleaned}" → "${canonicalName}"`);
+  }
+
+  // 1. Check file cache (v2)
+  if (!options.forceRefresh) {
+    const hit = getCached<CachedProfileEnvelope>(cacheKey);
+    if (hit && isCacheableProfile(hit.profile)) {
+      const cloned = attachGenerations(structuredClone(hit.profile), alias.generations);
+      return {
+        profile: addRegionDefaultCheckpoints(cloned, regionSku),
+        pipeline: hit.pipeline,
+        model: hit.model,
+        cached: true,
+        notes: [...hit.notes, "로컬 v2 캐시(.cache/device-intel.json)에서 즉시 응답"],
+      };
+    }
+  }
+
+  // 2. Layer 1 — Verified Master Device Index & Silicon Benchmark DB
+  const seed = findSeedProfile(canonicalName) ?? findSeedProfile(cleaned);
+  if (seed) {
+    let sanitized = sanitizeDeviceProfile(seed, canonicalName);
+    if (seed.device.aliases) sanitized.device.aliases = seed.device.aliases;
+    sanitized = enrichProfileWithSilicon(sanitized, alias.siliconHint);
+    sanitized = attachGenerations(sanitized, alias.generations);
+
+    const envelope: CachedProfileEnvelope = {
+      profile: sanitized,
+      pipeline: "seed",
+      model: null,
+      notes: [...notes, "1계층 실리콘 벤치마크 DB · 검증 마스터 인덱스 매칭"],
+    };
+    cacheIfQualified(cacheKey, envelope);
+    return {
+      profile: addRegionDefaultCheckpoints(structuredClone(sanitized), regionSku),
+      pipeline: "seed",
+      model: null,
+      cached: false,
+      notes: envelope.notes,
+    };
+  }
+
+  const categoryHint = detectCategory(`${cleaned} ${canonicalName}`);
+
+  if (!options.skipNetwork) {
+    // 3. Layer 2a — Gemini with Google Search grounding + Silicon DB enrichment
+    if (hasGeminiKey()) {
+      const grounded = await callGeminiGrounded(canonicalName, categoryHint, regionSku);
+      if (grounded && grounded.profile.specGroups.length > 0) {
+        const enriched = attachGenerations(
+          enrichProfileWithSilicon(grounded.profile, alias.siliconHint),
+          alias.generations
+        );
+        const envelope: CachedProfileEnvelope = {
+          profile: enriched,
+          pipeline: "gemini-grounded",
+          model: grounded.model,
+          notes: [...notes, `${grounded.model} + Google Search 그라운딩 + 실리콘 DB 결합 완료`],
+        };
+        cacheIfQualified(cacheKey, envelope);
+        return {
+          profile: addRegionDefaultCheckpoints(structuredClone(enriched), regionSku),
+          pipeline: "gemini-grounded",
+          model: grounded.model,
+          cached: false,
+          notes: envelope.notes,
+        };
+      }
+      notes.push("Gemini 그라운딩 미응답/불충분 → 2계층 무키 실시간 수맥(Geekbench 6 + EN Infobox + Wikidata) 진입");
+    } else {
+      notes.push("Gemini API 키 미설정 → 2계층 무키 실시간 수맥(Geekbench 6 + EN Infobox + Wikidata) 사용");
+    }
+
+    // 4. Layer 2b — Keyless OpenWeb (Geekbench 6 live + EN Wikipedia Infobox + Wikidata + Silicon DB)
+    const openweb = await fetchOpenWebDevice(cleaned, {
+      canonicalName,
+      wikiQuery: alias.wikiQuery,
+      geekbenchQuery: alias.geekbenchQuery,
+      siliconHint: alias.siliconHint,
+    });
+
+    if (openweb.found) {
+      // 4a. Non-grounded Gemini structured extraction constrained strictly to OpenWeb structured facts
+      if (hasGeminiKey() && openweb.rawText) {
+        const extracted = await callGeminiFromOpenWeb(
+          canonicalName,
+          openweb.rawText,
+          openweb.sources,
+          categoryHint,
+          regionSku
+        );
+        if (extracted && isCacheableProfile(extracted.profile)) {
+          const enriched = attachGenerations(
+            enrichProfileWithSilicon(extracted.profile, alias.siliconHint),
+            alias.generations
+          );
+          const envelope: CachedProfileEnvelope = {
+            profile: enriched,
+            pipeline: "gemini-openweb",
+            model: extracted.model,
+            notes: [...notes, `Geekbench/EN Infobox/Wikidata 기반 ${extracted.model} 수치 추출`],
+          };
+          cacheIfQualified(cacheKey, envelope);
+          return {
+            profile: addRegionDefaultCheckpoints(structuredClone(enriched), regionSku),
+            pipeline: "gemini-openweb",
+            model: extracted.model,
+            cached: false,
+            notes: envelope.notes,
+          };
+        }
+      }
+
+      // 4b. Deterministic structured Infobox + Geekbench 6 + Silicon DB parser (100% keyless, zero prose)
+      if (openweb.deterministicProfile) {
+        const enriched = attachGenerations(openweb.deterministicProfile, alias.generations);
+        const envelope: CachedProfileEnvelope = {
+          profile: enriched,
+          pipeline: "openweb-parser",
+          model: null,
+          notes: [...notes, "Geekbench 6 · 영문 Infobox · Wikidata · 실리콘 DB 결정론 추출"],
+        };
+        cacheIfQualified(cacheKey, envelope);
+        return {
+          profile: addRegionDefaultCheckpoints(structuredClone(enriched), regionSku),
+          pipeline: "openweb-parser",
+          model: null,
+          cached: false,
+          notes: envelope.notes,
+        };
+      }
+    }
+  }
+
+  // 5. Honest unresolved fallback — never cache, never hallucinate values or fake scores
+  const unresolved = attachGenerations(buildUnresolvedProfile(canonicalName), alias.generations);
+  return {
+    profile: addRegionDefaultCheckpoints(unresolved, regionSku),
+    pipeline: "unresolved",
+    model: null,
+    cached: false,
+    notes: [...notes, "외부 수치 확인 불가(미계측 처리 — 불완전 응답 캐시 차단)"],
+  };
+}
