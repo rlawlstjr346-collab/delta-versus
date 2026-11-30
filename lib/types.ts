@@ -103,10 +103,26 @@ export interface AnalyzeMeta {
   notes: string[];
 }
 
+export interface ConstellationPeer {
+  id: string;
+  name: string;
+  shortLabel: string;
+  brand: string | null;
+  category: CategoryKey;
+  categoryLabel: string;
+  releaseDate: string | null;
+  chipset: string | null;
+  priceText: string | null;
+  priceKrw: number | null;
+  metrics: Record<string, number>;
+  metricDisplay: Record<string, string>;
+}
+
 export interface SingleResult extends DeviceProfile {
   mode: "single";
   regionSku: RegionSku;
   marketLinks: MarketLink[];
+  peers?: ConstellationPeer[];
   meta: AnalyzeMeta;
 }
 
@@ -156,6 +172,7 @@ export interface CompareResult {
   comparisonRows: ComparisonRow[];
   powerTcoNote: PowerTcoNote | null;
   marketLinks: { a: MarketLink[]; b: MarketLink[] };
+  peers?: ConstellationPeer[];
   meta: AnalyzeMeta;
 }
 

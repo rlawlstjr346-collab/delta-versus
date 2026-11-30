@@ -1,25 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { profileToConstellationPeer } from "@/lib/constellation";
 import { parseIntent } from "@/lib/intent";
-import type { AnalyzeResult, RegionSku } from "@/lib/types";
-import { CompareSection } from "./CompareSection";
+import type { AnalyzeResult, ConstellationPeer, RegionSku } from "@/lib/types";
 import { MyDeviceModal } from "./MyDeviceModal";
-import { SpecSection } from "./SpecSection";
+import { SpatialConstellationCube } from "./SpatialConstellationCube";
+import { TelemetryInspector, type InspectorTab } from "./TelemetryInspector";
 
-const SINGLE_SAMPLES = [
-  "맥북 에어 M1",
-  "샤오신패드 프로 12.7 2025",
-  "Akai MPC Live III",
-  "Sony WH-1000XM6",
-];
-
-const COMPARE_SAMPLES = [
-  "맥북 에어 M1 vs 맥북 에어 M4",
-  "샤오신패드 프로 2023 vs 2025",
-  "Mac Studio M4 Max vs 7500F + 4070 Ti",
-  "XM5 vs XM6",
-];
+interface WorkbenchClientProps {
+  initialPeers: ConstellationPeer[];
+}
 
 const REGIONS: Array<{ id: RegionSku; label: string }> = [
   { id: "kr_official", label: "국내 정발" },
@@ -27,7 +18,16 @@ const REGIONS: Array<{ id: RegionSku; label: string }> = [
   { id: "global", label: "해외 직구" },
 ];
 
-export function WorkbenchClient() {
+const QUICK_PRESETS: Array<{ label: string; tag: string; query: string; region?: RegionSku }> = [
+  { label: "M1 Air", tag: "SINGLE", query: "맥북 에어 M1" },
+  { label: "M1 vs M4 Air", tag: "COMPARE", query: "맥북 에어 M1 vs 맥북 에어 M4" },
+  { label: "샤오신패드 2023 vs 2025", tag: "CN IMPORT", query: "샤오신패드 프로 2023 vs 2025", region: "cn_import" },
+  { label: "Mac Studio M4 Max vs 7500F+4070Ti", tag: "TCO", query: "Mac Studio M4 Max vs 7500F + 4070 Ti" },
+  { label: "XM5 vs XM6", tag: "AUDIO", query: "XM5 vs XM6" },
+  { label: "MPC Live II vs III", tag: "GEAR", query: "MPC Live II vs III" },
+];
+
+export function WorkbenchClient({ initialPeers }: WorkbenchClientProps) {
   const [inputA, setInputA] = useState("");
   const [inputB, setInputB] = useState("");
   const [showSlotB, setShowSlotB] = useState(false);
@@ -36,8 +36,38 @@ export function WorkbenchClient() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
+  const [presetsOpen, setPresetsOpen] = useState(false);
 
-  const previewIntent = useMemo(() => parseIntent(inputA, showSlotB ? inputB : ""), [inputA, inputB, showSlotB]);
+  // Synced state between 3D Constellation Cube & Right Telemetry Inspector
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("metrics");
+  const [focusedMetricKey, setFocusedMetricKey] = useState<string | null>(null);
+  const [focusedAxisTag, setFocusedAxisTag] = useState<"X" | "Y" | "Z" | null>(null);
+
+  const presetMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const previewIntent = useMemo(
+    () => parseIntent(inputA, showSlotB ? inputB : ""),
+    [inputA, inputB, showSlotB]
+  );
+
+  // Close preset dropdown on outside click or Escape
+  useEffect(() => {
+    if (!presetsOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (presetMenuRef.current && !presetMenuRef.current.contains(e.target as Node)) {
+        setPresetsOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPresetsOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [presetsOpen]);
 
   const syncUrl = useCallback(
     (aVal: string, bVal: string, region: RegionSku, replace = false) => {
@@ -82,6 +112,7 @@ export function WorkbenchClient() {
       setInputB(intent.mode === "compare" ? intent.b : "");
       setShowSlotB(intent.mode === "compare");
       setRegionSku(region);
+      setPresetsOpen(false);
 
       if (!options.skipPushState) {
         syncUrl(intent.a, intent.b ?? "", region, false);
@@ -105,6 +136,9 @@ export function WorkbenchClient() {
           throw new Error(json?.error || `분석 요청 실패 (${res.status})`);
         }
         setResult(json as AnalyzeResult);
+        setFocusedMetricKey(null);
+        setFocusedAxisTag(null);
+        setInspectorTab("metrics");
       } catch (e) {
         setError(e instanceof Error ? e.message : "분석 중 오류가 발생했습니다.");
       } finally {
@@ -156,13 +190,22 @@ export function WorkbenchClient() {
   }
 
   function handleCompareRival(rivalName: string) {
-    if (!result || result.mode !== "single") return;
-    runAnalyze(result.device.name, rivalName, regionSku);
+    if (!result) {
+      runAnalyze(rivalName, "", regionSku);
+      return;
+    }
+    const baseA = result.mode === "compare" ? result.a.device.name : result.device.name;
+    runAnalyze(baseA, rivalName, regionSku);
   }
 
   function handleSwap() {
-    if (!result || result.mode !== "compare") return;
-    runAnalyze(result.b.device.name, result.a.device.name, regionSku);
+    if (result && result.mode === "compare") {
+      runAnalyze(result.b.device.name, result.a.device.name, regionSku);
+      return;
+    }
+    const tmp = inputA;
+    setInputA(inputB);
+    setInputB(tmp);
   }
 
   function handleOpenSingle(deviceName: string) {
@@ -172,9 +215,15 @@ export function WorkbenchClient() {
   function handleForceRefresh() {
     if (!result) return;
     if (result.mode === "compare") {
-      runAnalyze(result.a.device.name, result.b.device.name, regionSku, { forceRefresh: true, skipPushState: true });
+      runAnalyze(result.a.device.name, result.b.device.name, regionSku, {
+        forceRefresh: true,
+        skipPushState: true,
+      });
     } else {
-      runAnalyze(result.device.name, "", regionSku, { forceRefresh: true, skipPushState: true });
+      runAnalyze(result.device.name, "", regionSku, {
+        forceRefresh: true,
+        skipPushState: true,
+      });
     }
   }
 
@@ -184,42 +233,77 @@ export function WorkbenchClient() {
     setShowSlotB(false);
     setResult(null);
     setError(null);
+    setFocusedMetricKey(null);
+    setFocusedAxisTag(null);
     const url = new URL(window.location.href);
     url.search = "";
     window.history.pushState({}, "", url.toString());
   }
 
+  // Convert active result into ConstellationPeer(s)
+  const { stageMode, primaryPeer, secondaryPeer, activePeersList, generations, suggestedRivals, currentDeviceName } =
+    useMemo(() => {
+      if (!result) {
+        return {
+          stageMode: "landing" as const,
+          primaryPeer: null,
+          secondaryPeer: null,
+          activePeersList: initialPeers,
+          generations: undefined,
+          suggestedRivals: undefined,
+          currentDeviceName: null,
+        };
+      }
+      if (result.mode === "single") {
+        return {
+          stageMode: "single" as const,
+          primaryPeer: profileToConstellationPeer(result),
+          secondaryPeer: null,
+          activePeersList: result.peers && result.peers.length > 0 ? result.peers : initialPeers,
+          generations: result.device.generations,
+          suggestedRivals: result.suggestedRivals,
+          currentDeviceName: result.device.name,
+        };
+      }
+      return {
+        stageMode: "compare" as const,
+        primaryPeer: profileToConstellationPeer(result.a),
+        secondaryPeer: profileToConstellationPeer(result.b),
+        activePeersList: result.peers && result.peers.length > 0 ? result.peers : initialPeers,
+        generations: result.b.device.generations ?? result.a.device.generations,
+        suggestedRivals: result.b.suggestedRivals,
+        currentDeviceName: result.b.device.name,
+      };
+    }, [result, initialPeers]);
+
+  const handleFocusAxis = useCallback((metricKey: string, axisTag: "X" | "Y" | "Z") => {
+    setFocusedMetricKey(metricKey);
+    setFocusedAxisTag(axisTag);
+    setInspectorTab("metrics");
+  }, []);
+
+  const handleFocusMetricFromInspector = useCallback((metricKey: string) => {
+    setFocusedMetricKey(metricKey);
+    setFocusedAxisTag(null);
+  }, []);
+
   return (
-    <main className="shell">
-      <header className="topbar">
-        <div className="brand-group">
-          <button type="button" className="brand-mark" onClick={handleReset}>
-            DELTA.
+    <main className="cockpit-shell">
+      {/* ==================== TOP SLIM COMMAND HEADER (54px) ==================== */}
+      <header className="cockpit-topbar">
+        <div className="topbar-left">
+          <button type="button" className="brand-mark" onClick={handleReset} title="초기 화면으로">
+            DELTA<span className="brand-dot">.</span>
           </button>
-          <span className="brand-sub">하드웨어 원본 스펙 · Cinebench · Geekbench · 3DMark 실측 계측 워크벤치</span>
+          <span className="brand-index">3D TELEMETRY · ZERO-GUESS SPEC</span>
         </div>
 
-        <div className="region-switch" role="group" aria-label="유통 기준 선택">
-          {REGIONS.map((r) => (
-            <button
-              key={r.id}
-              type="button"
-              className={`region-btn ${regionSku === r.id ? "active" : ""}`}
-              onClick={() => handleRegionChange(r.id)}
-            >
-              {r.label}
-            </button>
-          ))}
-        </div>
-      </header>
-
-      <section className="panel">
-        <form className="search-form" onSubmit={handleSubmit}>
-          <div className={`search-row ${showSlotB ? "two-slot" : ""}`}>
+        <form className="cmd-form" onSubmit={handleSubmit}>
+          <div className={`cmd-bar ${showSlotB ? "dual" : ""}`}>
             <input
               type="text"
-              className="input-box"
-              placeholder='기기명 또는 비교식 입력 (예: "맥북에어 M1", "맥북에어 M1 vs M4", "아이패드 미니 7", "젠하이저 HD600")'
+              className="cmd-input"
+              placeholder='기기명 또는 "A vs B" (예: 맥북에어 M1, M1 vs M4, MPC Live III)'
               value={inputA}
               onChange={(e) => setInputA(e.target.value)}
               aria-label="기기 A 또는 비교 검색어"
@@ -230,21 +314,17 @@ export function WorkbenchClient() {
               <>
                 <button
                   type="button"
-                  className="btn"
-                  style={{ padding: "0 11px" }}
-                  onClick={() => {
-                    const tmp = inputA;
-                    setInputA(inputB);
-                    setInputB(tmp);
-                  }}
-                  title="A와 B 자리 바꾸기"
+                  className="cmd-icon-btn"
+                  onClick={handleSwap}
+                  title="A와 B 자리 스왑"
+                  aria-label="A와 B 자리 스왑"
                 >
                   ⇄
                 </button>
                 <input
                   type="text"
-                  className="input-box"
-                  placeholder="비교 대상 기기 B (예: 맥북 에어 M4)"
+                  className="cmd-input"
+                  placeholder="비교 대상 B (예: 맥북 에어 M4)"
                   value={inputB}
                   onChange={(e) => setInputB(e.target.value)}
                   aria-label="비교 기기 B"
@@ -254,116 +334,131 @@ export function WorkbenchClient() {
             )}
 
             <button
+              type="button"
+              className={`cmd-inline-btn ${showSlotB ? "active" : ""}`}
+              onClick={() => {
+                setShowSlotB((v) => {
+                  if (v) setInputB("");
+                  return !v;
+                });
+              }}
+              title="1:1 비교 슬롯 토글"
+            >
+              {showSlotB ? "− 비교" : "+ 비교"}
+            </button>
+
+            <button
+              type="button"
+              className="cmd-inline-btn"
+              onClick={() => setModalOpen(true)}
+              data-testid="open-my-device-modal"
+              title="내 기기 OS 사양 자동인식 · 복붙"
+            >
+              내 기기
+            </button>
+
+            <button
               type="submit"
-              className="btn btn-primary"
+              className="cmd-submit-btn"
               disabled={loading || !inputA.trim()}
               data-testid="submit-analyze"
             >
-              {loading ? "계측 조회 중..." : previewIntent.mode === "compare" ? "1:1 막대 비교" : "스펙 · 벤치 해부"}
+              {loading ? "동기화..." : previewIntent.mode === "compare" ? "1:1 비교" : "해부"}
             </button>
           </div>
+        </form>
 
-          <div className="toolbar-row">
-            <div className="toolbar-actions">
+        <div className="topbar-right">
+          <div className="region-switch" role="group" aria-label="유통 기준 선택">
+            {REGIONS.map((r) => (
               <button
+                key={r.id}
                 type="button"
-                className="btn btn-sm"
-                onClick={() => {
-                  setShowSlotB((v) => {
-                    if (v) setInputB("");
-                    return !v;
-                  });
-                }}
+                className={`region-btn ${regionSku === r.id ? "active" : ""}`}
+                onClick={() => handleRegionChange(r.id)}
+                data-testid={`region-${r.id}`}
               >
-                {showSlotB ? "− 비교 슬롯 닫기" : "+ 비교 기기 추가"}
+                {r.label}
               </button>
+            ))}
+          </div>
 
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setModalOpen(true)}
-                data-testid="open-my-device-modal"
-              >
-                내 PC/기기 스펙 복붙
-              </button>
-            </div>
+          <div className="preset-menu-wrap" ref={presetMenuRef}>
+            <button
+              type="button"
+              className={`preset-trigger ${presetsOpen ? "open" : ""}`}
+              onClick={() => setPresetsOpen((o) => !o)}
+              aria-expanded={presetsOpen}
+              data-testid="presets-dropdown-btn"
+            >
+              <span>프리셋</span>
+              <span className="caret">▾</span>
+            </button>
 
-            {inputA.trim() && (
-              <span className="intent-pill">
-                {previewIntent.mode === "compare"
-                  ? `비교 자동 인식: ${previewIntent.a} vs ${previewIntent.b}`
-                  : "단독 벤치마크 · 스펙 해부 모드"}
-              </span>
+            {presetsOpen && (
+              <div className="preset-popover" role="menu" data-testid="presets-popover">
+                <div className="preset-pop-head">QUICK DOMAIN PRESETS</div>
+                {QUICK_PRESETS.map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    role="menuitem"
+                    className="preset-pop-item"
+                    onClick={() => runAnalyze(p.query, "", p.region ?? regionSku)}
+                  >
+                    <span className="ppi-label">{p.label}</span>
+                    <span className="ppi-tag">{p.tag}</span>
+                  </button>
+                ))}
+              </div>
             )}
           </div>
+        </div>
+      </header>
 
-          <div className="sample-bar">
-            <span className="sample-label">단독 프리셋</span>
-            {SINGLE_SAMPLES.map((s) => (
-              <button
-                key={s}
-                type="button"
-                className="chip"
-                onClick={() => runAnalyze(s, "", regionSku)}
-              >
-                {s}
-              </button>
-            ))}
-          </div>
-
-          <div className="sample-bar" style={{ borderTop: 0, paddingTop: 2 }}>
-            <span className="sample-label">비교 프리셋</span>
-            {COMPARE_SAMPLES.map((s) => (
-              <button
-                key={s}
-                type="button"
-                className="chip"
-                onClick={() => runAnalyze(s, "", regionSku)}
-              >
-                {s}
-              </button>
-            ))}
-          </div>
-        </form>
-      </section>
-
-      {error && <div className="status-banner error">{error}</div>}
-
-      {loading && !result && (
-        <div className="status-banner">
-          실리콘 벤치마크 DB · Geekbench 6 · 영문 Infobox · 실측 수치 정규화 중...
+      {error && (
+        <div className="cockpit-error-bar" role="alert">
+          <span>{error}</span>
+          <button type="button" className="micro-btn" onClick={() => setError(null)}>
+            닫기
+          </button>
         </div>
       )}
 
-      {result && result.mode === "single" && (
-        <SpecSection
-          result={result}
-          onSelectDevice={handleOpenSingle}
-          onCompareRival={handleCompareRival}
-          onForceRefresh={handleForceRefresh}
+      {/* ==================== SPLIT WORKSPACE (63% 3D STAGE / 37% INSPECTOR) ==================== */}
+      <div className="cockpit-workspace">
+        <SpatialConstellationCube
+          mode={stageMode}
+          primaryPeer={primaryPeer}
+          secondaryPeer={secondaryPeer}
+          peers={activePeersList}
+          focusedMetricKey={focusedMetricKey}
+          generations={generations}
+          suggestedRivals={suggestedRivals}
+          currentDeviceName={currentDeviceName}
           loading={loading}
+          onFocusAxis={handleFocusAxis}
+          onSelectPeerForCompare={handleCompareRival}
+          onSelectDeviceSingle={handleOpenSingle}
+          onCompareRival={handleCompareRival}
         />
-      )}
 
-      {result && result.mode === "compare" && (
-        <CompareSection
+        <TelemetryInspector
           result={result}
+          regionSku={regionSku}
+          loading={loading}
+          activeTab={inspectorTab}
+          focusedMetricKey={focusedMetricKey}
+          focusedAxisTag={focusedAxisTag}
+          initialPeers={initialPeers}
+          onTabChange={setInspectorTab}
+          onFocusMetric={handleFocusMetricFromInspector}
           onSwap={handleSwap}
           onOpenSingle={handleOpenSingle}
+          onComparePreset={(q) => runAnalyze(q, "", regionSku)}
           onForceRefresh={handleForceRefresh}
-          loading={loading}
         />
-      )}
-
-      {!result && !loading && (
-        <section className="panel">
-          <h2 className="section-title">하드웨어 원본 스펙 & 실측 벤치마크 계기판</h2>
-          <p style={{ margin: 0, fontSize: "0.9rem", color: "var(--ink-secondary)" }}>
-            위키백과 줄글 요약이나 근거 없는 100점 점수 대신, <strong>Cinebench R23/2024 · Geekbench 6 · 3DMark · 화면 실측 밝기(nits/PWM/ΔE) · 배터리 · 무게</strong>와
-            도메인별 물리 제원을 체급 기준선 막대그래프와 1:1 델타 보드로 즉시 대조합니다. 위 프리셋을 누르거나 원하는 기기명을 입력하세요.
-          </p>
-        </section>
-      )}
+      </div>
 
       <MyDeviceModal
         open={modalOpen}
