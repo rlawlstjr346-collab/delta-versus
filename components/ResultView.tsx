@@ -1,14 +1,22 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { extractBenchmarkMetrics, extractCompareBarMetrics } from "@/lib/benchmarks/metrics";
 import { isChinaDomestic } from "@/lib/category";
+import { compareDevices } from "@/lib/compare";
 import { makeShortDeviceLabel } from "@/lib/constellation";
 import {
   buildBigNumberCards,
   buildExperienceItems,
   buildPlainConclusion,
 } from "@/lib/plainExperience";
+import {
+  applySkuToProfile,
+  buildOptionMarketLinks,
+  getVariantConfig,
+  type DeviceVariantConfig,
+  type SkuOption,
+} from "@/lib/variants";
 import type {
   AnalyzeResult,
   Checkpoint,
@@ -18,6 +26,7 @@ import type {
 } from "@/lib/types";
 import { RichGlossaryText, TermTooltip } from "./TermTooltip";
 import { VideoPanel } from "./VideoPanel";
+import { WhiteBenchmarkCube } from "./WhiteBenchmarkCube";
 
 interface ResultViewProps {
   result: AnalyzeResult;
@@ -52,6 +61,105 @@ function getChipsetSummary(result: AnalyzeResult): string | null {
   return null;
 }
 
+interface VariantOptionBarProps {
+  slotLabel?: string;
+  slotTone?: "a" | "b" | "single";
+  deviceName: string;
+  config: DeviceVariantConfig;
+  selectedSkuId: string | null;
+  onSelectModelTrim: (query: string) => void;
+  onSelectSku: (skuId: string) => void;
+}
+
+function VariantOptionBar({
+  slotLabel,
+  slotTone = "single",
+  deviceName,
+  config,
+  selectedSkuId,
+  onSelectModelTrim,
+  onSelectSku,
+}: VariantOptionBarProps) {
+  const activeSku: SkuOption | null =
+    config.skuOptions.find((o) => o.id === selectedSkuId) ?? config.skuOptions[0] ?? null;
+
+  return (
+    <div
+      className={`sku-box tone-${slotTone}`}
+      data-testid={`variant-bar-${slotTone}`}
+    >
+      {slotLabel && (
+        <div className="sku-slot-head">
+          <span className={`rv-slot-dot ${slotTone === "b" ? "dot-b" : "dot-a"}`} />
+          <span className="sku-slot-title">{slotLabel}</span>
+          <span className="sku-family-tag">{config.familyLabel}</span>
+        </div>
+      )}
+
+      {/* Tier 1: Model / Chip Trim Switcher */}
+      {config.modelTrims.length > 1 && (
+        <div className="sku-row">
+          <span className="sku-row-label">모델 · 칩</span>
+          <div className="sku-pills" role="group" aria-label="세부 모델 선택">
+            {config.modelTrims.map((trim) => {
+              const isCurrent = trim.query.toLowerCase() === deviceName.toLowerCase();
+              return (
+                <button
+                  key={trim.query}
+                  type="button"
+                  className={`sku-pill ${isCurrent ? "is-active" : ""}`}
+                  onClick={() => {
+                    if (!isCurrent) onSelectModelTrim(trim.query);
+                  }}
+                  data-testid={`trim-pill-${trim.label}`}
+                >
+                  <span>{trim.label}</span>
+                  {trim.chipTag && <span className="sku-pill-sub">{trim.chipTag}</span>}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Tier 2: RAM / Storage / Distribution SKU Switcher */}
+      {config.skuOptions.length > 0 && (
+        <div className="sku-row">
+          <span className="sku-row-label">옵션 · 용량</span>
+          <div className="sku-pills" role="group" aria-label="메모리 및 저장용량 옵션 선택">
+            {config.skuOptions.map((opt) => {
+              const isSelected = activeSku?.id === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`sku-pill sku-pill-opt tabular ${isSelected ? "is-active" : ""}`}
+                  onClick={() => onSelectSku(opt.id)}
+                  data-testid={`sku-pill-${slotTone}-${opt.id}`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Live Option Summary Strip: Price Band + Workload Guidance + Model Ident */}
+      {activeSku && (
+        <div className="sku-summary" data-testid={`sku-summary-${slotTone}`}>
+          <div className="sku-price-pair tabular">
+            <span className="sku-price-chip">{activeSku.priceNew}</span>
+            <span className="sku-price-chip is-used">{activeSku.priceUsed}</span>
+          </div>
+          <p className="sku-workload-line">{activeSku.workloadNote}</p>
+          <div className="sku-ident-line tabular">{activeSku.identSummary}</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ResultView({
   result,
   regionSku,
@@ -63,63 +171,152 @@ export function ResultView({
   const [specsOpen, setSpecsOpen] = useState(false);
 
   const isCompare = result.mode === "compare";
-  const shortA = isCompare
-    ? makeShortDeviceLabel(result.a.device.name)
-    : makeShortDeviceLabel(result.device.name);
-  const shortB = isCompare ? makeShortDeviceLabel(result.b.device.name) : null;
+  const baseNameA = isCompare ? result.a.device.name : result.device.name;
+  const baseNameB = isCompare ? result.b.device.name : null;
 
-  const plainConclusion = useMemo(() => buildPlainConclusion(result), [result]);
-  const bigCards = useMemo(() => buildBigNumberCards(result), [result]);
-  const experienceItems = useMemo(() => buildExperienceItems(result), [result]);
+  const variantA = useMemo(() => getVariantConfig(baseNameA), [baseNameA]);
+  const variantB = useMemo(() => (baseNameB ? getVariantConfig(baseNameB) : null), [baseNameB]);
+
+  const [skuIdA, setSkuIdA] = useState<string | null>(variantA?.skuOptions[0]?.id ?? null);
+  const [skuIdB, setSkuIdB] = useState<string | null>(variantB?.skuOptions[0]?.id ?? null);
+
+  useEffect(() => {
+    setSkuIdA(variantA?.skuOptions[0]?.id ?? null);
+  }, [baseNameA, variantA]);
+
+  useEffect(() => {
+    setSkuIdB(variantB?.skuOptions[0]?.id ?? null);
+  }, [baseNameB, variantB]);
+
+  const activeSkuA = useMemo(
+    () => variantA?.skuOptions.find((o) => o.id === skuIdA) ?? variantA?.skuOptions[0] ?? null,
+    [variantA, skuIdA]
+  );
+  const activeSkuB = useMemo(
+    () => variantB?.skuOptions.find((o) => o.id === skuIdB) ?? variantB?.skuOptions[0] ?? null,
+    [variantB, skuIdB]
+  );
+
+  // Build effective AnalyzeResult reflecting chosen RAM / storage options live
+  const effectiveResult = useMemo<AnalyzeResult>(() => {
+    if (result.mode === "single") {
+      if (!activeSkuA) return result;
+      const nextProfile = applySkuToProfile(result, activeSkuA);
+      const nextMarkets = buildOptionMarketLinks(
+        result.marketLinks,
+        result.device.name,
+        result.device.category,
+        regionSku,
+        activeSkuA
+      );
+      return {
+        ...result,
+        ...nextProfile,
+        marketLinks: nextMarkets,
+      };
+    }
+
+    if (!activeSkuA && !activeSkuB) return result;
+    const nextA = applySkuToProfile(result.a, activeSkuA);
+    const nextB = applySkuToProfile(result.b, activeSkuB);
+    const recomputed = compareDevices(nextA, nextB, regionSku);
+    return {
+      ...result,
+      a: nextA,
+      b: nextB,
+      verdict: recomputed.verdict,
+      comparisonRows: recomputed.comparisonRows,
+      powerTcoNote: recomputed.powerTcoNote,
+      marketLinks: {
+        a: buildOptionMarketLinks(
+          result.marketLinks.a,
+          result.a.device.name,
+          result.a.device.category,
+          regionSku,
+          activeSkuA
+        ),
+        b: buildOptionMarketLinks(
+          result.marketLinks.b,
+          result.b.device.name,
+          result.b.device.category,
+          regionSku,
+          activeSkuB
+        ),
+      },
+    };
+  }, [result, activeSkuA, activeSkuB, regionSku]);
+
+  const effectiveProfileA = effectiveResult.mode === "compare" ? effectiveResult.a : effectiveResult;
+  const effectiveProfileB = effectiveResult.mode === "compare" ? effectiveResult.b : null;
+
+  const shortA = makeShortDeviceLabel(effectiveProfileA.device.name);
+  const shortB = effectiveProfileB ? makeShortDeviceLabel(effectiveProfileB.device.name) : null;
+
+  const plainConclusion = useMemo(() => buildPlainConclusion(effectiveResult), [effectiveResult]);
+  const bigCards = useMemo(() => buildBigNumberCards(effectiveResult), [effectiveResult]);
+  const experienceItems = useMemo(() => buildExperienceItems(effectiveResult), [effectiveResult]);
 
   const rawSingleBars = useMemo(
-    () => (result.mode === "single" ? extractBenchmarkMetrics(result) : []),
-    [result]
+    () => (effectiveResult.mode === "single" ? extractBenchmarkMetrics(effectiveResult) : []),
+    [effectiveResult]
   );
   const rawCompareBars = useMemo(
-    () => (result.mode === "compare" ? extractCompareBarMetrics(result.a, result.b) : []),
-    [result]
+    () =>
+      effectiveResult.mode === "compare"
+        ? extractCompareBarMetrics(effectiveResult.a, effectiveResult.b)
+        : [],
+    [effectiveResult]
   );
 
-  const generations = useMemo(() => {
-    if (result.mode === "single") return result.device.generations ?? [];
-    return result.b.device.generations ?? result.a.device.generations ?? [];
-  }, [result]);
+  // Fallback generation pills ONLY when no VariantOptionBar covers that device
+  const fallbackGenerations = useMemo(() => {
+    if (effectiveResult.mode === "single") {
+      if (variantA && variantA.modelTrims.length > 1) return [];
+      return effectiveResult.device.generations ?? [];
+    }
+    if ((variantA && variantA.modelTrims.length > 1) || (variantB && variantB.modelTrims.length > 1)) {
+      return [];
+    }
+    return effectiveResult.b.device.generations ?? effectiveResult.a.device.generations ?? [];
+  }, [effectiveResult, variantA, variantB]);
 
-  const activeGenName = isCompare ? result.b.device.name : result.device.name;
+  const activeGenName = isCompare ? baseNameB ?? baseNameA : baseNameA;
 
   const checkpoints = useMemo<Array<{ owner?: string; cp: Checkpoint }>>(() => {
     const filterByRegion = (list: Checkpoint[]) =>
       list.filter((cp) => !cp.regions || cp.regions.includes(regionSku));
 
-    if (result.mode === "single") {
-      return filterByRegion(result.checkpoints).map((cp) => ({ cp }));
+    if (effectiveResult.mode === "single") {
+      return filterByRegion(effectiveResult.checkpoints).map((cp) => ({ cp }));
     }
     return [
-      ...filterByRegion(result.a.checkpoints).map((cp) => ({ owner: shortA, cp })),
-      ...filterByRegion(result.b.checkpoints).map((cp) => ({ owner: shortB ?? result.b.device.name, cp })),
+      ...filterByRegion(effectiveResult.a.checkpoints).map((cp) => ({ owner: shortA, cp })),
+      ...filterByRegion(effectiveResult.b.checkpoints).map((cp) => ({
+        owner: shortB ?? effectiveResult.b.device.name,
+        cp,
+      })),
     ];
-  }, [result, regionSku, shortA, shortB]);
+  }, [effectiveResult, regionSku, shortA, shortB]);
 
   const showRegionSwitch = useMemo(() => {
     if (regionSku !== "kr_official") return true;
-    if (result.mode === "single") {
+    if (effectiveResult.mode === "single") {
       return (
-        isChinaDomestic(result.device.name) ||
-        result.checkpoints.some((c) => Boolean(c.regions && c.regions.length > 0))
+        isChinaDomestic(effectiveResult.device.name) ||
+        effectiveResult.checkpoints.some((c) => Boolean(c.regions && c.regions.length > 0))
       );
     }
     return (
-      isChinaDomestic(result.a.device.name) ||
-      isChinaDomestic(result.b.device.name) ||
-      result.a.checkpoints.some((c) => Boolean(c.regions && c.regions.length > 0)) ||
-      result.b.checkpoints.some((c) => Boolean(c.regions && c.regions.length > 0))
+      isChinaDomestic(effectiveResult.a.device.name) ||
+      isChinaDomestic(effectiveResult.b.device.name) ||
+      effectiveResult.a.checkpoints.some((c) => Boolean(c.regions && c.regions.length > 0)) ||
+      effectiveResult.b.checkpoints.some((c) => Boolean(c.regions && c.regions.length > 0))
     );
-  }, [result, regionSku]);
+  }, [effectiveResult, regionSku]);
 
-  const hasPowerNote = isCompare && Boolean(result.powerTcoNote);
+  const hasPowerNote = effectiveResult.mode === "compare" && Boolean(effectiveResult.powerTcoNote);
   const hasCheckpointCard = checkpoints.length > 0 || hasPowerNote || showRegionSwitch;
-  const chipsetText = getChipsetSummary(result);
+  const chipsetText = getChipsetSummary(effectiveResult);
 
   return (
     <div
@@ -127,24 +324,26 @@ export function ResultView({
       data-testid={isCompare ? "compare-result" : "single-result"}
     >
       {/* ====================================================================
-          TIER 1: 한눈에 보는 결론 & 빅 넘버 요약 카드 (Apple Bento Grid)
+          TIER 1: 한눈에 보는 결론 & 옵션 SKU 선택기 & 빅 넘버 요약 카드
          ==================================================================== */}
       <section className="clarity-card rv-hero-card" aria-label="핵심 요약">
         <div className="rv-header-top">
           <div className="rv-meta-row">
             <span className="rv-cat-badge">
-              {isCompare
-                ? result.a.device.categoryLabel === result.b.device.categoryLabel
-                  ? `${result.a.device.categoryLabel} 비교`
-                  : `${result.a.device.categoryLabel} vs ${result.b.device.categoryLabel}`
-                : result.device.categoryLabel}
+              {isCompare && effectiveProfileB
+                ? effectiveProfileA.device.categoryLabel === effectiveProfileB.device.categoryLabel
+                  ? `${effectiveProfileA.device.categoryLabel} 비교`
+                  : `${effectiveProfileA.device.categoryLabel} vs ${effectiveProfileB.device.categoryLabel}`
+                : effectiveProfileA.device.categoryLabel}
             </span>
-            {!isCompare && result.device.releaseDate && (
-              <span className="rv-meta-text tabular">{result.device.releaseDate} 출시</span>
+            {!isCompare && effectiveProfileA.device.releaseDate && (
+              <span className="rv-meta-text tabular">{effectiveProfileA.device.releaseDate} 출시</span>
             )}
-            {isCompare && (
+            {isCompare && effectiveProfileB && (
               <span className="rv-meta-text tabular">
-                {[result.a.device.releaseDate, result.b.device.releaseDate].filter(Boolean).join(" → ")}
+                {[effectiveProfileA.device.releaseDate, effectiveProfileB.device.releaseDate]
+                  .filter(Boolean)
+                  .join(" → ")}
               </span>
             )}
           </div>
@@ -162,31 +361,31 @@ export function ResultView({
         </div>
 
         {/* Device Title(s) */}
-        {isCompare ? (
+        {isCompare && effectiveProfileB ? (
           <div className="rv-compare-title-row">
             <button
               type="button"
               className="rv-device-link rv-device-a"
-              onClick={() => onSelectSingle(result.a.device.name)}
-              title={`${result.a.device.name} 단독 상세 보기`}
+              onClick={() => onSelectSingle(effectiveProfileA.device.name)}
+              title={`${effectiveProfileA.device.name} 단독 상세 보기`}
             >
               <span className="rv-slot-dot dot-a" aria-hidden="true" />
-              <span className="rv-slot-name">{result.a.device.name}</span>
+              <span className="rv-slot-name">{effectiveProfileA.device.name}</span>
             </button>
             <span className="rv-vs-pill">VS</span>
             <button
               type="button"
               className="rv-device-link rv-device-b"
-              onClick={() => onSelectSingle(result.b.device.name)}
-              title={`${result.b.device.name} 단독 상세 보기`}
+              onClick={() => onSelectSingle(effectiveProfileB.device.name)}
+              title={`${effectiveProfileB.device.name} 단독 상세 보기`}
             >
               <span className="rv-slot-dot dot-b" aria-hidden="true" />
-              <span className="rv-slot-name">{result.b.device.name}</span>
+              <span className="rv-slot-name">{effectiveProfileB.device.name}</span>
             </button>
           </div>
         ) : (
           <div className="rv-single-title-wrap">
-            <h1 className="rv-single-title">{result.device.name}</h1>
+            <h1 className="rv-single-title">{effectiveProfileA.device.name}</h1>
             {chipsetText && (
               <p className="rv-chipset-line">
                 <RichGlossaryText text={chipsetText} maxTooltips={2} />
@@ -195,10 +394,49 @@ export function ResultView({
           </div>
         )}
 
-        {/* Estimated New / Used Price Bands */}
-        {!isCompare && result.device.priceBands.length > 0 && (
+        {/* 2-Tier Model Trim & RAM/Storage SKU Option Selector */}
+        {!isCompare && variantA && (variantA.modelTrims.length > 1 || variantA.skuOptions.length > 0) && (
+          <VariantOptionBar
+            slotTone="single"
+            deviceName={baseNameA}
+            config={variantA}
+            selectedSkuId={skuIdA}
+            onSelectModelTrim={(q) => onSelectSingle(q)}
+            onSelectSku={setSkuIdA}
+          />
+        )}
+
+        {isCompare && effectiveProfileB && (variantA || variantB) && (
+          <div className={`sku-compare-grid ${variantA && variantB ? "cols-2" : "cols-1"}`}>
+            {variantA && (variantA.modelTrims.length > 1 || variantA.skuOptions.length > 0) && (
+              <VariantOptionBar
+                slotLabel={`A · ${shortA}`}
+                slotTone="a"
+                deviceName={baseNameA}
+                config={variantA}
+                selectedSkuId={skuIdA}
+                onSelectModelTrim={(q) => onCompareWith(q, effectiveProfileB.device.name)}
+                onSelectSku={setSkuIdA}
+              />
+            )}
+            {variantB && (variantB.modelTrims.length > 1 || variantB.skuOptions.length > 0) && (
+              <VariantOptionBar
+                slotLabel={`B · ${shortB}`}
+                slotTone="b"
+                deviceName={baseNameB ?? ""}
+                config={variantB}
+                selectedSkuId={skuIdB}
+                onSelectModelTrim={(q) => onCompareWith(effectiveProfileA.device.name, q)}
+                onSelectSku={setSkuIdB}
+              />
+            )}
+          </div>
+        )}
+
+        {/* Fallback Price Bands (for devices without custom SKU option bar) */}
+        {!isCompare && !variantA?.skuOptions.length && effectiveProfileA.device.priceBands.length > 0 && (
           <div className="rv-price-row">
-            {result.device.priceBands.map((pb, idx) => (
+            {effectiveProfileA.device.priceBands.map((pb, idx) => (
               <div key={`${pb.label}-${idx}`} className="rv-price-pill tabular">
                 <span className="rv-price-kind">{pb.label}</span>
                 <span className="rv-price-val">{pb.text}</span>
@@ -207,29 +445,37 @@ export function ResultView({
           </div>
         )}
 
-        {isCompare && (result.a.device.priceBands[0] || result.b.device.priceBands[0]) && (
-          <div className="rv-price-compare-row tabular">
-            {result.a.device.priceBands[0] && (
-              <div className="rv-price-pill">
-                <span className="rv-price-kind">{shortA} {result.a.device.priceBands[0].label}</span>
-                <span className="rv-price-val">{result.a.device.priceBands[0].text}</span>
-              </div>
-            )}
-            {result.b.device.priceBands[0] && (
-              <div className="rv-price-pill">
-                <span className="rv-price-kind">{shortB} {result.b.device.priceBands[0].label}</span>
-                <span className="rv-price-val">{result.b.device.priceBands[0].text}</span>
-              </div>
-            )}
-          </div>
-        )}
+        {isCompare &&
+          effectiveProfileB &&
+          !variantA?.skuOptions.length &&
+          !variantB?.skuOptions.length &&
+          (effectiveProfileA.device.priceBands[0] || effectiveProfileB.device.priceBands[0]) && (
+            <div className="rv-price-compare-row tabular">
+              {effectiveProfileA.device.priceBands[0] && (
+                <div className="rv-price-pill">
+                  <span className="rv-price-kind">
+                    {shortA} {effectiveProfileA.device.priceBands[0].label}
+                  </span>
+                  <span className="rv-price-val">{effectiveProfileA.device.priceBands[0].text}</span>
+                </div>
+              )}
+              {effectiveProfileB.device.priceBands[0] && (
+                <div className="rv-price-pill">
+                  <span className="rv-price-kind">
+                    {shortB} {effectiveProfileB.device.priceBands[0].label}
+                  </span>
+                  <span className="rv-price-val">{effectiveProfileB.device.priceBands[0].text}</span>
+                </div>
+              )}
+            </div>
+          )}
 
-        {/* Generation Quick Switch Pills */}
-        {generations.length > 1 && (
+        {/* Fallback Generation Pills */}
+        {fallbackGenerations.length > 1 && (
           <div className="rv-gen-bar" role="group" aria-label="세대 빠른 전환">
             <span className="rv-gen-label">세대 전환</span>
             <div className="rv-gen-pills">
-              {generations.map((gen) => {
+              {fallbackGenerations.map((gen) => {
                 const isCurrent = gen.query.toLowerCase() === activeGenName.toLowerCase();
                 return (
                   <button
@@ -238,7 +484,7 @@ export function ResultView({
                     className={`rv-gen-pill ${isCurrent ? "is-active" : ""}`}
                     onClick={() => {
                       if (isCompare) {
-                        onCompareWith(result.a.device.name, gen.query);
+                        onCompareWith(effectiveProfileA.device.name, gen.query);
                       } else {
                         onSelectSingle(gen.query);
                       }
@@ -252,17 +498,17 @@ export function ResultView({
           </div>
         )}
 
-        {/* Single-mode 1-click quick compare chips (vs 전작 / vs 경쟁모델) */}
-        {!isCompare && result.suggestedRivals.length > 0 && (
+        {/* Single-mode 1-click quick compare chips */}
+        {effectiveResult.mode === "single" && effectiveResult.suggestedRivals.length > 0 && (
           <div className="rv-rival-bar" data-testid="single-quick-compare">
             <span className="rv-rival-label">이 기기와 바로 비교해보기</span>
             <div className="rv-rival-chips">
-              {result.suggestedRivals.slice(0, 4).map((rival) => (
+              {effectiveResult.suggestedRivals.slice(0, 4).map((rival) => (
                 <button
                   key={rival.name}
                   type="button"
                   className="rv-rival-chip"
-                  onClick={() => onCompareWith(result.device.name, rival.name)}
+                  onClick={() => onCompareWith(effectiveResult.device.name, rival.name)}
                   title={rival.reason}
                 >
                   <span className="rv-rival-rel">{rival.relation}</span>
@@ -305,6 +551,17 @@ export function ResultView({
           </div>
         )}
       </section>
+
+      {/* ====================================================================
+          WHITE 3D MULTI-BENCHMARK STAGE (Right below Tier 1 Summary Card)
+         ==================================================================== */}
+      <WhiteBenchmarkCube
+        result={effectiveResult}
+        effectiveProfileA={effectiveProfileA}
+        effectiveProfileB={effectiveProfileB}
+        onCompareWithPeer={(peerName) => onCompareWith(effectiveProfileA.device.name, peerName)}
+        onSelectPeerSingle={onSelectSingle}
+      />
 
       {/* ====================================================================
           TIER 2: 쉬운 말 항목별 체감 비교 보드 + 전문용어 호버 툴팁
@@ -453,21 +710,21 @@ export function ResultView({
           </div>
 
           <div className="rv-check-list">
-            {isCompare && result.powerTcoNote && (
+            {effectiveResult.mode === "compare" && effectiveResult.powerTcoNote && (
               <div className="rv-check-item sev-info" data-testid="power-cost-card">
                 <span className="rv-check-pill sev-info">전기요금</span>
                 <div className="rv-check-body">
                   <div className="rv-check-title tabular">
                     월 예상 전기요금 차이{" "}
                     <strong>
-                      {result.powerTcoNote.monthlyCostDeltaKrw > 0 ? "+" : ""}
-                      {result.powerTcoNote.monthlyCostDeltaKrw.toLocaleString("ko-KR")}원
+                      {effectiveResult.powerTcoNote.monthlyCostDeltaKrw > 0 ? "+" : ""}
+                      {effectiveResult.powerTcoNote.monthlyCostDeltaKrw.toLocaleString("ko-KR")}원
                     </strong>
                   </div>
                   <p className="rv-check-detail tabular">
-                    {result.powerTcoNote.text}{" "}
+                    {effectiveResult.powerTcoNote.text}{" "}
                     <a
-                      href={result.powerTcoNote.sourceUrl}
+                      href={effectiveResult.powerTcoNote.sourceUrl}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="rv-src-link"
@@ -511,9 +768,9 @@ export function ResultView({
           <div className="rv-accordion-left">
             <span className="rv-accordion-title">전문 벤치마크 점수 · 전체 상세 제원 펼쳐보기</span>
             <span className="rv-accordion-meta tabular">
-              {isCompare
-                ? `정밀 측정 ${rawCompareBars.length}개 · 상세 항목 ${result.comparisonRows.length}개`
-                : `정밀 측정 ${rawSingleBars.length}개 · 상세 그룹 ${result.specGroups.length}개`}
+              {effectiveResult.mode === "compare"
+                ? `정밀 측정 ${rawCompareBars.length}개 · 상세 항목 ${effectiveResult.comparisonRows.length}개`
+                : `정밀 측정 ${rawSingleBars.length}개 · 상세 그룹 ${effectiveResult.specGroups.length}개`}
             </span>
           </div>
           <span className={`rv-accordion-chevron ${specsOpen ? "is-open" : ""}`} aria-hidden="true">
@@ -523,8 +780,7 @@ export function ResultView({
 
         {specsOpen && (
           <div className="rv-accordion-body" data-testid="full-specs-body">
-            {/* Raw Benchmarks Table */}
-            {(isCompare ? rawCompareBars.length > 0 : rawSingleBars.length > 0) && (
+            {(effectiveResult.mode === "compare" ? rawCompareBars.length > 0 : rawSingleBars.length > 0) && (
               <div className="rv-raw-block">
                 <h3 className="rv-sub-heading">전문 벤치마크 · 정밀 측정표</h3>
                 <div className="rv-table-wrap">
@@ -532,7 +788,7 @@ export function ResultView({
                     <thead>
                       <tr>
                         <th>측정 항목</th>
-                        {isCompare ? (
+                        {effectiveResult.mode === "compare" ? (
                           <>
                             <th>{shortA}</th>
                             <th>{shortB}</th>
@@ -547,7 +803,7 @@ export function ResultView({
                       </tr>
                     </thead>
                     <tbody>
-                      {isCompare
+                      {effectiveResult.mode === "compare"
                         ? rawCompareBars.map((bar) => (
                             <tr key={bar.key}>
                               <td className="rv-td-label">
@@ -573,10 +829,9 @@ export function ResultView({
               </div>
             )}
 
-            {/* Full Hardware Spec Sheet */}
             <div className="rv-raw-block">
               <h3 className="rv-sub-heading">전체 상세 제원표</h3>
-              {isCompare ? (
+              {effectiveResult.mode === "compare" ? (
                 <div className="rv-table-wrap">
                   <table className="rv-spec-table tabular">
                     <thead>
@@ -587,7 +842,7 @@ export function ResultView({
                       </tr>
                     </thead>
                     <tbody>
-                      {result.comparisonRows.map((row) => (
+                      {effectiveResult.comparisonRows.map((row) => (
                         <tr key={row.key}>
                           <td className="rv-td-label">
                             <RichGlossaryText text={row.label} maxTooltips={2} />
@@ -605,7 +860,7 @@ export function ResultView({
                 </div>
               ) : (
                 <div className="rv-spec-groups">
-                  {result.specGroups.map((group) => (
+                  {effectiveResult.specGroups.map((group) => (
                     <div key={group.group} className="rv-spec-group">
                       <h4 className="rv-spec-group-title">{group.group}</h4>
                       <dl className="rv-spec-dl">
@@ -641,28 +896,29 @@ export function ResultView({
       </section>
 
       {/* ====================================================================
-          TIER 4: 신품·중고 시세 바로가기 & 실제 유튜브 비교 영상
+          TIER 4: 신품·중고 시세 바로가기 (선택 옵션 연동) & 실제 유튜브 영상
          ==================================================================== */}
       <section className="clarity-card rv-market-section" data-testid="market-links-section">
         <div className="rv-section-head">
           <div>
             <h2 className="rv-section-title">신품 최저가 · 중고 시세 바로 확인</h2>
             <p className="rv-section-sub">
-              기기 카테고리에 맞는 국내 주요 장터와 최저가 사이트로 바로 연결됩니다.
+              위에서 고른 메모리·저장용량 옵션 검색어에 맞춰 국내 주요 장터와 시세 페이지로 바로 연결됩니다.
             </p>
           </div>
         </div>
 
-        {isCompare ? (
+        {effectiveResult.mode === "compare" ? (
           <div className="rv-market-split">
             <div className="rv-market-col">
               <div className="rv-market-col-head">
                 <span className="rv-slot-dot dot-a" />
                 <strong>{shortA}</strong>
+                {activeSkuA && <span className="rv-market-opt-tag tabular">{activeSkuA.label}</span>}
                 <span className="rv-market-col-sub">내 기기 중고 시세</span>
               </div>
               <div className="rv-market-pills">
-                {result.marketLinks.a.map((link) => (
+                {effectiveResult.marketLinks.a.map((link) => (
                   <a
                     key={link.url}
                     href={link.url}
@@ -681,10 +937,11 @@ export function ResultView({
               <div className="rv-market-col-head">
                 <span className="rv-slot-dot dot-b" />
                 <strong>{shortB}</strong>
+                {activeSkuB && <span className="rv-market-opt-tag tabular">{activeSkuB.label}</span>}
                 <span className="rv-market-col-sub">새 기기 최저가 · 중고 시세</span>
               </div>
               <div className="rv-market-pills">
-                {result.marketLinks.b.map((link) => (
+                {effectiveResult.marketLinks.b.map((link) => (
                   <a
                     key={link.url}
                     href={link.url}
@@ -700,29 +957,36 @@ export function ResultView({
             </div>
           </div>
         ) : (
-          <div className="rv-market-pills">
-            {result.marketLinks.map((link) => (
-              <a
-                key={link.url}
-                href={link.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="rv-market-pill"
-              >
-                <span className="rv-mp-name">{link.platform}</span>
-                <span className="rv-mp-kind">{MARKET_KIND_LABEL[link.kind] ?? link.kind}</span>
-              </a>
-            ))}
+          <div className="rv-market-single-wrap">
+            {activeSkuA && (
+              <div className="rv-market-query-note tabular">
+                연동 검색어: <strong>{activeSkuA.marketQuery}</strong>
+              </div>
+            )}
+            <div className="rv-market-pills">
+              {effectiveResult.marketLinks.map((link) => (
+                <a
+                  key={link.url}
+                  href={link.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="rv-market-pill"
+                >
+                  <span className="rv-mp-name">{link.platform}</span>
+                  <span className="rv-mp-kind">{MARKET_KIND_LABEL[link.kind] ?? link.kind}</span>
+                </a>
+              ))}
+            </div>
           </div>
         )}
       </section>
 
       <section className="clarity-card rv-video-section">
         <VideoPanel
-          mode={result.mode}
-          nameA={isCompare ? result.a.device.name : result.device.name}
-          nameB={isCompare ? result.b.device.name : null}
-          category={isCompare ? result.b.device.category : result.device.category}
+          mode={effectiveResult.mode}
+          nameA={effectiveProfileA.device.name}
+          nameB={effectiveProfileB ? effectiveProfileB.device.name : null}
+          category={effectiveProfileB ? effectiveProfileB.device.category : effectiveProfileA.device.category}
           embedded
         />
       </section>

@@ -170,7 +170,9 @@ export function DeviceSearchInput({
               onMouseEnter={() => setActiveIndex(idx)}
             >
               <div className="dsi-opt-main">
-                <span className="dsi-opt-name">{opt.displayLabel}</span>
+                <span className="dsi-opt-name" title={opt.displayLabel}>
+                  {opt.displayLabel}
+                </span>
                 {opt.subtitle && <span className="dsi-opt-sub tabular">{opt.subtitle}</span>}
               </div>
               <span className="dsi-opt-cat">{opt.categoryLabel}</span>

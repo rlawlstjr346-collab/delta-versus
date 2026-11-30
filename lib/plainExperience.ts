@@ -424,8 +424,8 @@ function buildCompareBigCards(result: CompareResult): BigNumberCard[] {
         return { bigValue: `${Math.round(item.valueB!)} 니트`, sub: "두 기기 비슷한 밝기", tone: "neutral" };
       }
       return {
-        bigValue: diff > 0 ? `+${diff} 니트 밝음` : `${diff} 니트`,
-        sub: `${Math.round(item.valueA!)} → ${Math.round(item.valueB!)} 니트`,
+        bigValue: diff > 0 ? `+${diff} 니트` : `${diff} 니트`,
+        sub: `${Math.round(item.valueA!).toLocaleString("ko-KR")} → ${Math.round(item.valueB!).toLocaleString("ko-KR")} 니트 · ${diff > 0 ? "더 밝음" : "다소 어두움"}`,
         tone: diff > 0 ? "better" : "worse",
       };
     },
