@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { POST as analyzePost } from "@/app/api/analyze/route";
-import { compareDevices } from "@/lib/compare";
+import { compareDevices, josa } from "@/lib/compare";
+import { extractCompareBarMetrics } from "@/lib/benchmarks/metrics";
 import { hasForbiddenScoreField } from "@/lib/sanitize";
 import { findSeedProfile } from "@/lib/seeds";
 import type { CompareResult, SingleResult } from "@/lib/types";
@@ -56,6 +57,48 @@ describe("compareDevices — 델타 엔진 · 이종 비교 · 한국 누진세 
     expect(comparisonRows[0].key).toBe("weight_g");
     expect(comparisonRows[0].winner).toBe("B"); // 254g < 295g
     expect(verdict.summary).toContain("이종 폼팩터");
+  });
+
+  it("한국어 조사(josa) 자동 처리 및 '은(는)'·물리 불가능 음수 퍼센트(<-100%) 0건 회귀 테스트", () => {
+    expect(`무게${josa("무게", "은/는")}`).toBe("무게는");
+    expect(`성능${josa("성능", "은/는")}`).toBe("성능은");
+    expect(`배터리${josa("배터리", "은/는")}`).toBe("배터리는");
+    expect(`RAM${josa("RAM", "은/는")}`).toBe("RAM은");
+
+    const airM1 = findSeedProfile("Apple MacBook Air 13 (M1, 2020)")!;
+    const studio = findSeedProfile("Apple Mac Studio (M4 Max)")!;
+
+    // Air M1 (1,290g) vs Mac Studio (2,740g) AND reversed (2,740g vs 1,290g)
+    for (const [a, b] of [
+      [airM1, studio],
+      [studio, airM1],
+    ]) {
+      const { verdict, comparisonRows } = compareDevices(a, b, "kr_official");
+      const allStrings = [
+        verdict.summary,
+        ...verdict.upgrades,
+        ...verdict.holdReasons,
+        ...comparisonRows.map((r) => r.deltaText ?? ""),
+      ];
+      for (const s of allStrings) {
+        expect(s).not.toContain("은(는)");
+        expect(s).not.toContain("이(가)");
+        // No physically impossible negative percentage exceeding -100% (e.g., -112%)
+        const negMatches = [...s.matchAll(/-(\d+)%/g)];
+        for (const m of negMatches) {
+          expect(Number(m[1])).toBeLessThanOrEqual(99);
+        }
+      }
+
+      const bars = extractCompareBarMetrics(a, b);
+      for (const bar of bars) {
+        if (!bar.deltaBadge) continue;
+        const negMatches = [...bar.deltaBadge.matchAll(/-(\d+)%/g)];
+        for (const m of negMatches) {
+          expect(Number(m[1])).toBeLessThanOrEqual(99);
+        }
+      }
+    }
   });
 });
 

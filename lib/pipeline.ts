@@ -1,6 +1,18 @@
 import { getGenerationsForDevice, resolveDeviceAlias } from "./aliasResolver";
-import { enrichProfileWithSilicon } from "./benchmarks/siliconDb";
-import { CACHE_VERSION, getCached, normalizeCacheKey, setCached } from "./cache";
+import {
+  buildStandaloneSiliconProfile,
+  enrichProfileWithSilicon,
+  findAndBuildSiliconComboProfile,
+  findStandaloneSiliconEntry,
+} from "./benchmarks/siliconDb";
+import {
+  CACHE_VERSION,
+  getCached,
+  getEdgeCached,
+  normalizeCacheKey,
+  setCached,
+  setEdgeCached,
+} from "./cache";
 import { CATEGORY_LABEL, detectCategory, isChinaDomestic } from "./category";
 import { callGeminiFromOpenWeb, callGeminiGrounded, hasGeminiKey } from "./gemini";
 import { fetchOpenWebDevice } from "./openweb";
@@ -124,6 +136,7 @@ function buildUnresolvedProfile(query: string): DeviceProfile {
 function cacheIfQualified(cacheKey: string, envelope: CachedProfileEnvelope): void {
   if (isCacheableProfile(envelope.profile)) {
     setCached(cacheKey, envelope);
+    void setEdgeCached(cacheKey, envelope, 6 * 60 * 60);
   }
 }
 
@@ -139,9 +152,9 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
     notes.push(`별칭 정규화: "${cleaned}" → "${canonicalName}"`);
   }
 
-  // 1. Check file cache (v2)
+  // 1. Check Worker LRU / local dev cache + Cloudflare Edge Cache API (0 KV)
   if (!options.forceRefresh) {
-    const hit = getCached<CachedProfileEnvelope>(cacheKey);
+    const hit = getCached<CachedProfileEnvelope>(cacheKey) ?? (await getEdgeCached<CachedProfileEnvelope>(cacheKey));
     if (hit && isCacheableProfile(hit.profile)) {
       const cloned = attachGenerations(structuredClone(hit.profile), alias.generations);
       return {
@@ -149,7 +162,7 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
         pipeline: hit.pipeline,
         model: hit.model,
         cached: true,
-        notes: [...hit.notes, "로컬 v2 캐시(.cache/device-intel.json)에서 즉시 응답"],
+        notes: [...hit.notes, "워커 LRU · Edge 캐시에서 즉시 응답"],
       };
     }
   }
@@ -167,6 +180,47 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
       pipeline: "seed",
       model: null,
       notes: [...notes, "1계층 실리콘 벤치마크 DB · 검증 마스터 인덱스 매칭"],
+    };
+    cacheIfQualified(cacheKey, envelope);
+    return {
+      profile: addRegionDefaultCheckpoints(structuredClone(sanitized), regionSku),
+      pipeline: "seed",
+      model: null,
+      cached: false,
+      notes: envelope.notes,
+    };
+  }
+
+  // 2b. Layer 1b — Standalone GPU / CPU / SoC 1st-Class Promotion (e.g., RTX 4070 Super, 9800X3D, M4 Pro)
+  const standaloneSilicon = findStandaloneSiliconEntry(canonicalName) ?? findStandaloneSiliconEntry(cleaned);
+  if (standaloneSilicon) {
+    const built = buildStandaloneSiliconProfile(standaloneSilicon);
+    const sanitized = attachGenerations(sanitizeDeviceProfile(built, standaloneSilicon.name), alias.generations);
+    const envelope: CachedProfileEnvelope = {
+      profile: sanitized,
+      pipeline: "seed",
+      model: null,
+      notes: [...notes, `1계층 단품 실리콘 승격: ${standaloneSilicon.name} (${standaloneSilicon.arch})`],
+    };
+    cacheIfQualified(cacheKey, envelope);
+    return {
+      profile: addRegionDefaultCheckpoints(structuredClone(sanitized), regionSku),
+      pipeline: "seed",
+      model: null,
+      cached: false,
+      notes: envelope.notes,
+    };
+  }
+
+  // 2c. Layer 1c — Custom PC CPU + GPU Combo Promotion (e.g., "Ryzen 7 7800X3D + RTX 4060")
+  const comboProfile = findAndBuildSiliconComboProfile(canonicalName) ?? findAndBuildSiliconComboProfile(cleaned);
+  if (comboProfile) {
+    const sanitized = attachGenerations(sanitizeDeviceProfile(comboProfile, comboProfile.device.name), alias.generations);
+    const envelope: CachedProfileEnvelope = {
+      profile: sanitized,
+      pipeline: "seed",
+      model: null,
+      notes: [...notes, `1계층 조립 PC 부품 결합 승격: ${comboProfile.device.name}`],
     };
     cacheIfQualified(cacheKey, envelope);
     return {

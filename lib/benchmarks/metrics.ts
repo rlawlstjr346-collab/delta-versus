@@ -271,6 +271,20 @@ export const METRIC_REGISTRY: Record<string, MetricConfig> = {
         { label: "워크스테이션", value: 400 },
       ], max),
   },
+  vram_gb: {
+    section: "graphics",
+    sectionLabel: "GPU · 그래픽 & 유지율",
+    label: "그래픽 메모리 (VRAM)",
+    unit: "GB",
+    direction: "higher",
+    priority: 24,
+    getScale: (_cat, max) =>
+      makeScale(32, [
+        { label: "FHD(8GB)", value: 8 },
+        { label: "QHD(12~16GB)", value: 16 },
+        { label: "4K/AI(24GB+)", value: 24 },
+      ], max),
+  },
   brightness_nits: {
     section: "display",
     sectionLabel: "디스플레이 · 광학 실측",
@@ -766,14 +780,36 @@ export function extractCompareBarMetrics(a: DeviceProfile, b: DeviceProfile): Co
               ? `${pct > 0 ? "+" : ""}${pct}%`
               : `${sign}${Number.isInteger(diff) ? diff : diff.toFixed(1)}${unit}`;
         }
-        // For physical units like g, nits, W, hours, show absolute diff clearly alongside or when more readable
-        if (["weight_g", "brightness_nits", "battery_hours", "charging_w", "power_idle_w", "power_load_w", "noise_dba", "ram_gb", "mic_count"].includes(key)) {
+        // For physical units like g, nits, W, hours, show absolute diff clearly and avoid impossible < -100%
+        if (key === "weight_g" && valA > 0 && valB > 0) {
+          const absDiff = Math.abs(diff);
+          const diffStr =
+            absDiff >= 1000
+              ? `${sign}${(diff / 1000).toFixed(2).replace(/\.?0+$/, "")}kg`
+              : `${sign}${Math.round(diff).toLocaleString("ko-KR")}g`;
+          if (diff < 0) {
+            const lighterPct = Math.min(99, Math.round((absDiff / valA) * 100));
+            const factor = valA / valB;
+            deltaBadge =
+              factor >= 1.35
+                ? `${diffStr} (${factor.toFixed(1).replace(/\.0$/, "")}× 경량)`
+                : `${diffStr} (-${lighterPct}%)`;
+          } else {
+            const factor = valB / valA;
+            const heavierPct = Math.round((absDiff / valA) * 100);
+            deltaBadge =
+              factor >= 1.5
+                ? `${diffStr} (${factor.toFixed(2).replace(/\.?0+$/, "")}× 무거움)`
+                : `${diffStr} (+${heavierPct}%)`;
+          }
+        } else if (["brightness_nits", "battery_hours", "charging_w", "power_idle_w", "power_load_w", "noise_dba", "ram_gb", "mic_count"].includes(key)) {
           const absUnit = unit.length <= 2 ? unit : ` ${unit}`;
           const diffStr =
             Math.abs(diff) >= 1000
               ? `${sign}${Math.round(diff).toLocaleString("ko-KR")}${absUnit}`
               : `${sign}${Number.isInteger(diff) ? diff : diff.toFixed(1)}${absUnit}`;
-          deltaBadge = pct !== null && Math.abs(pct) >= 5 ? `${diffStr} (${pct > 0 ? "+" : ""}${pct}%)` : diffStr;
+          const safePct = pct !== null && valA > 0 && valB >= 0 && pct < -99 ? -99 : pct;
+          deltaBadge = safePct !== null && Math.abs(safePct) >= 5 ? `${diffStr} (${safePct > 0 ? "+" : ""}${safePct}%)` : diffStr;
         }
         if (valA > 0 && valB > 0 && cfg.direction === "higher") {
           const ratio = valB / valA;

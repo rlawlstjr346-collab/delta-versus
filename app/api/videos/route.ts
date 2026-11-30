@@ -37,5 +37,9 @@ export async function GET(request: Request) {
     forceRefresh,
   });
 
-  return NextResponse.json(result);
+  const cacheHeader = forceRefresh
+    ? "private, no-store"
+    : "public, max-age=600, s-maxage=86400, stale-while-revalidate=86400";
+
+  return NextResponse.json(result, { headers: { "Cache-Control": cacheHeader } });
 }

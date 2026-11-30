@@ -1,4 +1,4 @@
-import { getCached, normalizeCacheKey, setCached } from "./cache";
+import { getCached, getEdgeCached, normalizeCacheKey, setCached, setEdgeCached } from "./cache";
 import { detectCategory } from "./category";
 import { buildVideoQueries } from "./videoQueries";
 import type { CategoryKey, VideoBucketResult, VideoItem, VideosResponse } from "./types";
@@ -481,7 +481,7 @@ export async function resolveVideoBuckets(params: {
   )}`;
 
   if (!params.forceRefresh) {
-    const cached = getCached<VideosResponse>(cacheKey);
+    const cached = getCached<VideosResponse>(cacheKey) ?? (await getEdgeCached<VideosResponse>(cacheKey));
     if (cached && cached.buckets.some((b) => b.videos.length > 0)) {
       return { ...cached, cached: true };
     }
@@ -533,6 +533,7 @@ export async function resolveVideoBuckets(params: {
 
   if (resolvedBuckets.some((b) => b.videos.length > 0)) {
     setCached(cacheKey, response, 24 * 60 * 60 * 1000);
+    void setEdgeCached(cacheKey, response, 24 * 60 * 60);
   }
 
   return response;

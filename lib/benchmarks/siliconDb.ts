@@ -849,6 +849,60 @@ export const SILICON_DB: SiliconEntry[] = [
     sourceName: "Geekbench 6 DB / TechPowerUp",
     sourceUrl: "https://browser.geekbench.com/processor-benchmarks",
   },
+  {
+    id: "intel-ultra-7-265k",
+    name: "Intel Core Ultra 7 265K",
+    kind: "x86_cpu",
+    aliases: ["core ultra 7 265k", "ultra 7 265k", "265k"],
+    arch: "Arrow Lake-S (LGA1851)",
+    process: "TSMC 3nm (N3B)",
+    cores: "20코어 20스레드 (8P+12E)",
+    tdpW: 125,
+    cinebenchR23Single: 2290,
+    cinebenchR23Multi: 35800,
+    cinebench2024Single: 138,
+    cinebench2024Multi: 2040,
+    geekbench6Single: 3250,
+    geekbench6Multi: 21100,
+    sourceName: "Geekbench 6 DB / TechPowerUp",
+    sourceUrl: "https://browser.geekbench.com/processor-benchmarks",
+  },
+  {
+    id: "intel-14600k",
+    name: "Intel Core i5-14600K",
+    kind: "x86_cpu",
+    aliases: ["core i5-14600k", "i5-14600k", "14600k"],
+    arch: "Raptor Lake Refresh (LGA1700)",
+    process: "Intel 7",
+    cores: "14코어 20스레드 (6P+8E)",
+    tdpW: 181,
+    cinebenchR23Single: 2040,
+    cinebenchR23Multi: 24500,
+    cinebench2024Single: 121,
+    cinebench2024Multi: 1370,
+    geekbench6Single: 2790,
+    geekbench6Multi: 16200,
+    sourceName: "Geekbench 6 DB / TechPowerUp",
+    sourceUrl: "https://browser.geekbench.com/processor-benchmarks",
+  },
+  {
+    id: "intel-14400f",
+    name: "Intel Core i5-14400F",
+    kind: "x86_cpu",
+    aliases: ["core i5-14400f", "i5-14400f", "14400f"],
+    arch: "Raptor Lake / Alder Lake (LGA1700)",
+    process: "Intel 7",
+    cores: "10코어 16스레드 (6P+4E)",
+    tdpW: 65,
+    cinebenchR23Single: 1790,
+    cinebenchR23Multi: 15800,
+    cinebench2024Single: 106,
+    cinebench2024Multi: 890,
+    geekbench6Single: 2410,
+    geekbench6Multi: 12100,
+    sourceName: "Geekbench 6 DB / TechPowerUp",
+    sourceUrl: "https://browser.geekbench.com/processor-benchmarks",
+  },
 
   // ===================== DESKTOP & LAPTOP GPUS =====================
   {
@@ -1139,6 +1193,102 @@ export const SILICON_DB: SiliconEntry[] = [
     sourceName: "3DMark / Geekbench 6 DB / TechPowerUp",
     sourceUrl: "https://browser.geekbench.com/vulkan-benchmarks",
   },
+  {
+    id: "rtx-5060-ti",
+    name: "NVIDIA GeForce RTX 5060 Ti",
+    kind: "gpu",
+    aliases: ["rtx 5060 ti", "5060 ti", "5060ti"],
+    arch: "Blackwell (GB206)",
+    process: "TSMC 4NP",
+    vramGb: 16,
+    tdpW: 180,
+    memBandwidthGbs: 448,
+    geekbench6Gpu: 152000,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 16200,
+    sourceName: "3DMark / Geekbench 6 DB / TechPowerUp",
+    sourceUrl: "https://browser.geekbench.com/opencl-benchmarks",
+  },
+  {
+    id: "rtx-5060",
+    name: "NVIDIA GeForce RTX 5060",
+    kind: "gpu",
+    aliases: ["rtx 5060", "geforce rtx 5060"],
+    arch: "Blackwell (GB206)",
+    process: "TSMC 4NP",
+    vramGb: 8,
+    tdpW: 145,
+    memBandwidthGbs: 448,
+    geekbench6Gpu: 126000,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 13600,
+    sourceName: "3DMark / Geekbench 6 DB / TechPowerUp",
+    sourceUrl: "https://browser.geekbench.com/opencl-benchmarks",
+  },
+  {
+    id: "rx-9070",
+    name: "AMD Radeon RX 9070",
+    kind: "gpu",
+    aliases: ["rx 9070", "radeon rx 9070", "9070"],
+    arch: "RDNA 4 (Navi 48)",
+    process: "TSMC 4nm",
+    vramGb: 16,
+    tdpW: 220,
+    memBandwidthGbs: 640,
+    geekbench6Gpu: 192000,
+    geekbench6GpuApi: "Vulkan",
+    threemarkTimeSpy: 25600,
+    sourceName: "3DMark / Geekbench 6 DB / TechPowerUp",
+    sourceUrl: "https://browser.geekbench.com/vulkan-benchmarks",
+  },
+  {
+    id: "rx-7900-xtx",
+    name: "AMD Radeon RX 7900 XTX",
+    kind: "gpu",
+    aliases: ["rx 7900 xtx", "7900 xtx", "7900xtx"],
+    arch: "RDNA 3 (Navi 31)",
+    process: "TSMC 5nm",
+    vramGb: 24,
+    tdpW: 355,
+    memBandwidthGbs: 960,
+    geekbench6Gpu: 224000,
+    geekbench6GpuApi: "Vulkan",
+    threemarkTimeSpy: 29400,
+    sourceName: "3DMark / Geekbench 6 DB / TechPowerUp",
+    sourceUrl: "https://browser.geekbench.com/vulkan-benchmarks",
+  },
+  {
+    id: "rx-7700-xt",
+    name: "AMD Radeon RX 7700 XT",
+    kind: "gpu",
+    aliases: ["rx 7700 xt", "7700 xt", "7700xt"],
+    arch: "RDNA 3 (Navi 32)",
+    process: "TSMC 5nm",
+    vramGb: 12,
+    tdpW: 245,
+    memBandwidthGbs: 432,
+    geekbench6Gpu: 124000,
+    geekbench6GpuApi: "Vulkan",
+    threemarkTimeSpy: 16900,
+    sourceName: "3DMark / Geekbench 6 DB / TechPowerUp",
+    sourceUrl: "https://browser.geekbench.com/vulkan-benchmarks",
+  },
+  {
+    id: "intel-arc-b580",
+    name: "Intel Arc B580",
+    kind: "gpu",
+    aliases: ["arc b580", "intel arc b580", "b580"],
+    arch: "Battlemage (BMG-G21)",
+    process: "TSMC N5",
+    vramGb: 12,
+    tdpW: 190,
+    memBandwidthGbs: 456,
+    geekbench6Gpu: 108000,
+    geekbench6GpuApi: "Vulkan",
+    threemarkTimeSpy: 14700,
+    sourceName: "3DMark / Geekbench 6 DB / TechPowerUp",
+    sourceUrl: "https://browser.geekbench.com/vulkan-benchmarks",
+  },
 
   // ===================== MOBILE / TABLET AP =====================
   {
@@ -1337,20 +1487,33 @@ function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-// Pre-sort aliases longest-first so "m4 max" matches before "m4", "4070 ti super" before "4070 ti"
-const MATCHERS: Array<{ entry: SiliconEntry; re: RegExp; aliasLen: number }> = SILICON_DB.flatMap((entry) =>
-  entry.aliases.map((alias) => {
-    const pattern = escapeRegex(alias).replace(/\s+/g, "\\s+");
-    // Word boundary on alphanumeric edges so "m1" doesn't match "cm10" or "xm1"
-    const prefix = /^[a-z0-9]/i.test(alias) ? "(?<![a-z0-9])" : "";
-    const suffix = /[a-z0-9]$/i.test(alias) ? "(?![a-z0-9])" : "";
-    return {
-      entry,
-      re: new RegExp(`${prefix}${pattern}${suffix}`, "i"),
-      aliasLen: alias.length,
-    };
-  })
-).sort((a, b) => b.aliasLen - a.aliasLen);
+function modelSpecificityLen(alias: string): number {
+  return alias
+    .toLowerCase()
+    .replace(/\b(nvidia|geforce|amd|radeon|intel|core|apple|qualcomm|mediatek|samsung|google)\b/gi, "")
+    .replace(/\s+/g, " ")
+    .trim().length;
+}
+
+// Pre-sort aliases by model specificity first so "rtx 4070 ti" always beats "geforce rtx 4070",
+// "m4 max" always beats "apple m4", "4070 ti super" always beats "4070 ti"
+const MATCHERS: Array<{ entry: SiliconEntry; re: RegExp; specLen: number; aliasLen: number }> = SILICON_DB.flatMap(
+  (entry) => {
+    const terms = Array.from(new Set([entry.name, ...entry.aliases]));
+    return terms.map((alias) => {
+      const pattern = escapeRegex(alias).replace(/\s+/g, "\\s+");
+      // Word boundary on alphanumeric edges so "m1" doesn't match "cm10" or "xm1"
+      const prefix = /^[a-z0-9]/i.test(alias) ? "(?<![a-z0-9])" : "";
+      const suffix = /[a-z0-9]$/i.test(alias) ? "(?![a-z0-9])" : "";
+      return {
+        entry,
+        re: new RegExp(`${prefix}${pattern}${suffix}`, "i"),
+        specLen: modelSpecificityLen(alias),
+        aliasLen: alias.length,
+      };
+    });
+  }
+).sort((a, b) => b.specLen - a.specLen || b.aliasLen - a.aliasLen);
 
 /** Detects matching CPU/SoC and discrete GPU entries from freeform text or spec strings. */
 export function detectSiliconEntries(text: string): { cpuOrSoc: SiliconEntry | null; gpu: SiliconEntry | null } {
@@ -1660,6 +1823,21 @@ export function enrichProfileWithSilicon(profile: DeviceProfile, extraHint?: str
       );
       existingKeys.add("mem_bandwidth_gbs");
     }
+    if (gpu.vramGb && !existingKeys.has("vram_gb")) {
+      benchItems.push({
+        key: "vram_gb",
+        label: "그래픽 메모리 (VRAM)",
+        category: "GPU · 그래픽",
+        value: `${gpu.vramGb}GB VRAM`,
+        rawNumber: gpu.vramGb,
+        unit: "GB",
+        dataKind: "fact",
+        lifeTip: `${gpu.vramGb >= 16 ? "QHD~4K 고해상도 텍스처 및 로컬 AI 모델 로딩 여유" : gpu.vramGb >= 12 ? "QHD 게이밍 표준 VRAM 용량" : "FHD 게이밍 권장 (고해상도 텍스처 옵션 조절 필요)"}`,
+        sourceName: gpu.sourceName,
+        sourceUrl: gpu.sourceUrl,
+      });
+      existingKeys.add("vram_gb");
+    }
   }
 
   if (benchItems.length === 0) return profile;
@@ -1676,4 +1854,370 @@ export function enrichProfileWithSilicon(profile: DeviceProfile, extraHint?: str
   }
 
   return profile;
+}
+
+// =========================================================================
+// 1st-Class Standalone CPU / GPU / SoC & Custom PC Combo Promoter
+// =========================================================================
+
+const WHOLE_SYSTEM_KEYWORDS =
+  /\b(macbook|ipad|iphone|mac\s*studio|mac\s*mini|mac\s*pro|imac|galaxy|gram|thinkpad|zenbook|vivobook|xps|surface|legion|rog\s*ally|steam\s*deck|xiaoxin|tab\s*s\d|laptop|notebook|tablet|phone|umpc|switch)\b|맥북|아이패드|아이폰|맥\s*스튜디오|맥\s*미니|갤럭시|그램|노트북|태블릿|스마트폰|스팀덱|샤오신|본체|조립/i;
+
+function normSiliconQuery(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[(),]/g, " ")
+    .replace(/\b(nvidia|geforce|amd|radeon|intel|apple|qualcomm|mediatek|samsung|google|gpu|cpu|soc|processor|graphics|card)\b/gi, " ")
+    .replace(/(그래픽카드|그래픽\s*카드|글카|프로세서|단품|칩셋|칩)/g, " ")
+    .replace(/[\s\-_]+/g, " ")
+    .trim();
+}
+
+function inferBrandFromSilicon(name: string): string {
+  if (/^NVIDIA/i.test(name)) return "NVIDIA";
+  if (/^AMD/i.test(name)) return "AMD";
+  if (/^Intel/i.test(name)) return "Intel";
+  if (/^Apple/i.test(name)) return "Apple";
+  if (/^Qualcomm/i.test(name)) return "Qualcomm";
+  if (/^MediaTek/i.test(name)) return "MediaTek";
+  if (/^Samsung/i.test(name)) return "Samsung";
+  if (/^Google/i.test(name)) return "Google";
+  return "Silicon";
+}
+
+/**
+ * Matches standalone GPU / CPU / SoC queries (e.g., "RTX 4070 Super", "RTX 5070",
+ * "7800X3D", "9800X3D", "7500F", "9600X", "M4", "M4 Pro", "RX 7800 XT")
+ * while strictly ignoring complete devices (laptops, phones, combo builds with "+").
+ */
+export function findStandaloneSiliconEntry(query: string): SiliconEntry | null {
+  const trimmed = query.trim();
+  if (!trimmed || /\+/.test(trimmed) || WHOLE_SYSTEM_KEYWORDS.test(trimmed)) {
+    return null;
+  }
+
+  const rawLower = trimmed.toLowerCase().replace(/\s+/g, " ");
+  const stripped = normSiliconQuery(trimmed);
+  if (!stripped) return null;
+
+  // 1. Exact match on full entry name or exact alias
+  for (const entry of SILICON_DB) {
+    const names = [entry.name.toLowerCase(), ...entry.aliases.map((a) => a.toLowerCase())];
+    if (names.includes(rawLower)) return entry;
+  }
+
+  // 2. Normalized stripped match (handles "RTX 4070 Super 단품", "4070s", "9800X3D CPU", etc.)
+  for (const entry of SILICON_DB) {
+    const candidates = [entry.name, ...entry.aliases].map(normSiliconQuery).filter(Boolean);
+    if (candidates.includes(stripped)) return entry;
+  }
+
+  // 3. Compact alphanumeric match (handles "rtx4070super", "rx7800xt", "ryzen7800x3d")
+  const compact = stripped.replace(/\s+/g, "");
+  if (compact.length >= 2) {
+    for (const entry of SILICON_DB) {
+      const candidates = [entry.name, ...entry.aliases]
+        .map((s) => normSiliconQuery(s).replace(/\s+/g, ""))
+        .filter(Boolean);
+      if (candidates.includes(compact)) return entry;
+    }
+  }
+
+  return null;
+}
+
+function pickSiliconRivals(entry: SiliconEntry): DeviceProfile["suggestedRivals"] {
+  const peers = SILICON_DB.filter((s) => s.kind === entry.kind && s.id !== entry.id);
+  const rankMetric = (s: SiliconEntry): number => {
+    if (entry.kind === "gpu") return s.threemarkTimeSpy ?? s.geekbench6Gpu ?? 0;
+    return s.cinebenchR23Multi ?? s.geekbench6Multi ?? 0;
+  };
+  const myScore = rankMetric(entry);
+  const sorted = [...peers].sort(
+    (a, b) => Math.abs(rankMetric(a) - myScore) - Math.abs(rankMetric(b) - myScore)
+  );
+  return sorted.slice(0, 3).map((p) => {
+    const diff = rankMetric(p) - myScore;
+    const relation = diff > myScore * 0.12 ? "상위기" : diff < -myScore * 0.12 ? "전작" : "경쟁기";
+    const reason =
+      entry.kind === "gpu"
+        ? `3DMark Time Spy ${p.threemarkTimeSpy?.toLocaleString("ko-KR") ?? "-"} · VRAM ${p.vramGb ?? "-"}GB · TDP ${p.tdpW ?? "-"}W 비교`
+        : `${p.arch} · ${p.cores ?? ""} · 멀티/싱글 연산 비교`;
+    return { name: p.name, relation, reason };
+  });
+}
+
+/**
+ * Promotes a SILICON_DB entry into a 1st-class DeviceProfile with full verified benchmarks,
+ * VRAM/Bandwidth/TDP, checkpoints, and same-kind rivals (zero fabricated scores).
+ */
+export function buildStandaloneSiliconProfile(entry: SiliconEntry): DeviceProfile {
+  const brand = inferBrandFromSilicon(entry.name);
+  const kindLabel =
+    entry.kind === "gpu"
+      ? "데스크톱 그래픽카드 (GPU)"
+      : entry.kind === "x86_cpu"
+      ? "데스크톱 · 모바일 프로세서 (CPU)"
+      : entry.kind === "apple_soc"
+      ? "Apple 실리콘 SoC"
+      : "모바일 AP (SoC)";
+
+  const oneLiner =
+    entry.kind === "gpu"
+      ? `${entry.arch} (${entry.process}) · ${entry.vramGb ?? ""}GB VRAM · 대역폭 ${entry.memBandwidthGbs ?? ""}GB/s · TDP ${entry.tdpW ?? ""}W 단품 GPU 실측 프로필`
+      : `${entry.arch} (${entry.process}${entry.cores ? ` · ${entry.cores}` : ""})${entry.tdpW ? ` · TDP ${entry.tdpW}W` : ""} 단품 프로세서 실측 프로필`;
+
+  const coreItems: SpecItem[] = [
+    {
+      key: "chipset",
+      label: entry.kind === "gpu" ? "GPU 아키텍처 · 다이" : "프로세서 아키텍처",
+      category: "연산 · 아키텍처",
+      value: `${entry.name} (${entry.arch}, ${entry.process})`,
+      rawNumber: null,
+      unit: null,
+      dataKind: "fact",
+      lifeTip: entry.cores ? `코어 구성: ${entry.cores}` : `${entry.process} 공정 기반`,
+      sourceName: entry.sourceName,
+      sourceUrl: entry.sourceUrl,
+    },
+  ];
+
+  if (entry.vramGb) {
+    coreItems.push({
+      key: "vram_gb",
+      label: "그래픽 메모리 (VRAM)",
+      category: "GPU · 메모리",
+      value: `${entry.vramGb}GB VRAM`,
+      rawNumber: entry.vramGb,
+      unit: "GB",
+      dataKind: "fact",
+      lifeTip:
+        entry.vramGb >= 16
+          ? "QHD~4K 풀옵션 및 로컬 LLM/이미지 생성 AI 추론 여유 확보"
+          : entry.vramGb >= 12
+          ? "QHD 게이밍 및 영상 편집 표준 VRAM 용량"
+          : "FHD 게이밍 주력 (최신 AAA 게임 고해상도 텍스처 시 VRAM 주의)",
+      sourceName: entry.sourceName,
+      sourceUrl: entry.sourceUrl,
+    });
+  }
+
+  if (entry.memBandwidthGbs) {
+    coreItems.push({
+      key: "mem_bandwidth_gbs",
+      label: entry.kind === "gpu" ? "GPU 메모리 대역폭" : "메모리 대역폭",
+      category: "GPU · 메모리",
+      value: `${entry.memBandwidthGbs.toLocaleString("ko-KR")} GB/s`,
+      rawNumber: entry.memBandwidthGbs,
+      unit: "GB/s",
+      dataKind: "fact",
+      lifeTip: "고해상도 텍스처·4K 렌더링·로컬 AI 토큰 생성 처리량에 직결",
+      sourceName: entry.sourceName,
+      sourceUrl: entry.sourceUrl,
+    });
+  }
+
+  if (entry.tdpW) {
+    coreItems.push({
+      key: "power_load_w",
+      label: "설계 소비전력 (TDP / TBP)",
+      category: "전력 · 발열",
+      value: `${entry.tdpW}W (제조사 표기 TDP/TBP)`,
+      rawNumber: entry.tdpW,
+      unit: "W",
+      dataKind: "claimed",
+      lifeTip:
+        entry.kind === "gpu"
+          ? `권장 파워서플라이: 정격 ${entry.tdpW >= 400 ? "850W~1000W" : entry.tdpW >= 250 ? "750W" : "600W~650W"} 이상`
+          : `공랭/수랭 쿨러 선택 기준 TDP ${entry.tdpW}W`,
+      sourceName: entry.sourceName,
+      sourceUrl: entry.sourceUrl,
+    });
+  }
+
+  const checkpoints: DeviceProfile["checkpoints"] = [];
+  if (entry.kind === "gpu") {
+    checkpoints.push({
+      title: "파워서플라이 정격 출력 · 케이스 길이 · 보조전원 규격 확인",
+      detail: `${entry.name}의 TBP ${entry.tdpW ?? "-"}W 기준 권장 파워 용량과 12V-2x6(16핀) 또는 8핀 커넥터 호환, 비레퍼런스 3팬 길이를 케이스 제원과 대조하세요.`,
+      severity: "info",
+    });
+    if ((entry.vramGb ?? 16) <= 8) {
+      checkpoints.push({
+        title: "8GB VRAM 한계 — QHD/레이트레이싱 옵션 조절 필요",
+        detail: "최신 언리얼 엔진 5 AAA 게임이나 로컬 AI 추론에서는 8GB VRAM이 병목이 될 수 있어 FHD 해상도 위주 세팅을 권장합니다.",
+        severity: "warn",
+      });
+    }
+  } else if (entry.kind === "x86_cpu") {
+    checkpoints.push({
+      title: "메인보드 소켓 · RAM 규격 호환성 확인",
+      detail: `${entry.arch} 플랫폼 기준 메인보드 소켓과 DDR4/DDR5 호환 여부를 구매 전 반드시 확인하세요.`,
+      severity: "info",
+    });
+  }
+
+  const baseProfile: DeviceProfile = {
+    device: {
+      name: entry.name,
+      brand,
+      category: "desktop_pc",
+      categoryLabel: kindLabel,
+      releaseDate: null,
+      priceBands: [
+        {
+          label: "신품",
+          text: `다나와 · 퀘이사존 실시간 최저가 조회 (${entry.name})`,
+          sourceName: "다나와",
+          sourceUrl: `https://search.danawa.com/dsearch.php?query=${encodeURIComponent(entry.name)}`,
+        },
+        {
+          label: "중고",
+          text: `번개장터 · 퀘이사존 장터 중고 시세 조회`,
+          sourceName: "번개장터",
+          sourceUrl: `https://m.bunjang.co.kr/search/products?q=${encodeURIComponent(entry.name)}`,
+        },
+      ],
+      oneLiner,
+      aliases: entry.aliases,
+    },
+    specGroups: [
+      {
+        group: "아키텍처 · 메모리 · 전력",
+        items: coreItems,
+      },
+    ],
+    checkpoints,
+    suggestedRivals: pickSiliconRivals(entry),
+  };
+
+  return enrichProfileWithSilicon(baseProfile, entry.name);
+}
+
+/**
+ * Promotes custom PC combo queries like "AMD Ryzen 7 7800X3D + NVIDIA GeForce RTX 4060"
+ * directly from verified Layer-1 Silicon DB entries (both CPU + GPU merged).
+ */
+export function findAndBuildSiliconComboProfile(query: string): DeviceProfile | null {
+  const trimmed = query.trim();
+  if (!trimmed || !/\+/.test(trimmed)) return null;
+
+  const { cpuOrSoc, gpu } = detectSiliconEntries(trimmed);
+  if (!cpuOrSoc || !gpu) return null;
+
+  const combinedTdp = (cpuOrSoc.tdpW ?? 65) + (gpu.tdpW ?? 200) + 55;
+  const displayName = `${cpuOrSoc.name} + ${gpu.name} 조립 PC`;
+
+  const baseProfile: DeviceProfile = {
+    device: {
+      name: displayName,
+      brand: "Custom PC",
+      category: "desktop_pc",
+      categoryLabel: "데스크톱 PC (조립)",
+      releaseDate: null,
+      priceBands: [
+        {
+          label: "신품",
+          text: `다나와 부품 견적 조회 (${cpuOrSoc.name} + ${gpu.name})`,
+          sourceName: "다나와",
+          sourceUrl: `https://search.danawa.com/dsearch.php?query=${encodeURIComponent(`${cpuOrSoc.name} ${gpu.name}`)}`,
+        },
+      ],
+      oneLiner: `${cpuOrSoc.name} (${cpuOrSoc.cores ?? cpuOrSoc.arch}) + ${gpu.name} (${gpu.vramGb ?? ""}GB VRAM) 결합 데스크톱 실측 프로필`,
+    },
+    specGroups: [
+      {
+        group: "핵심 부품 · 전력 구성",
+        items: [
+          {
+            key: "chipset",
+            label: "CPU + GPU 조합",
+            category: "핵심 부품",
+            value: `${cpuOrSoc.name} + ${gpu.name} (${gpu.vramGb ?? ""}GB VRAM)`,
+            rawNumber: null,
+            unit: null,
+            dataKind: "fact",
+            lifeTip: `CPU ${cpuOrSoc.arch} + GPU ${gpu.arch} 조합`,
+            sourceName: `${cpuOrSoc.sourceName}`,
+            sourceUrl: cpuOrSoc.sourceUrl,
+          },
+          {
+            key: "power_load_w",
+            label: "시스템 추정 풀로드 소비전력",
+            category: "전력 · 발열",
+            value: `약 ${combinedTdp}W (CPU ${cpuOrSoc.tdpW ?? 65}W + GPU ${gpu.tdpW ?? 200}W + 보드/주변 55W)`,
+            rawNumber: combinedTdp,
+            unit: "W",
+            dataKind: "claimed",
+            lifeTip: `권장 파워서플라이: 정격 ${combinedTdp >= 500 ? "850W+" : combinedTdp >= 360 ? "750W" : "650W"} 이상`,
+            sourceName: gpu.sourceName,
+            sourceUrl: gpu.sourceUrl,
+          },
+          {
+            key: "power_idle_w",
+            label: "시스템 유휴 소비전력",
+            category: "전력 · 발열",
+            value: "약 55W (데스크톱 평균 유휴)",
+            rawNumber: 55,
+            unit: "W",
+            dataKind: "claimed",
+            lifeTip: "장시간 켜둘 경우 Mac Studio/Mac mini 대비 대기전력 차이 발생",
+            sourceName: "TechPowerUp",
+            sourceUrl: gpu.sourceUrl,
+          },
+        ],
+      },
+    ],
+    checkpoints: [
+      {
+        title: "조립 PC 확장성 vs 전성비",
+        detail: "그래픽카드·RAM·SSD 개별 교체가 자유로운 대신 유휴/풀로드 소비전력과 팬 소음이 일체형 미니PC/Mac 대비 높습니다.",
+        severity: "info",
+      },
+    ],
+    suggestedRivals: [
+      { name: "Apple Mac Studio (M4 Max)", relation: "대안폼팩터", reason: "초저전력 통합메모리 워크스테이션과 성능·전기세 비교" },
+      { name: "AMD Ryzen 5 7500F + NVIDIA GeForce RTX 4070 Ti 조립 PC", relation: "경쟁기", reason: "QHD 게이밍 표준 조립 PC와 벤치마크 비교" },
+    ],
+  };
+
+  return enrichProfileWithSilicon(baseProfile, `${cpuOrSoc.name} ${gpu.name}`);
+}
+
+let cachedSiliconProfiles: Map<string, DeviceProfile[]> | null = null;
+
+/**
+ * Returns 1st-class DeviceProfiles for SILICON_DB entries filtered by SiliconKind
+ * (used to populate GPU-only or CPU-only 3D constellations automatically).
+ */
+export function getAllStandaloneSiliconProfiles(kinds: SiliconKind[]): DeviceProfile[] {
+  if (!cachedSiliconProfiles) cachedSiliconProfiles = new Map();
+  const key = [...kinds].sort().join(",");
+  const hit = cachedSiliconProfiles.get(key);
+  if (hit) return hit;
+
+  const set = new Set(kinds);
+  const profiles = SILICON_DB.filter((e) => set.has(e.kind)).map((e) => buildStandaloneSiliconProfile(e));
+  cachedSiliconProfiles.set(key, profiles);
+  return profiles;
+}
+
+/**
+ * Inspects a DeviceProfile to detect whether it represents a standalone GPU or standalone CPU/SoC component.
+ */
+export function detectStandaloneSiliconKind(profile: DeviceProfile | null): "gpu" | "cpu" | null {
+  if (!profile) return null;
+  const keys = new Set<string>();
+  for (const g of profile.specGroups) {
+    for (const it of g.items) {
+      if (it.rawNumber !== null) keys.add(it.key);
+    }
+  }
+  const hasGpuBench = keys.has("threemark_timespy") || keys.has("geekbench6_gpu") || keys.has("vram_gb");
+  const hasCpuBench = keys.has("cinebench_r23_multi") || keys.has("geekbench6_single") || keys.has("geekbench6_multi");
+  const hasSystemPhysical = keys.has("brightness_nits") || keys.has("battery_hours") || keys.has("weight_g");
+
+  if (hasGpuBench && !hasCpuBench && !hasSystemPhysical) return "gpu";
+  if (hasCpuBench && !hasSystemPhysical && findStandaloneSiliconEntry(profile.device.name) !== null) return "cpu";
+  return null;
 }

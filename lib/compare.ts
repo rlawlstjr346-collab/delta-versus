@@ -24,6 +24,7 @@ const KEY_DIRECTION: Record<string, Direction> = {
   threemark_timespy: "higher",
   stability_pct: "higher",
   mem_bandwidth_gbs: "higher",
+  vram_gb: "higher",
   // Higher is better
   ram_gb: "higher",
   storage_gb: "higher",
@@ -99,6 +100,56 @@ function formatNumber(n: number): string {
   return n.toFixed(1).replace(/\.0$/, "");
 }
 
+/**
+ * Korean particle (조사) helper based on final Hangul batchim or alphanumeric pronunciation.
+ */
+export function josa(word: string, pair: "은/는" | "이/가" | "을/를" | "와/과"): string {
+  const [withBatchim, withoutBatchim] = pair.split("/") as [string, string];
+  // Strip trailing parentheticals & punctuation to inspect the spoken noun head
+  const cleaned = word
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/[^\p{L}\p{N}]+$/gu, "")
+    .trim();
+  if (!cleaned) return withoutBatchim;
+
+  const lastChar = cleaned[cleaned.length - 1];
+  const code = lastChar.charCodeAt(0);
+
+  // Hangul syllables (가 ~ 힣)
+  if (code >= 0xac00 && code <= 0xd7a3) {
+    return (code - 0xac00) % 28 !== 0 ? withBatchim : withoutBatchim;
+  }
+  // Digits: 0(영), 1(일), 3(삼), 6(육), 7(칠), 8(팔) have batchim; 2, 4, 5, 9 do not
+  if (/[013678]/.test(lastChar)) return withBatchim;
+  if (/[2459]/.test(lastChar)) return withoutBatchim;
+  // Common Latin consonant endings with Korean batchim reading (L, M, N, R, B, P, K, C, T, G)
+  if (/[lmnrbpkctg]/i.test(lastChar)) return withBatchim;
+  return withoutBatchim;
+}
+
+function cleanLabelForSentence(label: string): string {
+  return label
+    .replace(/\s*\([^)]*\)\s*/g, " ")
+    .replace(/\s*\/\s*폼팩터/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function formatCompactVal(raw: number | null | undefined, unit: string | null | undefined, fallback: string | null): string {
+  if (raw !== null && raw !== undefined && Number.isFinite(raw)) {
+    const u = unit ?? "";
+    if (u === "g" && raw >= 1000) {
+      return `${(raw / 1000).toFixed(2).replace(/\.?0+$/, "")}kg`;
+    }
+    if (u === "f/") return `f/${raw}`;
+    const uSuffix = u ? (u.length <= 2 ? u : ` ${u}`) : "";
+    return `${formatNumber(raw)}${uSuffix}`;
+  }
+  if (!fallback) return "미계측";
+  // Strip nested parenthetical notes for crisp summary copy
+  return fallback.replace(/\s*\([^)]*\)/g, "").trim().slice(0, 42);
+}
+
 function computeDeltaAndWinner(
   key: string,
   itemA: SpecItem | null,
@@ -120,10 +171,41 @@ function computeDeltaAndWinner(
   const unit = itemB?.unit ?? itemA?.unit ?? "";
   const unitSuffix = unit ? (unit.length <= 2 ? unit : ` ${unit}`) : "";
   const sign = diff > 0 ? "+" : "";
-  const pct = numA !== 0 ? Math.round((diff / Math.abs(numA)) * 100) : null;
-  const pctText = pct !== null ? ` (${pct > 0 ? "+" : ""}${pct}%)` : "";
-  const deltaText = `${sign}${formatNumber(diff)}${unitSuffix}${pctText}`;
   const ratioText = numA > 0 && numB > 0 ? `${(numB / numA).toFixed(2)}×` : null;
+
+  // Special physically-accurate formatting for weight_g so decrease never exceeds -100%
+  let deltaText: string;
+  if (key === "weight_g" && numA > 0 && numB > 0) {
+    const absDiff = Math.abs(diff);
+    const diffDisp =
+      absDiff >= 1000
+        ? `${sign}${(diff / 1000).toFixed(2).replace(/\.?0+$/, "")}kg`
+        : `${sign}${formatNumber(diff)}g`;
+    if (diff < 0) {
+      // B is lighter than A -> reduction percentage strictly in (0, 100)%
+      const lighterPct = Math.min(99, Math.round((absDiff / numA) * 100));
+      const lighterFactor = numA / numB;
+      deltaText =
+        lighterFactor >= 1.35
+          ? `${diffDisp} (${lighterFactor.toFixed(1).replace(/\.0$/, "")}× 경량)`
+          : `${diffDisp} (-${lighterPct}%)`;
+    } else {
+      // B is heavier than A
+      const heavierFactor = numB / numA;
+      const heavierPct = Math.round((absDiff / numA) * 100);
+      deltaText =
+        heavierFactor >= 1.5
+          ? `${diffDisp} (${heavierFactor.toFixed(2).replace(/\.?0+$/, "")}× 무거움)`
+          : `${diffDisp} (+${heavierPct}%)`;
+    }
+  } else {
+    const rawPct = numA !== 0 ? Math.round((diff / Math.abs(numA)) * 100) : null;
+    // Guard against physically impossible < -99% decrease on positive quantities
+    const safePct =
+      rawPct !== null && numA > 0 && numB >= 0 && rawPct < -99 ? -99 : rawPct;
+    const pctText = safePct !== null ? ` (${safePct > 0 ? "+" : ""}${safePct}%)` : "";
+    deltaText = `${sign}${formatNumber(diff)}${unitSuffix}${pctText}`;
+  }
 
   if (dir === "context") {
     return { deltaText, ratioText, winner: "context" };
@@ -295,12 +377,15 @@ export function compareDevices(
   const holdReasons: string[] = [];
 
   for (const row of comparisonRows) {
+    const cleanLabel = cleanLabelForSentence(row.label);
+    const valA = formatCompactVal(row.rawNumberA, row.unit, row.valueA);
+    const valB = formatCompactVal(row.rawNumberB, row.unit, row.valueB);
     if (row.winner === "B" && row.deltaText) {
-      upgrades.push(`${row.label}: ${row.deltaText} (${row.valueA ?? "미계측"} → ${row.valueB ?? "미계측"})`);
+      upgrades.push(`${cleanLabel}: ${row.deltaText} (${valA} → ${valB})`);
     } else if (row.winner === "A" && row.deltaText) {
-      holdReasons.push(`${row.label}은(는) ${a.device.name} 우세 (${row.deltaText})`);
+      holdReasons.push(`${cleanLabel}${josa(cleanLabel, "은/는")} ${a.device.name} 우세 (${row.deltaText})`);
     } else if (row.winner === "tie" && row.valueA && row.valueB) {
-      holdReasons.push(`${row.label}: 두 기기 동일 (${row.valueA})`);
+      holdReasons.push(`${cleanLabel}: 두 기기 동일 (${valA})`);
     }
   }
 

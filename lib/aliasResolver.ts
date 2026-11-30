@@ -19,7 +19,8 @@ const GENERATION_FAMILIES: Record<string, GenerationOption[]> = {
   ],
   ipad_pro_11: [
     { label: "M4 11인치 (2024)", query: "Apple iPad Pro 11 (M4, 2024)" },
-    { label: "iPad Air M2", query: "Apple iPad Air 11 (M2, 2024)" },
+    { label: "iPad Air M3 (2025)", query: "Apple iPad Air 11 (M3, 2025)" },
+    { label: "iPad Air M2 (2024)", query: "Apple iPad Air 11 (M2, 2024)" },
     { label: "iPad mini 7 (A17 Pro)", query: "Apple iPad mini (A17 Pro)" },
   ],
   xiaoxin_pad_12_7: [
@@ -34,10 +35,18 @@ const GENERATION_FAMILIES: Record<string, GenerationOption[]> = {
     { label: "13 Pro (A15)", query: "Apple iPhone 13 Pro" },
     { label: "15 Pro (A17 Pro)", query: "Apple iPhone 15 Pro" },
     { label: "16 Pro (A18 Pro)", query: "Apple iPhone 16 Pro" },
+    { label: "16 Pro Max", query: "Apple iPhone 16 Pro Max" },
+  ],
+  iphone_base: [
+    { label: "16e (A18)", query: "Apple iPhone 16e" },
+    { label: "16 (A18)", query: "Apple iPhone 16" },
+    { label: "16 Pro", query: "Apple iPhone 16 Pro" },
   ],
   galaxy_s_ultra: [
-    { label: "S24 Ultra (8 Gen 3)", query: "Samsung Galaxy S24 Ultra" },
-    { label: "S25 Ultra (8 Elite)", query: "Samsung Galaxy S25 Ultra" },
+    { label: "S24 Ultra", query: "Samsung Galaxy S24 Ultra" },
+    { label: "S25", query: "Samsung Galaxy S25" },
+    { label: "S25 Edge", query: "Samsung Galaxy S25 Edge" },
+    { label: "S25 Ultra", query: "Samsung Galaxy S25 Ultra" },
   ],
   sony_xm: [
     { label: "WH-1000XM5 (2022)", query: "Sony WH-1000XM5" },
@@ -146,6 +155,19 @@ const ALIAS_RULES: AliasRule[] = [
     ],
   },
   {
+    canonicalName: "Apple MacBook Pro 16 (M4 Max, 2024)",
+    siliconHint: "Apple M4 Max",
+    aliases: [
+      "맥북 프로 16 m4 max",
+      "맥북프로 16 m4 max",
+      "맥북프로 m4 max",
+      "맥북 프로 m4 max",
+      "macbook pro 16 m4 max",
+      "macbook pro m4 max",
+      "apple macbook pro 16 m4 max 2024",
+    ],
+  },
+  {
     canonicalName: "Apple Mac mini (M4, 2024)",
     siliconHint: "Apple M4",
     aliases: [
@@ -186,6 +208,19 @@ const ALIAS_RULES: AliasRule[] = [
     ],
   },
   {
+    canonicalName: "Apple iPad Air 11 (M3, 2025)",
+    familyKey: "ipad_pro_11",
+    siliconHint: "Apple M3",
+    aliases: [
+      "아이패드 에어 m3",
+      "아이패드에어 m3",
+      "아이패드 에어 7세대",
+      "ipad air m3",
+      "ipad air 11 m3",
+      "ipad air m3 13",
+    ],
+  },
+  {
     canonicalName: "Apple iPad Air 11 (M2, 2024)",
     familyKey: "ipad_pro_11",
     siliconHint: "Apple M2",
@@ -217,6 +252,18 @@ const ALIAS_RULES: AliasRule[] = [
     ],
   },
   {
+    canonicalName: "Samsung Galaxy Book5 Pro 14",
+    siliconHint: "Intel Core Ultra 7 258V",
+    aliases: [
+      "갤럭시북5 프로",
+      "갤럭시 북5 프로",
+      "갤북5 프로",
+      "galaxy book5 pro",
+      "galaxy book 5 pro",
+      "samsung galaxy book5 pro",
+    ],
+  },
+  {
     canonicalName: "Samsung Galaxy Book4 Pro",
     siliconHint: "Intel Core Ultra 7 155H",
     wikiQuery: "Samsung Galaxy Book4 Pro",
@@ -231,11 +278,9 @@ const ALIAS_RULES: AliasRule[] = [
     ],
   },
   {
-    canonicalName: "LG gram Pro 16 (2024)",
-    siliconHint: "Intel Core Ultra 7 155H",
-    wikiQuery: "LG Gram",
-    geekbenchQuery: "LG gram Pro 16",
-    aliases: ["그램 프로", "lg 그램 프로", "그램 프로 16", "lg gram pro", "gram pro"],
+    canonicalName: "LG gram Pro 16 (2025)",
+    siliconHint: "Intel Core Ultra 7 258V",
+    aliases: ["그램 프로", "lg 그램 프로", "그램 프로 16", "lg gram pro", "lg gram pro 16", "gram pro"],
   },
   {
     canonicalName: "Ricoh GR IIIx",
@@ -321,16 +366,46 @@ const ALIAS_RULES: AliasRule[] = [
     aliases: ["아이폰 15 프로", "아이폰 15프로", "아이폰15 프로", "아이폰15프로", "iphone 15 pro"],
   },
   {
+    canonicalName: "Apple iPhone 16",
+    familyKey: "iphone_base",
+    siliconHint: "Apple A18",
+    aliases: ["아이폰 16", "아이폰16", "iphone 16"],
+  },
+  {
+    canonicalName: "Apple iPhone 16e",
+    familyKey: "iphone_base",
+    siliconHint: "Apple A18",
+    aliases: ["아이폰 16e", "아이폰16e", "iphone 16e", "iphone se 4"],
+  },
+  {
     canonicalName: "Apple iPhone 16 Pro",
     familyKey: "iphone_pro",
     siliconHint: "Apple A18 Pro",
     aliases: ["아이폰 16 프로", "아이폰 16프로", "아이폰16 프로", "아이폰16프로", "iphone 16 pro", "아이폰 프로"],
   },
   {
+    canonicalName: "Apple iPhone 16 Pro Max",
+    familyKey: "iphone_pro",
+    siliconHint: "Apple A18 Pro",
+    aliases: ["아이폰 16 프로 맥스", "아이폰 16프로맥스", "아이폰16 프로맥스", "16 프맥", "iphone 16 pro max"],
+  },
+  {
     canonicalName: "Samsung Galaxy S24 Ultra",
     familyKey: "galaxy_s_ultra",
     siliconHint: "Qualcomm Snapdragon 8 Gen 3",
     aliases: ["갤럭시 s24 울트라", "갤럭시s24 울트라", "s24 울트라", "galaxy s24 ultra", "s24 ultra"],
+  },
+  {
+    canonicalName: "Samsung Galaxy S25",
+    familyKey: "galaxy_s_ultra",
+    siliconHint: "Qualcomm Snapdragon 8 Elite",
+    aliases: ["갤럭시 s25", "갤럭시s25", "s25", "galaxy s25"],
+  },
+  {
+    canonicalName: "Samsung Galaxy S25 Edge",
+    familyKey: "galaxy_s_ultra",
+    siliconHint: "Qualcomm Snapdragon 8 Elite",
+    aliases: ["갤럭시 s25 엣지", "갤럭시s25 엣지", "s25 엣지", "s25 edge", "galaxy s25 edge"],
   },
   {
     canonicalName: "Samsung Galaxy S25 Ultra",
@@ -348,6 +423,14 @@ const ALIAS_RULES: AliasRule[] = [
     canonicalName: "Sony WH-1000XM6",
     familyKey: "sony_xm",
     aliases: ["xm6", "wh-1000xm6", "wh1000xm6", "소니 xm6", "소니 wh-1000xm6"],
+  },
+  {
+    canonicalName: "Sony WF-1000XM5",
+    aliases: ["wf-1000xm5", "wf1000xm5", "소니 wf-1000xm5", "소니 버즈 xm5"],
+  },
+  {
+    canonicalName: "Bose QuietComfort Ultra Headphones",
+    aliases: ["보스 qc 울트라", "보스 qc ultra", "bose qc ultra", "qc ultra", "quietcomfort ultra"],
   },
   {
     canonicalName: "Apple AirPods Pro 2 (USB-C)",
@@ -399,6 +482,10 @@ const ALIAS_RULES: AliasRule[] = [
     canonicalName: "ASUS ROG Ally X",
     siliconHint: "AMD Ryzen Z1 Extreme",
     aliases: ["rog ally x", "로그 앨라이 x", "로그앨라이 x", "asus rog ally x", "ally x"],
+  },
+  {
+    canonicalName: "Nintendo Switch 2",
+    aliases: ["닌텐도 스위치 2", "스위치 2", "스위치2", "nintendo switch 2", "switch 2"],
   },
 ];
 

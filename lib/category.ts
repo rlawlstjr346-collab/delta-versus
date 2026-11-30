@@ -27,7 +27,7 @@ export const CATEGORY_LABEL: Record<CategoryKey, string> = {
 const RULES: [CategoryKey, RegExp][] = [
   ["music_instrument", /\b(mpc|sp-?404|op-?(1|xy|z)|teenage\s*engineering|elektron|digitakt|digitone|octatrack|maschine|tr-?\d{1,4}|tb-?303|korg|minilogue|volca|moog|novation\s*circuit|polyend|synth|roland\s*(sp|tr|tb|mc|juno|fantom|jupiter)|arturia\s*(minifreak|microfreak|keystep))\b|신디사이저|신스|샘플러|드럼머신|그루브박스|키보드\s*신디/i],
   ["audio_interface", /\b(scarlett|focusrite|apollo|universal\s*audio|uad|rme|babyface|fireface|motu|audient|ssl\s*2|steinberg\s*ur|volt\s*\d)\b|오디오\s*인터페이스|audio\s*interface/i],
-  ["umpc", /\b(umpc|gpd\s*(win|pocket|duo)|rog\s*ally|steam\s*deck|legion\s*go|ayaneo|onexplayer|msi\s*claw)\b|스팀덱|로그\s*앨라이/i],
+  ["umpc", /\b(umpc|gpd\s*(win|pocket|duo)|rog\s*ally|steam\s*deck|legion\s*go|ayaneo|onexplayer|msi\s*claw|nintendo\s*switch\s*2|switch\s*2)\b|스팀덱|로그\s*앨라이|닌텐도\s*스위치\s*2|스위치\s*2/i],
   ["action_cam", /\b(osmo\s*(pocket|action|360)|gopro|hero\s*\d+|insta360)\b|오스모|오즈모|액션캠|고프로/i],
   ["drone", /\b(dji\s*(mini|mavic|air\s*\d|avata|neo|flip|inspire)|mavic|avata|drone)\b|드론|매빅/i],
   ["lens", /\b\d{1,3}(-\d{1,3})?\s*mm\s*f\/?\s*\d|렌즈|\blens\b|\bsigma\s*\d|\bgm\s*ii\b/i],
@@ -42,7 +42,7 @@ const RULES: [CategoryKey, RegExp][] = [
   ["tablet", /\b(ipad|galaxy\s*tab|tab\s*s\d+|xiaoxin\s*pad|xiaomi\s*pad|redmi\s*pad|matepad|pad\s*pro|oneplus\s*pad|tablet|y700|legion\s*tab)\b|아이패드|패드|태블릿|갤럭시\s*탭|탭\s*s\d/i],
   ["laptop", /\b(macbook|thinkpad|galaxy\s*book\d*|zenbook|vivobook|gram|xps|spectre|zephyrus|legion\s*(pro\s*)?\d|yoga\s*(slim|pro)|surface\s*laptop|laptop|notebook)\b|맥북|노트북|그램|갤럭시\s*북/i],
   ["mini_pc", /\b(mac\s*mini|minisforum|beelink|nuc|mini\s*pc|gmktec|asus\s*nuc)\b|맥\s*미니|미니\s*pc/i],
-  ["desktop_pc", /\b(mac\s*studio|mac\s*pro|imac|ryzen|core\s*i\d|core\s*ultra|rtx\s*\d{4}|rx\s*\d{4}|desktop)\b|맥\s*스튜디오|조립\s*pc|조립컴|본체|데스크톱|라이젠/i],
+  ["desktop_pc", /\b(mac\s*studio|mac\s*pro|imac|ryzen|core\s*i\d|core\s*ultra|rtx\s*\d{4}|rx\s*\d{4}|arc\s*b\d{3}|\d{4}x3d|7500f|9600x|9700x|9950x|13600k|14600k|14700k|14900k|285k|265k|desktop)\b|맥\s*스튜디오|조립\s*pc|조립컴|본체|데스크톱|라이젠|그래픽카드/i],
   ["phone", /\b(iphone|galaxy\s*(s|z|a|note)\s*\d*|pixel\s*\d|xiaomi\s*\d+|redmi\s*note|nothing\s*phone|oneplus\s*\d+|xperia|smartphone|fold\s*\d|flip\s*\d)\b|아이폰|갤럭시\s*(s|z|a|폴드|플립)|폴드\d?|플립\d?|픽셀\s*\d|스마트폰/i],
 ];
 

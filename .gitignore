@@ -1,7 +1,10 @@
 node_modules/
 .next/
+.open-next/
+.wrangler/
 .cache/
 next-env.d.ts
 *.tsbuildinfo
 .env*
 .playwright-mcp/
+AGENTS.md

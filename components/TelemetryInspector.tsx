@@ -7,40 +7,40 @@ import {
   type BenchmarkBarItem,
   type CompareBarItem,
 } from "@/lib/benchmarks/metrics";
-import { AXIS_METRICS } from "@/lib/constellation";
+import { AXIS_METRICS, makeShortDeviceLabel } from "@/lib/constellation";
 import type {
   AnalyzeResult,
   Checkpoint,
-  ConstellationPeer,
   DataKind,
   MarketLink,
   RegionSku,
 } from "@/lib/types";
 import { VideoPanel } from "./VideoPanel";
 
-export type InspectorTab = "metrics" | "specs" | "local" | "media";
+export type InspectorTab = "metrics" | "specs_local" | "media";
 
 interface TelemetryInspectorProps {
-  result: AnalyzeResult | null;
+  result: AnalyzeResult;
   regionSku: RegionSku;
-  loading: boolean;
   activeTab: InspectorTab;
   focusedMetricKey: string | null;
   focusedAxisTag: "X" | "Y" | "Z" | null;
-  initialPeers: ConstellationPeer[];
   onTabChange: (tab: InspectorTab) => void;
+  onRegionChange: (region: RegionSku) => void;
   onFocusMetric: (metricKey: string) => void;
-  onSwap: () => void;
   onOpenSingle: (deviceName: string) => void;
-  onComparePreset: (query: string) => void;
-  onForceRefresh: () => void;
 }
 
-const TABS: Array<{ id: InspectorTab; idx: string; label: string }> = [
-  { id: "metrics", idx: "01", label: "수치 해부" },
-  { id: "specs", idx: "02", label: "풀스펙" },
-  { id: "local", idx: "03", label: "로컬·체크" },
-  { id: "media", idx: "04", label: "영상·시세" },
+const TABS: Array<{ id: InspectorTab; label: string }> = [
+  { id: "metrics", label: "핵심 수치" },
+  { id: "specs_local", label: "상세 스펙 · 호환" },
+  { id: "media", label: "실사용 영상 · 시세" },
+];
+
+const REGIONS: Array<{ id: RegionSku; label: string }> = [
+  { id: "kr_official", label: "국내 정발" },
+  { id: "cn_import", label: "중국 직구" },
+  { id: "global", label: "해외 직구" },
 ];
 
 const DATA_KIND_LABEL: Record<DataKind, string> = {
@@ -57,12 +57,6 @@ const MARKET_KIND_LABEL: Record<MarketLink["kind"], string> = {
   global: "글로벌",
 };
 
-const REGION_LABEL: Record<RegionSku, string> = {
-  kr_official: "KR 정발",
-  cn_import: "CN 직구",
-  global: "GLOBAL 직구",
-};
-
 function getChipsetText(result: AnalyzeResult): string | null {
   const groups = result.mode === "single" ? result.specGroups : result.b.specGroups;
   for (const g of groups) {
@@ -73,63 +67,262 @@ function getChipsetText(result: AnalyzeResult): string | null {
   return null;
 }
 
-function pctWidth(val: number | null, max: number): number {
+function ratioScale(val: number | null, max: number): number {
   if (val === null || !Number.isFinite(val) || max <= 0) return 0;
-  return Math.max(2, Math.min(100, (val / max) * 100));
+  return Math.max(0.02, Math.min(1, val / max));
+}
+
+interface HeroDeltaTile {
+  key: string;
+  label: string;
+  headline: string;
+  sub: string;
+  tone: "win" | "warn" | "neutral";
+}
+
+function shortTileLabel(key: string, fallback: string): string {
+  const map: Record<string, string> = {
+    cinebench_r23_multi: "멀티코어",
+    geekbench6_multi: "멀티코어",
+    cinebench_r23_single: "싱글 반응성",
+    geekbench6_single: "싱글 반응성",
+    geekbench6_gpu: "GPU 연산",
+    threemark_wle: "그래픽 3DMark",
+    threemark_timespy: "그래픽 TimeSpy",
+    brightness_nits: "화면 밝기",
+    battery_hours: "배터리",
+    weight_g: "무게",
+    ram_gb: "메모리 RAM",
+    storage_gb: "스토리지",
+    mic_count: "마이크 어레이",
+    sensor_area_mm2: "센서 면적",
+  };
+  return map[key] ?? fallback.replace(/\s*\([^)]*\)/g, "").slice(0, 12);
+}
+
+function compactTileNum(val: number, unit: string, fallback: string): string {
+  if (unit === "pts" && val >= 10000) return `${(val / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  if (unit === "pts" && val >= 1000) return `${(val / 1000).toFixed(1).replace(/\.0$/, "")}k`;
+  return fallback.replace(/\s*\([^)]*\)/, "");
+}
+
+function buildCompareDeltaTiles(bars: CompareBarItem[]): HeroDeltaTile[] {
+  const priorityOrder = [
+    "cinebench_r23_multi",
+    "geekbench6_multi",
+    "geekbench6_gpu",
+    "threemark_timespy",
+    "threemark_wle",
+    "ram_gb",
+    "storage_gb",
+    "mic_count",
+    "sensor_area_mm2",
+    "brightness_nits",
+    "battery_hours",
+    "weight_g",
+  ];
+
+  const byKey = new Map(bars.map((b) => [b.key, b]));
+  const picked: CompareBarItem[] = [];
+  const usedGroups = new Set<string>();
+
+  const pickByKey = (k: string) => {
+    const item = byKey.get(k);
+    if (!item || item.valueA === null || item.valueB === null) return;
+    const grp =
+      k === "cinebench_r23_multi" || k === "geekbench6_multi"
+        ? "multi"
+        : k === "geekbench6_gpu" || k === "threemark_wle" || k === "threemark_timespy"
+        ? "gpu"
+        : k;
+    if (usedGroups.has(grp)) return;
+    usedGroups.add(grp);
+    picked.push(item);
+  };
+
+  // Pick top 2 compute/domain strengths + 1 physical contrast (weight/battery/brightness)
+  for (const k of priorityOrder) {
+    if (picked.length >= 2) break;
+    if (k === "weight_g") continue;
+    pickByKey(k);
+  }
+  // Always try to include weight_g (or battery_hours) as the 3rd tangible physical contrast tile
+  pickByKey("weight_g");
+  if (picked.length < 3) pickByKey("battery_hours");
+  if (picked.length < 3) pickByKey("brightness_nits");
+  if (picked.length < 3) {
+    for (const b of bars) {
+      if (picked.length >= 3) break;
+      if (b.valueA !== null && b.valueB !== null && !picked.some((p) => p.key === b.key)) {
+        picked.push(b);
+      }
+    }
+  }
+
+  return picked.slice(0, 3).map((item) => {
+    const a = item.valueA!;
+    const b = item.valueB!;
+    const label = shortTileLabel(item.key, item.label);
+
+    if (item.key === "weight_g") {
+      const diff = b - a;
+      const absG = Math.abs(diff);
+      const diffText =
+        absG >= 1000
+          ? `${diff > 0 ? "+" : "-"}${(absG / 1000).toFixed(2).replace(/\.?0+$/, "")}kg`
+          : `${diff > 0 ? "+" : "-"}${Math.round(absG)}g`;
+      if (Math.abs(diff) < 1) {
+        return {
+          key: item.key,
+          label,
+          headline: "동일",
+          sub: item.displayB,
+          tone: "neutral",
+        };
+      }
+      if (diff < 0) {
+        const factor = a / b;
+        return {
+          key: item.key,
+          label,
+          headline: factor >= 1.35 ? `${factor.toFixed(1).replace(/\.0$/, "")}× 경량` : `${diffText} ↓`,
+          sub: `${diffText.replace("-", "")} 더 가벼움`,
+          tone: "win",
+        };
+      }
+      return {
+        key: item.key,
+        label,
+        headline: diffText,
+        sub: `${(b / a).toFixed(1).replace(/\.0$/, "")}× 무거움`,
+        tone: "warn",
+      };
+    }
+
+    const ratio = a > 0 && b > 0 ? b / a : null;
+    const diff = b - a;
+    if (Math.abs(diff) < 1e-6) {
+      return {
+        key: item.key,
+        label,
+        headline: "동일",
+        sub: item.displayB,
+        tone: "neutral",
+      };
+    }
+
+    const arrow = diff > 0 ? "↑" : "↓";
+    let headline = item.deltaBadge ?? `${arrow}`;
+    if (ratio !== null && item.direction === "higher") {
+      if (ratio >= 1.2) {
+        headline = `${ratio.toFixed(2)}× ↑`;
+      } else if (ratio <= 0.85) {
+        headline = `${ratio.toFixed(2)}× ↓`;
+      } else if (item.deltaBadge) {
+        headline = `${item.deltaBadge} ${arrow}`;
+      }
+    }
+
+    const subA = compactTileNum(a, item.unit, item.displayA);
+    const subB = compactTileNum(b, item.unit, item.displayB);
+
+    return {
+      key: item.key,
+      label,
+      headline,
+      sub: `${subA} → ${subB}`,
+      tone: item.winner === "B" ? "win" : item.winner === "A" ? "warn" : "neutral",
+    };
+  });
+}
+
+function buildSingleKeyTiles(bars: BenchmarkBarItem[]): HeroDeltaTile[] {
+  const priorityOrder = [
+    "cinebench_r23_multi",
+    "geekbench6_multi",
+    "geekbench6_gpu",
+    "ram_gb",
+    "storage_gb",
+    "mic_count",
+    "sensor_area_mm2",
+    "brightness_nits",
+    "battery_hours",
+    "weight_g",
+  ];
+  const byKey = new Map(bars.map((b) => [b.key, b]));
+  const picked: BenchmarkBarItem[] = [];
+  const used = new Set<string>();
+
+  for (const k of priorityOrder) {
+    if (picked.length >= 3) break;
+    const item = byKey.get(k);
+    if (!item) continue;
+    const grp = k === "cinebench_r23_multi" || k === "geekbench6_multi" ? "multi" : k;
+    if (used.has(grp)) continue;
+    used.add(grp);
+    picked.push(item);
+  }
+  for (const b of bars) {
+    if (picked.length >= 3) break;
+    if (!picked.some((p) => p.key === b.key)) picked.push(b);
+  }
+
+  return picked.slice(0, 3).map((item) => ({
+    key: item.key,
+    label: shortTileLabel(item.key, item.label),
+    headline: item.displayValue.replace(/\s*\([^)]*\)/, ""),
+    sub: DATA_KIND_LABEL[item.dataKind],
+    tone: "neutral",
+  }));
 }
 
 export function TelemetryInspector({
   result,
   regionSku,
-  loading,
   activeTab,
   focusedMetricKey,
   focusedAxisTag,
-  initialPeers,
   onTabChange,
+  onRegionChange,
   onFocusMetric,
-  onSwap,
   onOpenSingle,
-  onComparePreset,
-  onForceRefresh,
 }: TelemetryInspectorProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const deepDiveRef = useRef<HTMLDivElement | null>(null);
   const [pulseFocus, setPulseFocus] = useState(false);
 
-  // Scroll to deep-dive card smoothly when user clicks a 3D cube axis/node
   useEffect(() => {
     if (!focusedMetricKey || activeTab !== "metrics") return;
     setPulseFocus(true);
-    const t = window.setTimeout(() => setPulseFocus(false), 650);
+    const t = window.setTimeout(() => setPulseFocus(false), 600);
     if (scrollRef.current) {
       scrollRef.current.scrollTo({ top: 0, behavior: "smooth" });
     }
     return () => window.clearTimeout(t);
   }, [focusedMetricKey, focusedAxisTag, activeTab]);
 
-  const tabIndex = TABS.findIndex((t) => t.id === activeTab);
+  const tabIndex = Math.max(
+    0,
+    TABS.findIndex((t) => t.id === activeTab)
+  );
 
-  // Extract benchmark metrics for Single or Compare
-  const singleBars: BenchmarkBarItem[] = useMemo(() => {
-    if (!result || result.mode !== "single") return [];
-    return extractBenchmarkMetrics(result);
-  }, [result]);
+  const isCompare = result.mode === "compare";
+  const singleBars = useMemo(
+    () => (result.mode === "single" ? extractBenchmarkMetrics(result) : []),
+    [result]
+  );
+  const compareBars = useMemo(
+    () => (result.mode === "compare" ? extractCompareBarMetrics(result.a, result.b) : []),
+    [result]
+  );
 
-  const compareBars: CompareBarItem[] = useMemo(() => {
-    if (!result || result.mode !== "compare") return [];
-    return extractCompareBarMetrics(result.a, result.b);
-  }, [result]);
+  const heroTiles = useMemo(
+    () => (isCompare ? buildCompareDeltaTiles(compareBars) : buildSingleKeyTiles(singleBars)),
+    [isCompare, compareBars, singleBars]
+  );
 
-  // Resolve focused axis deep-dive group of related metrics
   const focusedAxisInfo = useMemo(() => {
-    if (!result) return null;
-    const key =
-      focusedMetricKey ??
-      (result.mode === "single" ? singleBars[0]?.key : compareBars[0]?.key) ??
-      null;
+    const key = focusedMetricKey;
     if (!key) return null;
-
     const axisDef = AXIS_METRICS[key];
     const relatedKeys = axisDef?.relatedKeys ?? [key];
 
@@ -141,7 +334,6 @@ export function TelemetryInspector({
         mode: "single" as const,
         key,
         title: axisDef?.label ?? primary.label,
-        code: axisDef?.code ?? key.toUpperCase(),
         primary,
         related: matched,
       };
@@ -154,92 +346,26 @@ export function TelemetryInspector({
       mode: "compare" as const,
       key,
       title: axisDef?.label ?? primary.label,
-      code: axisDef?.code ?? key.toUpperCase(),
       primary,
       related: matched,
     };
-  }, [result, focusedMetricKey, singleBars, compareBars]);
+  }, [result.mode, focusedMetricKey, singleBars, compareBars]);
 
-  // Combined checkpoints for Local tab
   const localCheckpoints: Array<{ owner?: string; cp: Checkpoint }> = useMemo(() => {
-    if (!result) return [];
     if (result.mode === "single") {
       return result.checkpoints.map((cp) => ({ cp }));
     }
     return [
-      ...result.a.checkpoints.map((cp) => ({ owner: `A · ${result.a.device.name}`, cp })),
-      ...result.b.checkpoints.map((cp) => ({ owner: `B · ${result.b.device.name}`, cp })),
+      ...result.a.checkpoints.map((cp) => ({ owner: `A · ${makeShortDeviceLabel(result.a.device.name)}`, cp })),
+      ...result.b.checkpoints.map((cp) => ({ owner: `B · ${makeShortDeviceLabel(result.b.device.name)}`, cp })),
     ];
   }, [result]);
 
-  // ==================== LANDING STATE ====================
-  if (!result) {
-    return (
-      <aside className="inspector-pane" data-testid="telemetry-inspector">
-        <div className="insp-header">
-          <div className="insp-meta-row">
-            <span className="code-tag">STANDBY · 3D CONSTELLATION</span>
-            <span className="code-tag telemetry-num">{initialPeers.length} VERIFIED DEVICES</span>
-          </div>
-          <h1 className="insp-title">하드웨어 3D 실측 텔레메트리 조종석</h1>
-          <p className="insp-sub">
-            추측성 100점 점수나 위키백과 줄글 대신 Geekbench 6 · Cinebench R23 · 3DMark · 화면 실측 밝기(nits/ΔE/PWM) ·
-            배터리 · 무게를 3차원 별자리 좌표와 1:1 델타로 즉시 판독합니다.
-          </p>
-        </div>
+  const hasImportAlert = useMemo(() => {
+    const names = isCompare ? `${result.a.device.name} ${result.b.device.name}` : result.device.name;
+    return regionSku !== "kr_official" || /xiaoxin|legion y700|샤오신/i.test(names);
+  }, [isCompare, result, regionSku]);
 
-        <div className="inspector-scroll">
-          <div className="insp-section">
-            <div className="insp-section-head">
-              <span className="micro-index">01 · QUICK BENCHMARK RUNS</span>
-            </div>
-            <div className="landing-preset-list">
-              {[
-                { label: "Apple MacBook Air 13 (M1, 2020)", sub: "단독 해부 · 팬리스 기준점", query: "맥북 에어 M1" },
-                { label: "MacBook Air M1 vs M4", sub: "4세대 점프 · 멀티 +78% · 510 nits", query: "맥북 에어 M1 vs 맥북 에어 M4" },
-                { label: "샤오신패드 프로 12.7 2023 vs 2025", sub: "중국 직구 태블릿 · Widevine L1/ROM 체크", query: "샤오신패드 프로 2023 vs 2025" },
-                { label: "Mac Studio M4 Max vs 7500F + 4070 Ti", sub: "이종 폼팩터 · 한전 누진세 월 전기세 TCO", query: "Mac Studio M4 Max vs 7500F + 4070 Ti" },
-                { label: "Sony WH-1000XM5 vs XM6", sub: "음향 물리 3축 · 마이크 어레이 · ANC 배터리", query: "XM5 vs XM6" },
-                { label: "Akai MPC Live II vs III", sub: "스탠드얼론 악기 · RAM 4배 · 스토리지 8배", query: "MPC Live II vs III" },
-              ].map((item) => (
-                <button
-                  key={item.query}
-                  type="button"
-                  className="landing-preset-card"
-                  onClick={() => onComparePreset(item.query)}
-                >
-                  <div className="lpc-title">{item.label}</div>
-                  <div className="lpc-sub">{item.sub}</div>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="insp-section" style={{ marginTop: 14 }}>
-            <div className="insp-section-head">
-              <span className="micro-index">02 · ACTIVE CONSTELLATION NODES</span>
-              <span className="micro-index">CLICK TO INSPECT</span>
-            </div>
-            <div className="peer-mini-grid">
-              {initialPeers.slice(0, 12).map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className="peer-mini-btn"
-                  onClick={() => onOpenSingle(p.name)}
-                >
-                  <span className="pmb-name">{p.shortLabel}</span>
-                  <span className="pmb-cat">{p.categoryLabel}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      </aside>
-    );
-  }
-
-  const isCompare = result.mode === "compare";
   const chipsetText = getChipsetText(result);
   const priceBands = isCompare ? [] : result.device.priceBands;
   const crossCategory = isCompare && result.a.device.category !== result.b.device.category;
@@ -247,197 +373,149 @@ export function TelemetryInspector({
 
   return (
     <aside
-      className="inspector-pane"
+      className="inspector-bezel"
       data-testid={isCompare ? "compare-result" : "single-result"}
     >
-      {/* Sticky Identity Header */}
+      {/* Clean Identity & 3-Tile Key Delta Header */}
       <div className="insp-header">
-        <div className="insp-meta-row">
-          <div className="insp-tags">
-            <span className="code-tag code-tag-accent">
-              {isCompare
-                ? `1:1 DELTA${crossCategory ? " · CROSS" : ""}`
-                : result.device.category.toUpperCase()}
-            </span>
-            <span className="code-tag">{REGION_LABEL[regionSku]}</span>
-            {!isCompare && result.device.releaseDate && (
-              <span className="code-tag telemetry-num">{result.device.releaseDate}</span>
-            )}
-            <span className="code-tag telemetry-num">
-              {result.meta.pipeline[0]?.toUpperCase()}
-              {result.meta.cached ? " · CACHE" : ""}
-            </span>
-          </div>
+        <div className="insp-top-meta">
+          <span className="insp-cat-label telemetry-num">
+            {isCompare
+              ? `${result.a.device.categoryLabel} vs ${result.b.device.categoryLabel}`
+              : `${result.device.categoryLabel}${result.device.releaseDate ? ` · ${result.device.releaseDate}` : ""}`}
+          </span>
 
-          <div className="insp-head-actions">
-            {isCompare && (
-              <button
-                type="button"
-                className="micro-btn"
-                onClick={onSwap}
-                disabled={loading}
-                title="A와 B 자리 스왑"
-                data-testid="inspector-swap"
-              >
-                ⇄ 스왑
-              </button>
-            )}
+          {hasImportAlert && (
             <button
               type="button"
-              className="micro-btn"
-              onClick={onForceRefresh}
-              disabled={loading}
-              title="최신 수치 재조회"
+              className="import-ctx-pill"
+              onClick={() => onTabChange("specs_local")}
             >
-              재조회
+              {regionSku === "cn_import" ? "중국 직구 체크" : regionSku === "global" ? "해외 직구 체크" : "직구 호환 체크"}
             </button>
-          </div>
+          )}
         </div>
 
         {isCompare ? (
-          <>
-            <h1 className="insp-title insp-title-compare">
-              <button
-                type="button"
-                className="compare-link-a"
-                onClick={() => onOpenSingle(result.a.device.name)}
-                title="기기 A 단독 상세 보기"
-              >
-                <span className="dot-a" />
-                {result.a.device.name}
-              </button>
-              <span className="vs-sep">vs</span>
-              <button
-                type="button"
-                className="compare-link-b"
-                onClick={() => onOpenSingle(result.b.device.name)}
-                title="기기 B 단독 상세 보기"
-              >
-                <span className="dot-b" />
-                {result.b.device.name}
-              </button>
-            </h1>
-
-            {/* Verdict Readout Strip */}
-            <div className="verdict-strip">
-              <div className="verdict-col">
-                <div className="verdict-col-head win">체감 업그레이드 TOP</div>
-                <ul>
-                  {result.verdict.upgrades.length > 0 ? (
-                    result.verdict.upgrades.slice(0, 3).map((u, i) => (
-                      <li key={i} className="telemetry-num">
-                        {u}
-                      </li>
-                    ))
-                  ) : (
-                    <li>정량 기준 일방적 우세 축 없음</li>
-                  )}
-                </ul>
-              </div>
-              <div className="verdict-col">
-                <div className="verdict-col-head hold">유지 · 보류 근거</div>
-                <ul>
-                  {result.verdict.holdReasons.slice(0, 3).map((h, i) => (
-                    <li key={i} className="telemetry-num">
-                      {h}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-
-            {result.powerTcoNote && (
-              <div className="tco-capsule" data-testid="power-tco-note">
-                <div className="tco-capsule-top">
-                  <span className="code-tag code-tag-win">KEPCO TCO</span>
-                  <span className="telemetry-num tco-delta">
-                    월 요금차(B-A): {result.powerTcoNote.monthlyCostDeltaKrw > 0 ? "+" : ""}
-                    {result.powerTcoNote.monthlyCostDeltaKrw.toLocaleString("ko-KR")}원
-                  </span>
-                  <a
-                    href={result.powerTcoNote.sourceUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="src-link"
-                  >
-                    [{result.powerTcoNote.sourceName}]
-                  </a>
-                </div>
-                <div className="tco-capsule-sub telemetry-num">
-                  A {result.powerTcoNote.monthlyKwhA}kWh · B {result.powerTcoNote.monthlyKwhB}kWh — {result.powerTcoNote.text}
-                </div>
-              </div>
-            )}
-          </>
+          <h1 className="insp-title insp-title-compare">
+            <button
+              type="button"
+              className="compare-link-a"
+              onClick={() => onOpenSingle(result.a.device.name)}
+              title="기기 A 단독 보기"
+            >
+              <span className="dot-a" />
+              {makeShortDeviceLabel(result.a.device.name)}
+            </button>
+            <span className="vs-sep">vs</span>
+            <button
+              type="button"
+              className="compare-link-b"
+              onClick={() => onOpenSingle(result.b.device.name)}
+              title="기기 B 단독 보기"
+            >
+              <span className="dot-b" />
+              {makeShortDeviceLabel(result.b.device.name)}
+            </button>
+          </h1>
         ) : (
           <>
             <h1 className="insp-title">{result.device.name}</h1>
             {chipsetText && <div className="insp-chipset">{chipsetText}</div>}
             {priceBands.length > 0 && (
-              <div className="insp-price-row telemetry-num">
-                {priceBands.slice(0, 2).map((p, i) => (
-                  <span key={`${p.label}-${i}`} className="price-chip">
-                    <span className="price-chip-lbl">{p.label}</span>
-                    <span>{p.text}</span>
-                  </span>
-                ))}
+              <div className="insp-price-line telemetry-num">
+                {priceBands[0].label} {priceBands[0].text}
               </div>
             )}
           </>
         )}
+
+        {/* 3-Column Rounded Key Delta Tiles (border-radius: 12px) */}
+        {heroTiles.length > 0 && (
+          <div className="delta-tile-grid" data-testid="delta-summary-tiles">
+            {heroTiles.map((tile) => (
+              <button
+                key={tile.key}
+                type="button"
+                className={`delta-tile tone-${tile.tone}`}
+                onClick={() => {
+                  onFocusMetric(tile.key);
+                  onTabChange("metrics");
+                }}
+              >
+                <span className="dt-label">{tile.label}</span>
+                <strong className="dt-headline telemetry-num">{tile.headline}</strong>
+                <span className="dt-sub telemetry-num">{tile.sub}</span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* KEPCO Progressive Electricity TCO Pill (Desktop/Mini PC comparisons only) */}
+        {isCompare && result.powerTcoNote && (
+          <div className="tco-capsule" data-testid="power-tco-note">
+            <div className="tco-capsule-top">
+              <span className="tco-tag">KEPCO 누진세 TCO</span>
+              <span className="telemetry-num tco-delta">
+                월 {result.powerTcoNote.monthlyCostDeltaKrw > 0 ? "+" : ""}
+                {result.powerTcoNote.monthlyCostDeltaKrw.toLocaleString("ko-KR")}원
+              </span>
+              <a
+                href={result.powerTcoNote.sourceUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="src-link"
+              >
+                [{result.powerTcoNote.sourceName}]
+              </a>
+            </div>
+            <div className="tco-capsule-sub telemetry-num">
+              A {result.powerTcoNote.monthlyKwhA}kWh · B {result.powerTcoNote.monthlyKwhB}kWh
+            </div>
+          </div>
+        )}
       </div>
 
-      {/* Cosmos GPU Sliding Capsule Tab Bar */}
+      {/* 3-Tab Sliding Pill Switcher (border-radius: 9999px) */}
       <div className="insp-tabs-wrap">
         <div
-          className="insp-tabs"
+          className="insp-pill-tabs"
           role="tablist"
-          aria-label="텔레메트리 상세 탭"
-          style={{ ["--tab-idx" as string]: Math.max(0, tabIndex) }}
+          aria-label="상세 정보 탭"
+          style={{ ["--tab-idx" as string]: tabIndex }}
         >
-          <span className="insp-tab-capsule" aria-hidden="true" />
-          {TABS.map((t) => {
-            const count =
-              t.id === "local" && localCheckpoints.length > 0 ? ` (${localCheckpoints.length})` : "";
-            return (
-              <button
-                key={t.id}
-                type="button"
-                role="tab"
-                aria-selected={activeTab === t.id}
-                className={`insp-tab-btn ${activeTab === t.id ? "active" : ""}`}
-                onClick={() => onTabChange(t.id)}
-                data-testid={`insp-tab-${t.id}`}
-              >
-                <span className="tab-num telemetry-num">{t.idx}</span>
-                <span>
-                  {t.label}
-                  {count}
-                </span>
-              </button>
-            );
-          })}
+          <span className="insp-pill-thumb" aria-hidden="true" />
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === t.id}
+              className={`insp-pill-btn ${activeTab === t.id ? "active" : ""}`}
+              onClick={() => onTabChange(t.id)}
+              data-testid={`insp-tab-${t.id}`}
+            >
+              {t.label}
+            </button>
+          ))}
         </div>
       </div>
 
-      {/* Independent Scrollable Tab Content */}
+      {/* Independent Scrollable Content Area */}
       <div className="inspector-scroll" ref={scrollRef}>
-        {/* ==================== TAB 01: 수치 해부 ==================== */}
+        {/* ==================== TAB 1: 핵심 수치 ==================== */}
         {activeTab === "metrics" && (
-          <div className="insp-panel-stack" data-testid="inspector-metrics-tab">
-            {/* Focused Axis Deep-Dive Card synced with 3D Cube */}
+          <div className="insp-stack" data-testid="inspector-metrics-tab">
+            {/* On-demand Focused Axis Deep-Dive Card (shown when user clicks an axis/tile/row) */}
             {focusedAxisInfo && (
               <div
-                ref={deepDiveRef}
                 className={`focus-card ${pulseFocus ? "pulse" : ""}`}
                 data-testid="focused-axis-card"
                 data-focused-key={focusedAxisInfo.key}
               >
                 <div className="focus-card-head">
                   <div className="focus-card-title-group">
-                    <span className="code-tag code-tag-signal">
-                      {focusedAxisTag ? `${focusedAxisTag}-AXIS` : "FOCUS"} · {focusedAxisInfo.code}
-                    </span>
+                    {focusedAxisTag && <span className="focus-axis-pill">{focusedAxisTag}축</span>}
                     <h2 className="focus-card-title">{focusedAxisInfo.title}</h2>
                   </div>
                   {focusedAxisInfo.primary.sourceUrl && (
@@ -454,39 +532,19 @@ export function TelemetryInspector({
 
                 {focusedAxisInfo.mode === "single" ? (
                   <>
-                    <div className="focus-kpi-row">
-                      <div className="focus-kpi-val telemetry-num">
-                        {focusedAxisInfo.primary.displayValue}
-                      </div>
-                      <span className={`kind-tag kind-${focusedAxisInfo.primary.dataKind}`}>
-                        {DATA_KIND_LABEL[focusedAxisInfo.primary.dataKind]}
-                      </span>
+                    <div className="focus-kpi-val telemetry-num">
+                      {focusedAxisInfo.primary.displayValue}
                     </div>
-
                     {focusedAxisInfo.primary.lifeTip && (
                       <p className="focus-tip">{focusedAxisInfo.primary.lifeTip}</p>
-                    )}
-
-                    {focusedAxisInfo.related.length > 1 && (
-                      <div className="focus-subgrid">
-                        {focusedAxisInfo.related.map((sub) => (
-                          <div
-                            key={sub.key}
-                            className={`focus-subitem ${sub.key === focusedAxisInfo.key ? "active" : ""}`}
-                          >
-                            <span className="fsi-lbl">{sub.label}</span>
-                            <strong className="fsi-val telemetry-num">{sub.displayValue}</strong>
-                          </div>
-                        ))}
-                      </div>
                     )}
                   </>
                 ) : (
                   <>
                     <div className="focus-compare-kpis telemetry-num">
-                      <div className="fck-col">
+                      <div>
                         <span className="fck-lbl">
-                          <span className="dot-a" /> A 기준
+                          <span className="dot-a" /> A
                         </span>
                         <strong>{focusedAxisInfo.primary.displayA}</strong>
                       </div>
@@ -504,54 +562,33 @@ export function TelemetryInspector({
                             {focusedAxisInfo.primary.deltaBadge}
                           </span>
                         )}
-                        {focusedAxisInfo.primary.ratioBadge && (
-                          <span className="ratio-tag">{focusedAxisInfo.primary.ratioBadge}</span>
-                        )}
                       </div>
-                      <div className="fck-col right">
+                      <div className="right">
                         <span className="fck-lbl">
-                          <span className="dot-b" /> B 비교
+                          <span className="dot-b" /> B
                         </span>
                         <strong>{focusedAxisInfo.primary.displayB}</strong>
                       </div>
                     </div>
-
                     {focusedAxisInfo.primary.lifeTip && (
                       <p className="focus-tip">{focusedAxisInfo.primary.lifeTip}</p>
-                    )}
-
-                    {focusedAxisInfo.related.length > 1 && (
-                      <div className="focus-subgrid">
-                        {focusedAxisInfo.related.map((sub) => (
-                          <div
-                            key={sub.key}
-                            className={`focus-subitem ${sub.key === focusedAxisInfo.key ? "active" : ""}`}
-                          >
-                            <span className="fsi-lbl">{sub.label}</span>
-                            <strong className="fsi-val telemetry-num">
-                              {sub.displayA} → {sub.displayB}
-                              {sub.deltaBadge ? ` (${sub.deltaBadge})` : ""}
-                            </strong>
-                          </div>
-                        ))}
-                      </div>
                     )}
                   </>
                 )}
               </div>
             )}
 
-            {/* Complete Benchmark & Physical Gauges */}
+            {/* Breathable Hairline Gauge List (Zero Box-in-Box Clutter) */}
             {!isCompare ? (
               singleBars.length > 0 ? (
-                <div className="gauge-list">
+                <div className="gauge-stream">
                   {singleBars.map((item) => {
-                    const fillPct = pctWidth(item.value, item.scaleMax);
+                    const scaleX = ratioScale(item.value, item.scaleMax);
                     const isFocused = focusedAxisInfo?.key === item.key;
                     return (
                       <div
                         key={item.key}
-                        className={`gauge-row ${isFocused ? "focused" : ""}`}
+                        className={`gauge-item ${isFocused ? "focused" : ""}`}
                         onClick={() => onFocusMetric(item.key)}
                         role="button"
                         tabIndex={0}
@@ -562,7 +599,7 @@ export function TelemetryInspector({
                         <div className="gauge-top">
                           <div className="gauge-lbl-wrap">
                             <span className="gauge-lbl">{item.label}</span>
-                            <span className={`kind-tag kind-${item.dataKind}`}>
+                            <span className={`kind-dot kind-${item.dataKind}`}>
                               {DATA_KIND_LABEL[item.dataKind]}
                             </span>
                           </div>
@@ -572,7 +609,7 @@ export function TelemetryInspector({
                         <div className="gauge-track">
                           <div
                             className={`gauge-fill ${isFocused ? "signal" : ""}`}
-                            style={{ width: `${fillPct}%` }}
+                            style={{ transform: `scaleX(${scaleX})` }}
                           />
                           {item.markers.map((m) => {
                             const left = Math.min(96, Math.max(4, (m.value / item.scaleMax) * 100));
@@ -587,17 +624,7 @@ export function TelemetryInspector({
                           })}
                         </div>
 
-                        {item.markers.length > 0 && (
-                          <div className="gauge-markers-legend telemetry-num">
-                            {item.markers.map((m) => (
-                              <span key={m.label}>
-                                {m.label} {m.value.toLocaleString("ko-KR")}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-
-                        {(item.lifeTip || item.sourceName) && (
+                        {(item.lifeTip || item.sourceUrl) && (
                           <div className="gauge-foot">
                             <span className="gauge-tip">{item.lifeTip ?? ""}</span>
                             {item.sourceUrl && (
@@ -619,19 +646,19 @@ export function TelemetryInspector({
                 </div>
               ) : (
                 <div className="empty-note">
-                  확인된 정량 벤치마크·물리 실측 수치가 없습니다. 풀스펙 시트 또는 영상 탭을 확인해 주세요.
+                  확인된 정량 벤치마크 수치가 없습니다. 상세 스펙 · 호환 탭을 확인해 주세요.
                 </div>
               )
             ) : (
-              <div className="gauge-list">
+              <div className="gauge-stream">
                 {compareBars.map((item) => {
-                  const pctA = pctWidth(item.valueA, item.scaleMax);
-                  const pctB = pctWidth(item.valueB, item.scaleMax);
+                  const scaleA = ratioScale(item.valueA, item.scaleMax);
+                  const scaleB = ratioScale(item.valueB, item.scaleMax);
                   const isFocused = focusedAxisInfo?.key === item.key;
                   return (
                     <div
                       key={item.key}
-                      className={`gauge-row ${isFocused ? "focused" : ""}`}
+                      className={`gauge-item ${isFocused ? "focused" : ""}`}
                       onClick={() => onFocusMetric(item.key)}
                       role="button"
                       tabIndex={0}
@@ -642,9 +669,6 @@ export function TelemetryInspector({
                       <div className="gauge-top">
                         <div className="gauge-lbl-wrap">
                           <span className="gauge-lbl">{item.label}</span>
-                          <span className={`kind-tag kind-${item.dataKind}`}>
-                            {DATA_KIND_LABEL[item.dataKind]}
-                          </span>
                         </div>
                         <div className="gauge-delta-wrap telemetry-num">
                           {item.deltaBadge && (
@@ -668,23 +692,20 @@ export function TelemetryInspector({
                         <div className="dual-bar-line">
                           <span className="dual-tag">A</span>
                           <div className="gauge-track">
-                            <div className="gauge-fill bar-a" style={{ width: `${pctA}%` }} />
+                            <div className="gauge-fill bar-a" style={{ transform: `scaleX(${scaleA})` }} />
                           </div>
                           <span className="dual-val telemetry-num">{item.displayA}</span>
                         </div>
                         <div className="dual-bar-line">
                           <span className="dual-tag tag-b">B</span>
                           <div className="gauge-track">
-                            <div
-                              className={`gauge-fill ${item.winner === "B" ? "bar-b-win" : "bar-b"}`}
-                              style={{ width: `${pctB}%` }}
-                            />
+                            <div className="gauge-fill bar-b" style={{ transform: `scaleX(${scaleB})` }} />
                           </div>
                           <span className="dual-val telemetry-num">{item.displayB}</span>
                         </div>
                       </div>
 
-                      {(item.lifeTip || item.sourceName) && (
+                      {(item.lifeTip || item.sourceUrl) && (
                         <div className="gauge-foot">
                           <span className="gauge-tip">{item.lifeTip ?? ""}</span>
                           {item.sourceUrl && (
@@ -708,19 +729,59 @@ export function TelemetryInspector({
           </div>
         )}
 
-        {/* ==================== TAB 02: 풀스펙 시트 ==================== */}
-        {activeTab === "specs" && (
-          <div className="insp-panel-stack" data-testid="spec-sheet">
+        {/* ==================== TAB 2: 상세 스펙 · 호환 ==================== */}
+        {activeTab === "specs_local" && (
+          <div className="insp-stack" data-testid="spec-sheet">
+            {/* Contextual Distribution / Region Switch (Progressive Disclosure) */}
+            <div className="region-ctx-bar" data-testid="local-checkpoints">
+              <span className="rcb-label">유통 · 호환 기준</span>
+              <div className="region-pill-group" role="group" aria-label="유통 기준 선택">
+                {REGIONS.map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    className={`region-pill-btn ${regionSku === r.id ? "active" : ""}`}
+                    onClick={() => onRegionChange(r.id)}
+                    data-testid={`region-${r.id}`}
+                  >
+                    {r.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Korean Local Compatibility Checkpoints */}
+            {localCheckpoints.length > 0 && (
+              <div className="cp-section">
+                <div className="sub-section-title">한국 로컬 호환성 · 구매 체크포인트</div>
+                <div className="cp-stream">
+                  {localCheckpoints.map(({ owner, cp }, idx) => (
+                    <div key={`${cp.title}-${idx}`} className="cp-row">
+                      <span className={`cp-sev sev-${cp.severity}`}>
+                        {cp.severity === "critical" ? "주의" : cp.severity === "warn" ? "체크" : "참고"}
+                      </span>
+                      <div className="cp-body">
+                        {owner && <div className="cp-owner">{owner}</div>}
+                        <div className="cp-title">{cp.title}</div>
+                        <div className="cp-detail">{cp.detail}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Clean Full Spec Sheet */}
             {!isCompare ? (
               result.specGroups.map((group) => (
-                <div key={group.group} className="spec-block">
-                  <div className="spec-block-head">{group.group}</div>
-                  <div className="spec-rows">
+                <div key={group.group} className="spec-section">
+                  <div className="sub-section-title">{group.group}</div>
+                  <div className="spec-stream">
                     {group.items.map((item) => (
                       <div key={item.key} className="spec-row">
                         <div className="spec-row-top">
                           <span className="sr-lbl">{item.label}</span>
-                          <span className={`kind-tag kind-${item.dataKind}`}>
+                          <span className={`kind-dot kind-${item.dataKind}`}>
                             {DATA_KIND_LABEL[item.dataKind]}
                           </span>
                         </div>
@@ -748,31 +809,26 @@ export function TelemetryInspector({
                 </div>
               ))
             ) : (
-              <div className="spec-block" data-testid="compare-spec-sheet">
-                <div className="spec-block-head">전체 항목 1:1 델타 제원표 (B 기준 증감)</div>
-                <div className="spec-rows">
+              <div className="spec-section" data-testid="compare-spec-sheet">
+                <div className="sub-section-title">전체 항목 1:1 상세 제원</div>
+                <div className="spec-stream">
                   {result.comparisonRows.map((row) => (
                     <div key={row.key} className="spec-row">
                       <div className="spec-row-top">
                         <span className="sr-lbl">{row.label}</span>
-                        <div className="gauge-delta-wrap telemetry-num">
-                          {row.deltaText && (
-                            <span
-                              className={`delta-pill ${
-                                row.winner === "B"
-                                  ? "win-b"
-                                  : row.winner === "A"
-                                  ? "win-a"
-                                  : "neutral"
-                              }`}
-                            >
-                              {row.deltaText}
-                            </span>
-                          )}
-                          {row.ratioText && row.ratioText !== "1.00×" && (
-                            <span className="ratio-tag">{row.ratioText}</span>
-                          )}
-                        </div>
+                        {row.deltaText && (
+                          <span
+                            className={`delta-pill telemetry-num ${
+                              row.winner === "B"
+                                ? "win-b"
+                                : row.winner === "A"
+                                ? "win-a"
+                                : "neutral"
+                            }`}
+                          >
+                            {row.deltaText}
+                          </span>
+                        )}
                       </div>
                       <div className="compare-spec-ab telemetry-num">
                         <div>
@@ -784,21 +840,6 @@ export function TelemetryInspector({
                           <span>{row.valueB ?? <em className="unmeasured">{missingText}</em>}</span>
                         </div>
                       </div>
-                      {(row.lifeTip || row.sourceUrl) && (
-                        <div className="sr-foot">
-                          <span className="sr-tip">{row.lifeTip ?? ""}</span>
-                          {row.sourceUrl && (
-                            <a
-                              href={row.sourceUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="src-link"
-                            >
-                              [{row.sourceName ?? "출처"}]
-                            </a>
-                          )}
-                        </div>
-                      )}
                     </div>
                   ))}
                 </div>
@@ -807,60 +848,9 @@ export function TelemetryInspector({
           </div>
         )}
 
-        {/* ==================== TAB 03: 로컬 · 체크 ==================== */}
-        {activeTab === "local" && (
-          <div className="insp-panel-stack" data-testid="local-checkpoints">
-            <div className="local-region-banner">
-              <span className="code-tag code-tag-accent">{REGION_LABEL[regionSku]}</span>
-              <span className="lrb-text">
-                {regionSku === "cn_import"
-                  ? "중국 직구 기준: 순정롬 Widevine L1 · 반글화 · 220V 어댑터 · 국내 AS 제약 우선 점검"
-                  : regionSku === "global"
-                  ? "해외 직구 기준: 관부가세($150/$200) · 프리볼트(100-240V) · 월드워런티 점검"
-                  : "국내 정발 기준: 한국 관공서·HWP·보안모듈·국내 공식 AS 및 중고 시세 점검"}
-              </span>
-            </div>
-
-            {isCompare && result.verdict.localWarnings.length > 0 && (
-              <div className="cp-block">
-                <div className="spec-block-head">비교 조합 로컬 주의사항</div>
-                {result.verdict.localWarnings.map((w, i) => (
-                  <div key={i} className="cp-item">
-                    <span className="cp-sev sev-warn">WARN</span>
-                    <div className="cp-body">
-                      <div className="cp-detail">{w}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {localCheckpoints.length > 0 ? (
-              <div className="cp-block">
-                {localCheckpoints.map(({ owner, cp }, idx) => (
-                  <div key={`${cp.title}-${idx}`} className="cp-item">
-                    <span className={`cp-sev sev-${cp.severity}`}>
-                      {cp.severity === "critical" ? "CRIT" : cp.severity === "warn" ? "WARN" : "INFO"}
-                    </span>
-                    <div className="cp-body">
-                      {owner && <div className="cp-owner">{owner}</div>}
-                      <div className="cp-title">{cp.title}</div>
-                      <div className="cp-detail">{cp.detail}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="empty-note">
-                현재 선택된 유통 기준({REGION_LABEL[regionSku]})에서 특이 로컬 제약 항목이 보고되지 않았습니다.
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* ==================== TAB 04: 영상 · 시세 ==================== */}
+        {/* ==================== TAB 3: 실사용 영상 · 시세 ==================== */}
         {activeTab === "media" && (
-          <div className="insp-panel-stack" data-testid="media-market-tab">
+          <div className="insp-stack" data-testid="media-market-tab">
             <VideoPanel
               embedded
               mode={result.mode}
@@ -869,8 +859,8 @@ export function TelemetryInspector({
               category={isCompare ? result.b.device.category : result.device.category}
             />
 
-            <div className="market-block" data-testid="market-links">
-              <div className="spec-block-head">맞춤 신품 · 중고 · 커뮤니티 시세 직결</div>
+            <div className="market-section" data-testid="market-links">
+              <div className="sub-section-title">신품 · 중고 · 커뮤니티 시세 직결</div>
               {!isCompare ? (
                 <div className="market-grid">
                   {result.marketLinks.map((m) => (
@@ -879,7 +869,7 @@ export function TelemetryInspector({
                       href={m.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="market-chip"
+                      className="market-pill"
                     >
                       <span>{m.platform}</span>
                       <span className="market-kind">{MARKET_KIND_LABEL[m.kind]}</span>
@@ -889,9 +879,7 @@ export function TelemetryInspector({
               ) : (
                 <div className="market-compare-groups">
                   <div>
-                    <div className="micro-index" style={{ marginBottom: 6 }}>
-                      A · {result.a.device.name}
-                    </div>
+                    <div className="market-owner">A · {makeShortDeviceLabel(result.a.device.name)}</div>
                     <div className="market-grid">
                       {result.marketLinks.a.map((m) => (
                         <a
@@ -899,7 +887,7 @@ export function TelemetryInspector({
                           href={m.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="market-chip"
+                          className="market-pill"
                         >
                           <span>{m.platform}</span>
                           <span className="market-kind">{MARKET_KIND_LABEL[m.kind]}</span>
@@ -908,9 +896,7 @@ export function TelemetryInspector({
                     </div>
                   </div>
                   <div style={{ marginTop: 12 }}>
-                    <div className="micro-index" style={{ marginBottom: 6 }}>
-                      B · {result.b.device.name}
-                    </div>
+                    <div className="market-owner">B · {makeShortDeviceLabel(result.b.device.name)}</div>
                     <div className="market-grid">
                       {result.marketLinks.b.map((m) => (
                         <a
@@ -918,7 +904,7 @@ export function TelemetryInspector({
                           href={m.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="market-chip"
+                          className="market-pill"
                         >
                           <span>{m.platform}</span>
                           <span className="market-kind">{MARKET_KIND_LABEL[m.kind]}</span>

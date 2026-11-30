@@ -30,6 +30,10 @@ export async function POST(request: Request) {
 
   const intent = parseIntent(inputA, inputB);
 
+  const cacheHeader = forceRefresh
+    ? "private, no-store"
+    : "public, max-age=300, s-maxage=3600, stale-while-revalidate=86400";
+
   if (intent.mode === "single") {
     const resolved = await resolveDeviceProfile(intent.a, { regionSku, forceRefresh });
     const result: SingleResult = {
@@ -46,7 +50,7 @@ export async function POST(request: Request) {
         notes: resolved.notes,
       },
     };
-    return NextResponse.json(result);
+    return NextResponse.json(result, { headers: { "Cache-Control": cacheHeader } });
   }
 
   const [resA, resB] = await Promise.all([
@@ -78,5 +82,5 @@ export async function POST(request: Request) {
     },
   };
 
-  return NextResponse.json(compareResult);
+  return NextResponse.json(compareResult, { headers: { "Cache-Control": cacheHeader } });
 }

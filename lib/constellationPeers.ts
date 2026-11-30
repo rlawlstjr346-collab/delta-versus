@@ -1,4 +1,8 @@
-import { enrichProfileWithSilicon } from "./benchmarks/siliconDb";
+import {
+  detectStandaloneSiliconKind,
+  enrichProfileWithSilicon,
+  getAllStandaloneSiliconProfiles,
+} from "./benchmarks/siliconDb";
 import { profileToConstellationPeer } from "./constellation";
 import { DEVICE_SEEDS } from "./seeds";
 import type { CategoryKey, ConstellationPeer, DeviceProfile } from "./types";
@@ -65,6 +69,22 @@ export function selectEcosystemPeers(
 
   const exclude = new Set<string>([primary.device.name.toLowerCase().trim()]);
   if (secondary) exclude.add(secondary.device.name.toLowerCase().trim());
+
+  // Auto-populate GPU-only or CPU/SoC-only constellation peers for standalone silicon queries
+  const primarySiliconKind = detectStandaloneSiliconKind(primary);
+  const secondarySiliconKind = detectStandaloneSiliconKind(secondary);
+  if (primarySiliconKind === "gpu" || (primarySiliconKind === null && secondarySiliconKind === "gpu")) {
+    const gpuPeers = getAllStandaloneSiliconProfiles(["gpu"])
+      .map(profileToConstellationPeer)
+      .filter((p) => !exclude.has(p.name.toLowerCase().trim()));
+    return gpuPeers.slice(0, limit);
+  }
+  if (primarySiliconKind === "cpu" || (primarySiliconKind === null && secondarySiliconKind === "cpu")) {
+    const cpuPeers = getAllStandaloneSiliconProfiles(["x86_cpu", "apple_soc"])
+      .map(profileToConstellationPeer)
+      .filter((p) => !exclude.has(p.name.toLowerCase().trim()));
+    return cpuPeers.slice(0, limit);
+  }
 
   const primaryCat = primary.device.category;
   const secondaryCat = secondary?.device.category ?? null;

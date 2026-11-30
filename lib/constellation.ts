@@ -202,7 +202,15 @@ export const AXIS_METRICS: Record<string, AxisMetricDef> = {
     shortLabel: "대역폭",
     code: "BW",
     unit: "GB/s",
-    relatedKeys: ["mem_bandwidth_gbs", "ram_gb"],
+    relatedKeys: ["mem_bandwidth_gbs", "vram_gb", "ram_gb"],
+  },
+  vram_gb: {
+    key: "vram_gb",
+    label: "그래픽 메모리 (VRAM)",
+    shortLabel: "VRAM",
+    code: "VRAM",
+    unit: "GB",
+    relatedKeys: ["vram_gb", "mem_bandwidth_gbs", "threemark_timespy"],
   },
   brightness_nits: {
     key: "brightness_nits",
@@ -450,29 +458,41 @@ export function parsePriceManwon(priceBands: PriceBand[]): number | null {
 
 export function makeShortDeviceLabel(name: string): string {
   return name
+    .replace(/^AMD Ryzen 5 7500F \+ NVIDIA GeForce RTX 4070 Ti.*/i, "7500F + 4070 Ti")
+    .replace(/^NVIDIA\s+GeForce\s+/i, "")
+    .replace(/^AMD\s+Radeon\s+/i, "")
+    .replace(/^AMD\s+Ryzen\s+[3579]\s+/i, "")
+    .replace(/^Intel\s+Core\s+/i, "")
+    .replace(/^Intel\s+Arc\s+/i, "Arc ")
     .replace(/^Apple\s+/i, "")
     .replace(/^Samsung\s+/i, "")
     .replace(/^Lenovo\s+/i, "")
     .replace(/^Sony\s+/i, "")
+    .replace(/^Bose\s+QuietComfort\s+Ultra\s+Headphones/i, "Bose QC Ultra")
     .replace(/^Akai\s+/i, "")
     .replace(/^Teenage Engineering\s+/i, "TE ")
     .replace(/^Valve\s+/i, "")
     .replace(/^ASUS\s+/i, "")
     .replace(/^Fujifilm\s+/i, "Fuji ")
-    .replace(/^AMD Ryzen 5 7500F \+ NVIDIA GeForce RTX 4070 Ti.*/i, "7500F + 4070 Ti")
+    .replace(/^Nintendo\s+/i, "")
+    .replace(/^LG\s+gram\s+Pro\s+16\s*\(\d{4}\)/i, "gram Pro 16")
     .replace(/MacBook Air 13 \((M\d),\s*\d{4}\)/i, "Air $1")
-    .replace(/MacBook Pro 14 \((M\d\s*\w+),\s*\d{4}\)/i, "MBP 14 $1")
+    .replace(/MacBook Pro (14|16) \((M\d\s*\w+),\s*\d{4}\)/i, "MBP $1 $2")
     .replace(/Mac mini \((M\d),\s*\d{4}\)/i, "Mac mini $1")
     .replace(/Mac Studio \((M\d\s*\w+)\)/i, "Mac Studio $1")
     .replace(/iPad Pro 11 \((M\d),\s*\d{4}\)/i, "iPad Pro $1")
     .replace(/iPad Air 11 \((M\d),\s*\d{4}\)/i, "iPad Air $1")
+    .replace(/iPad mini \(A17 Pro\)/i, "iPad mini 7")
     .replace(/Xiaoxin Pad Pro 12\.7 20(\d{2})/i, "Xiaoxin '$1")
     .replace(/Legion Y700 3rd Gen \(2025\)/i, "Y700 3세대")
+    .replace(/Galaxy Book(\d) Pro.*/i, "Book$1 Pro")
     .replace(/Galaxy Tab S10 Ultra/i, "Tab S10 Ultra")
     .replace(/Galaxy Tab S9/i, "Tab S9")
-    .replace(/Galaxy S(\d+) Ultra/i, "S$1 Ultra")
+    .replace(/Galaxy S(\d+)\s*(Ultra|Edge)/i, "S$1 $2")
+    .replace(/Galaxy S(\d+)$/i, "S$1")
     .replace(/AirPods Pro 2 \(USB-C\)/i, "AirPods Pro 2")
     .replace(/WH-1000(XM\d)/i, "WH-$1")
+    .replace(/WF-1000(XM\d)/i, "WF-$1")
     .trim();
 }
 
@@ -626,14 +646,193 @@ export function resolveAxisPresetsForDevices(
     };
   }
 
-  // Compute categories (laptop, desktop_pc, mini_pc, tablet, phone, umpc)
-  const hasCompute =
-    isComputeCategory(category) &&
-    (hasActiveMetric("geekbench6_single") ||
-      hasActiveMetric("cinebench_r23_multi") ||
-      hasActiveMetric("geekbench6_multi"));
+  // Helper: guarantee 3 distinct axes populated with real measured values on active device(s)
+  // Prevents open-world / partial devices from getting phantom 0 or 50% coordinates
+  const metricScoreForActive = (key: string): number => {
+    if (!(key in AXIS_METRICS)) return -1;
+    if (activePeers.length === 0) return (keyCounts.get(key) ?? 0) > 0 ? 1 : 0;
+    const hitCount = activePeers.filter((n) => typeof n.metrics[key] === "number" && Number.isFinite(n.metrics[key])).length;
+    if (hitCount === activePeers.length) return 3; // All active devices have real numeric value
+    if (hitCount > 0) return 2; // At least one active device has real numeric value
+    return (keyCounts.get(key) ?? 0) >= 3 ? 1 : 0;
+  };
 
-  const computeTriplet: AxisTriplet = {
+  const ensureMeasuredTriplet = (triplet: AxisTriplet, fallbackPool: string[]): AxisTriplet => {
+    if (activePeers.length === 0) return triplet;
+
+    const fullPool = [
+      ...fallbackPool,
+      ...availableKeys.filter((k) => !fallbackPool.includes(k)),
+    ];
+
+    const slots: Array<"x" | "y" | "z"> = ["x", "y", "z"];
+    const result: AxisTriplet = { ...triplet };
+    const used = new Set<string>();
+
+    // Pass 1: keep axes that are already backed by real active device metrics and unique
+    const missingSlots: Array<"x" | "y" | "z"> = [];
+    for (const slot of slots) {
+      const k = result[slot];
+      if (!used.has(k) && metricScoreForActive(k) >= 2) {
+        used.add(k);
+      } else {
+        missingSlots.push(slot);
+      }
+    }
+
+    // Pass 2: fill missing or duplicate slots with best real measured axes (all-active first, then any-active)
+    for (const slot of missingSlots) {
+      let chosen: string | null = null;
+      for (const minScore of [3, 2, 1]) {
+        for (const cand of fullPool) {
+          if (!used.has(cand) && metricScoreForActive(cand) >= minScore) {
+            chosen = cand;
+            break;
+          }
+        }
+        if (chosen) break;
+      }
+      if (chosen) {
+        result[slot] = chosen;
+        used.add(chosen);
+      } else if (!used.has(result[slot])) {
+        used.add(result[slot]);
+      }
+    }
+    return result;
+  };
+
+  const countRealAxes = (t: AxisTriplet): number =>
+    [t.x, t.y, t.z].reduce((acc, k) => acc + (metricScoreForActive(k) >= 2 ? 1 : 0), 0);
+
+  // Standalone Discrete GPU detection (e.g., "RTX 4070 Super vs RTX 5070", "RTX 4060 vs RX 7800 XT")
+  const isStandaloneGpu =
+    activePeers.length > 0 &&
+    activePeers.every(
+      (p) =>
+        (typeof p.metrics.threemark_timespy === "number" ||
+          typeof p.metrics.geekbench6_gpu === "number" ||
+          typeof p.metrics.vram_gb === "number") &&
+        typeof p.metrics.geekbench6_single !== "number" &&
+        typeof p.metrics.cinebench_r23_multi !== "number"
+    );
+
+  if (isStandaloneGpu) {
+    const gpuPool = ["threemark_timespy", "geekbench6_gpu", "mem_bandwidth_gbs", "vram_gb", "power_load_w", "price_krw"];
+    const computeTriplet = ensureMeasuredTriplet(
+      {
+        x: pickFirst(["threemark_timespy", "geekbench6_gpu", "vram_gb"], "threemark_timespy"),
+        y: pickFirst(["geekbench6_gpu", "threemark_timespy", "mem_bandwidth_gbs"], "geekbench6_gpu"),
+        z: pickFirst(["mem_bandwidth_gbs", "vram_gb", "power_load_w"], "mem_bandwidth_gbs"),
+      },
+      gpuPool
+    );
+    const physicalTriplet = ensureMeasuredTriplet(
+      {
+        x: pickFirst(["power_load_w", "price_krw", "vram_gb"], "power_load_w"),
+        y: pickFirst(["vram_gb", "mem_bandwidth_gbs", "threemark_timespy"], "vram_gb"),
+        z: pickFirst(["mem_bandwidth_gbs", "threemark_timespy", "geekbench6_gpu"], "mem_bandwidth_gbs"),
+      },
+      ["power_load_w", "vram_gb", "mem_bandwidth_gbs", "price_krw", "threemark_timespy", "geekbench6_gpu"]
+    );
+    return {
+      defaultMode: "compute",
+      computeLabel: "01 · GPU 그래픽 · 연산 3축",
+      physicalLabel: "02 · VRAM · 소비전력 3축",
+      compute: computeTriplet,
+      physical: physicalTriplet,
+      availableKeys,
+    };
+  }
+
+  // Standalone CPU / SoC detection (e.g., "7800X3D vs 9800X3D", "7500F vs 9600X", "M4 vs M4 Pro")
+  const isStandaloneCpu =
+    activePeers.length > 0 &&
+    activePeers.every(
+      (p) =>
+        (typeof p.metrics.cinebench_r23_multi === "number" || typeof p.metrics.geekbench6_multi === "number") &&
+        typeof p.metrics.brightness_nits !== "number" &&
+        typeof p.metrics.battery_hours !== "number" &&
+        typeof p.metrics.weight_g !== "number"
+    );
+
+  if (isStandaloneCpu) {
+    const cpuComputePool = [
+      "geekbench6_single",
+      "cinebench_r23_multi",
+      "geekbench6_multi",
+      "geekbench6_gpu",
+      "cinebench_r23_single",
+      "cinebench_2024_multi",
+      "power_load_w",
+      "mem_bandwidth_gbs",
+    ];
+    const computeTriplet = ensureMeasuredTriplet(
+      {
+        x: pickFirst(["geekbench6_single", "cinebench_r23_single", "geekbench6_multi"], "geekbench6_single"),
+        y: pickFirst(["cinebench_r23_multi", "geekbench6_multi", "cinebench_2024_multi"], "cinebench_r23_multi"),
+        z: pickFirst(["geekbench6_gpu", "geekbench6_multi", "cinebench_r23_single", "power_load_w"], "geekbench6_multi"),
+      },
+      cpuComputePool
+    );
+    const physicalTriplet = ensureMeasuredTriplet(
+      {
+        x: pickFirst(["cinebench_r23_single", "geekbench6_single"], "cinebench_r23_single"),
+        y: pickFirst(["cinebench_2024_multi", "geekbench6_multi", "cinebench_r23_multi"], "cinebench_2024_multi"),
+        z: pickFirst(["power_load_w", "mem_bandwidth_gbs", "geekbench6_gpu", "price_krw"], "power_load_w"),
+      },
+      ["cinebench_r23_single", "cinebench_2024_multi", "power_load_w", "mem_bandwidth_gbs", "geekbench6_gpu", "geekbench6_multi"]
+    );
+    return {
+      defaultMode: "compute",
+      computeLabel: "01 · CPU 싱글 · 멀티 3축",
+      physicalLabel: "02 · 렌더링 · 전성비 3축",
+      compute: computeTriplet,
+      physical: physicalTriplet,
+      availableKeys,
+    };
+  }
+
+  // Compute & Generic Open-World categories (laptop, desktop_pc, mini_pc, tablet, phone, umpc, generic)
+  const computePool = [
+    "geekbench6_single",
+    "cinebench_r23_multi",
+    "geekbench6_multi",
+    "geekbench6_gpu",
+    "threemark_timespy",
+    "threemark_wle",
+    "cinebench_r23_single",
+    "cinebench_2024_multi",
+    "mem_bandwidth_gbs",
+    "ram_gb",
+    "storage_gb",
+    "brightness_nits",
+    "battery_hours",
+    "battery_mah",
+    "weight_g",
+    "power_load_w",
+    "price_krw",
+  ];
+
+  const physicalPool = [
+    "brightness_nits",
+    "battery_hours",
+    "battery_mah",
+    "weight_g",
+    "refresh_hz",
+    "ram_gb",
+    "storage_gb",
+    "power_load_w",
+    "mem_bandwidth_gbs",
+    "price_krw",
+    "noise_dba",
+    "stability_pct",
+    "geekbench6_single",
+    "geekbench6_multi",
+    "geekbench6_gpu",
+  ];
+
+  const rawComputeTriplet: AxisTriplet = {
     x: pickFirst(["geekbench6_single", "cinebench_r23_single", "geekbench6_multi"], "geekbench6_single"),
     y: pickFirst(
       category === "phone" || category === "tablet"
@@ -649,7 +848,7 @@ export function resolveAxisPresetsForDevices(
     ),
   };
 
-  const physicalTriplet: AxisTriplet = {
+  const rawPhysicalTriplet: AxisTriplet = {
     x: pickFirst(
       category === "desktop_pc" || category === "mini_pc"
         ? ["power_load_w", "mem_bandwidth_gbs", "ram_gb"]
@@ -665,8 +864,25 @@ export function resolveAxisPresetsForDevices(
     z: pickFirst(["weight_g", "price_krw", "noise_dba"], "weight_g"),
   };
 
+  const computeTriplet = ensureMeasuredTriplet(rawComputeTriplet, computePool);
+  const physicalTriplet = ensureMeasuredTriplet(rawPhysicalTriplet, physicalPool);
+
+  const hasComputeMetric =
+    hasActiveMetric("geekbench6_single") ||
+    hasActiveMetric("cinebench_r23_multi") ||
+    hasActiveMetric("geekbench6_multi") ||
+    hasActiveMetric("geekbench6_gpu") ||
+    hasActiveMetric("threemark_timespy");
+
+  const computeRealCount = countRealAxes(computeTriplet);
+  const physicalRealCount = countRealAxes(physicalTriplet);
+  const preferCompute =
+    (isComputeCategory(category) || category === "generic") &&
+    hasComputeMetric &&
+    computeRealCount >= Math.min(2, physicalRealCount);
+
   return {
-    defaultMode: hasCompute ? "compute" : "physical",
+    defaultMode: preferCompute ? "compute" : "physical",
     computeLabel: "01 · 연산 3대 벤치",
     physicalLabel: "02 · 디스플레이 · 물리 3축",
     compute: computeTriplet,
@@ -676,7 +892,8 @@ export function resolveAxisPresetsForDevices(
 }
 
 // =========================================================================
-// Axis Normalization [0..100] -> Cube Space [-0.90..+0.90]
+// Axis Normalization [0..100] -> Cube Space [-0.88..+0.88]
+// Includes Perceptual Spread Scaling when max/min > 4x to prevent clumping
 // =========================================================================
 
 export interface AxisDomain {
@@ -684,18 +901,64 @@ export interface AxisDomain {
   def: AxisMetricDef;
   min: number;
   max: number;
+  scaleMode: "linear" | "perceptual";
+  exponent: number; // 1 = pure linear, < 1 = perceptual power compression
+  spreadRatio: number;
   ticks: Array<{ norm: number; coord: number; label: string }>;
 }
 
 /**
- * Normalize a raw value onto [0, 100] within [min, max], applying axis inversion when `invert` is true.
+ * Determine adaptive perceptual power exponent when max/min ratio exceeds 4x
+ * (e.g. Air M1 vs Mac Studio M4 Max / RTX 5090). Raw values stay 100% untouched.
+ */
+export function computePerceptualExponent(values: number[]): {
+  scaleMode: "linear" | "perceptual";
+  exponent: number;
+  spreadRatio: number;
+} {
+  const pos = values.filter((v) => Number.isFinite(v) && v > 0);
+  if (pos.length < 2) {
+    return { scaleMode: "linear", exponent: 1, spreadRatio: 1 };
+  }
+  const rawMin = Math.min(...pos);
+  const rawMax = Math.max(...pos);
+  const spreadRatio = rawMax / rawMin;
+  if (!Number.isFinite(spreadRatio) || spreadRatio <= 4) {
+    return { scaleMode: "linear", exponent: 1, spreadRatio: Number.isFinite(spreadRatio) ? spreadRatio : 1 };
+  }
+  // Smooth power compression: 4.1x -> ~0.65, 8x -> ~0.54, 16x -> ~0.45, 30x -> ~0.37
+  const exponent = clamp(0.66 / Math.pow(spreadRatio / 4, 0.28), 0.28, 0.66);
+  return { scaleMode: "perceptual", exponent, spreadRatio };
+}
+
+/**
+ * Normalize a raw value onto [0, 100] within [min, max], applying axis inversion when `invert` is true
+ * and optional perceptual power compression when `exponent < 1`.
  * Always clamped strictly to [0, 100].
  */
-export function normalizeAxisValue(value: number, min: number, max: number, invert = false): number {
+export function normalizeAxisValue(
+  value: number,
+  min: number,
+  max: number,
+  invert = false,
+  exponent = 1
+): number {
   if (!Number.isFinite(value)) return 50;
   const span = max - min;
   if (!Number.isFinite(span) || Math.abs(span) < 1e-9) return 50;
-  const raw = ((value - min) / span) * 100;
+
+  let raw: number;
+  if (exponent !== 1 && Number.isFinite(exponent) && exponent > 0 && min >= 0 && value >= 0 && max > 0) {
+    const fVal = Math.pow(value, exponent);
+    const fMin = Math.pow(min, exponent);
+    const fMax = Math.pow(max, exponent);
+    const fSpan = fMax - fMin;
+    if (!Number.isFinite(fSpan) || Math.abs(fSpan) < 1e-9) return 50;
+    raw = ((fVal - fMin) / fSpan) * 100;
+  } else {
+    raw = ((value - min) / span) * 100;
+  }
+
   const directed = invert ? 100 - raw : raw;
   return clamp(directed, 0, 100);
 }
@@ -730,10 +993,19 @@ export function buildAxisDomain(key: string, values: number[]): AxisDomain {
   let minVal = valid.length > 0 ? Math.min(...valid) : 0;
   let maxVal = valid.length > 0 ? Math.max(...valid) : 100;
 
+  const { scaleMode, exponent, spreadRatio } = computePerceptualExponent(valid);
+
   if (Math.abs(maxVal - minVal) < 1e-6) {
     const pad = Math.max(Math.abs(minVal) * 0.25, 1);
     minVal = Math.max(0, minVal - pad);
     maxVal = maxVal + pad;
+  } else if (scaleMode === "perceptual" && minVal >= 0) {
+    // Pad in perceptual space so low-tier nodes never collapse against 0
+    const fMin0 = Math.pow(minVal, exponent);
+    const fMax0 = Math.pow(maxVal, exponent);
+    const fPad = (fMax0 - fMin0) * 0.065;
+    minVal = Math.pow(Math.max(0, fMin0 - fPad), 1 / exponent);
+    maxVal = Math.pow(fMax0 + fPad, 1 / exponent);
   } else {
     const pad = (maxVal - minVal) * 0.08;
     minVal = Math.max(0, minVal - pad);
@@ -742,7 +1014,14 @@ export function buildAxisDomain(key: string, values: number[]): AxisDomain {
 
   const ticks = [0, 50, 100].map((norm) => {
     const ratio = def.invert ? 1 - norm / 100 : norm / 100;
-    const raw = minVal + ratio * (maxVal - minVal);
+    let raw: number;
+    if (scaleMode === "perceptual" && minVal >= 0) {
+      const fMin = Math.pow(minVal, exponent);
+      const fMax = Math.pow(maxVal, exponent);
+      raw = Math.pow(Math.max(0, fMin + ratio * (fMax - fMin)), 1 / exponent);
+    } else {
+      raw = minVal + ratio * (maxVal - minVal);
+    }
     return {
       norm,
       coord: normToCubeCoord(norm),
@@ -750,7 +1029,7 @@ export function buildAxisDomain(key: string, values: number[]): AxisDomain {
     };
   });
 
-  return { key, def, min: minVal, max: maxVal, ticks };
+  return { key, def, min: minVal, max: maxVal, scaleMode, exponent, spreadRatio, ticks };
 }
 
 export interface PlottedConstellationNode {
@@ -844,9 +1123,12 @@ export function buildConstellationScene(
     const rawY = typeof peer.metrics[axes.y] === "number" ? peer.metrics[axes.y] : null;
     const rawZ = typeof peer.metrics[axes.z] === "number" ? peer.metrics[axes.z] : null;
 
-    const normX = rawX !== null ? normalizeAxisValue(rawX, axisX.min, axisX.max, axisX.def.invert) : 50;
-    const normY = rawY !== null ? normalizeAxisValue(rawY, axisY.min, axisY.max, axisY.def.invert) : 50;
-    const normZ = rawZ !== null ? normalizeAxisValue(rawZ, axisZ.min, axisZ.max, axisZ.def.invert) : 50;
+    const normX =
+      rawX !== null ? normalizeAxisValue(rawX, axisX.min, axisX.max, axisX.def.invert, axisX.exponent) : 50;
+    const normY =
+      rawY !== null ? normalizeAxisValue(rawY, axisY.min, axisY.max, axisY.def.invert, axisY.exponent) : 50;
+    const normZ =
+      rawZ !== null ? normalizeAxisValue(rawZ, axisZ.min, axisZ.max, axisZ.def.invert, axisZ.exponent) : 50;
 
     return {
       peer,
@@ -879,12 +1161,30 @@ export function buildConstellationScene(
       const aVal = primaryPeer.metrics[domain.key];
       const bVal = secondaryPeer.metrics[domain.key];
       if (typeof aVal === "number" && typeof bVal === "number" && aVal !== 0) {
-        const pct = Math.round(((bVal - aVal) / Math.abs(aVal)) * 100);
-        if (Math.abs(pct) >= 1) {
+        const rawPct = Math.round(((bVal - aVal) / Math.abs(aVal)) * 100);
+        const safePct = aVal > 0 && bVal >= 0 && rawPct < -99 ? -99 : rawPct;
+        if (domain.key === "weight_g" && aVal > 0 && bVal > 0 && Math.abs(bVal - aVal) >= 20) {
+          const diffG = bVal - aVal;
+          const absG = Math.abs(diffG);
+          const diffText =
+            absG >= 1000
+              ? `${diffG > 0 ? "+" : ""}${(diffG / 1000).toFixed(2).replace(/\.?0+$/, "")}kg`
+              : `${diffG > 0 ? "+" : ""}${Math.round(diffG)}g`;
           parts.push({
             tag,
-            absPct: Math.abs(pct),
-            text: `${tag} ${pct > 0 ? "+" : ""}${pct}%`,
+            absPct: Math.min(200, Math.abs(rawPct)),
+            text: `${tag} ${diffText}`,
+          });
+        } else if (Math.abs(safePct) >= 1) {
+          const ratio = aVal > 0 && bVal > 0 ? bVal / aVal : null;
+          const text =
+            !domain.def.invert && ratio !== null && ratio >= 2.0
+              ? `${tag} ${ratio.toFixed(2)}×`
+              : `${tag} ${safePct > 0 ? "+" : ""}${safePct}%`;
+          parts.push({
+            tag,
+            absPct: Math.abs(safePct),
+            text,
           });
         }
       }

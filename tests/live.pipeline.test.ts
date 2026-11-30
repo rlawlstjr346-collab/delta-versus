@@ -17,8 +17,8 @@ function hasProseSummary(profile: DeviceProfile): boolean {
 describe("LIVE Open-World Pipeline — 시드 밖 미등록 기기 실시간 수집 검증", () => {
   const nonSeedCases: Array<{ query: string; expectedCategory: string }> = [
     { query: "갤럭시북4 프로", expectedCategory: "laptop" },
-    { query: "아이패드 미니 7", expectedCategory: "tablet" },
-    { query: "리코 GR IIIx", expectedCategory: "camera_digital" },
+    { query: "Samsung Galaxy Tab S8", expectedCategory: "tablet" },
+    { query: "Leica Q3", expectedCategory: "camera_digital" },
     { query: "젠하이저 HD 600", expectedCategory: "headphone" },
   ];
 
