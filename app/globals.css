@@ -1,6 +1,6 @@
 /* ============================================================================
-   DELTA. V2.1 — Apple Compare (apple.com/kr/mac/compare/) Live-Measured 1:1
-   Pure #FFFFFF Canvas · 980px Single Vertical Sheet · #F5F5F7 3D Gallery Stage
+   DELTA. V2.3 — General Tech Spec & 1:1 Precision Compare Platform
+   Pure #FFFFFF Canvas · 980px Apple Sheet · Winner-Only #0071E3 Diff Law
    ============================================================================ */
 
 :root {
@@ -11,6 +11,8 @@
   --ink-muted: #86868b;
   --accent-blue: #0071e3;
   --accent-link: #0066cc;
+  --bar-loser: #c7c7cc;
+  --bar-tie: #86868b;
   --rule: #d2d2d7;
   --rule-soft: #e8e8ed;
   --sheet-width: 980px;
@@ -60,7 +62,7 @@ a {
 }
 
 /* ============================================================================
-   1. HOME SCREEN (`/`) — MINIMAL APPLE x GEM.APP CENTERED LAUNCHER
+   1. HOME SCREEN (`/`) — GENERAL TECH SINGLE-SEARCH LAUNCHER
    ============================================================================ */
 .ac-home-shell {
   min-height: 100dvh;
@@ -73,7 +75,7 @@ a {
 
 .ac-home-wrap {
   width: 100%;
-  max-width: 740px;
+  max-width: 720px;
   margin: 0 auto;
   text-align: center;
   display: flex;
@@ -104,30 +106,23 @@ a {
 }
 
 .ac-home-sub {
-  margin: 16px 0 36px;
+  margin: 16px 0 34px;
   font-size: 17px;
-  line-height: 1.47;
+  line-height: 1.48;
   color: var(--ink-secondary);
-  max-width: 560px;
+  max-width: 580px;
 }
 
-.ac-home-form {
+.ac-home-single-form {
   width: 100%;
+  max-width: 580px;
 }
 
-.ac-home-inputs {
-  width: 100%;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+.ac-home-single-bar {
+  display: flex;
   align-items: center;
-  gap: 10px;
-}
-
-.ac-home-vs {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--ink-muted);
-  padding: 0 2px;
+  gap: 8px;
+  width: 100%;
 }
 
 .ac-home-submit {
@@ -141,7 +136,22 @@ a {
   font-weight: 500;
   letter-spacing: -0.01em;
   white-space: nowrap;
+  flex-shrink: 0;
   transition: opacity 150ms var(--ease-ui), transform 150ms var(--ease-ui);
+}
+
+.ac-home-submit.is-hero {
+  height: 54px;
+  padding: 0 24px;
+  border-radius: 14px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.ac-home-submit.is-compact {
+  height: 38px;
+  padding: 0 16px;
+  font-size: 14px;
 }
 
 .ac-home-submit:hover {
@@ -152,25 +162,22 @@ a {
   transform: scale(0.98);
 }
 
-.ac-home-submit.is-compact {
-  height: 38px;
-  padding: 0 16px;
-  font-size: 14px;
-}
-
-/* Autocomplete Field */
+/* Autocomplete Input Field */
 .ac-field {
   position: relative;
   width: 100%;
   min-width: 0;
   display: flex;
   align-items: center;
-  height: 46px;
-  padding: 0 12px 0 16px;
   background: var(--bg);
   border: 1px solid var(--rule);
-  border-radius: 12px;
   transition: border-color 150ms var(--ease-ui), box-shadow 150ms var(--ease-ui);
+}
+
+.ac-field.is-hero {
+  height: 54px;
+  padding: 0 12px 0 18px;
+  border-radius: 14px;
 }
 
 .ac-field.is-compact {
@@ -190,7 +197,7 @@ a {
   border: 0;
   background: transparent;
   outline: none;
-  font-size: 15px;
+  font-size: 15.5px;
   font-weight: 400;
   color: var(--ink-primary);
 }
@@ -206,8 +213,8 @@ a {
 .ac-field-clear {
   border: 0;
   background: transparent;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
   color: var(--ink-muted);
   font-size: 16px;
@@ -272,20 +279,59 @@ a {
   white-space: nowrap;
 }
 
-/* Home Preset Text Links (Zero gray box) */
-.ac-home-presets {
-  margin-top: 24px;
+/* Home Row 1: Popular Solo Spec Pills */
+.ac-home-pills {
+  margin-top: 22px;
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: 10px 22px;
+  gap: 8px;
+}
+
+.ac-solo-pill {
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--rule-soft);
+  border-radius: 980px;
+  background: var(--surface-gallery);
+  color: var(--ink-primary);
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background-color 150ms var(--ease-ui), border-color 150ms var(--ease-ui);
+}
+
+.ac-solo-pill:hover {
+  background: #ebebef;
+  border-color: var(--rule);
+}
+
+.ac-solo-pill.is-sm {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 12.5px;
+}
+
+/* Home Row 2: Representative 1:1 Compare Text Links */
+.ac-home-compare-links {
+  margin-top: 18px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 18px;
+}
+
+.ac-home-compare-kicker {
+  font-size: 13px;
+  color: var(--ink-muted);
 }
 
 .ac-text-link {
   border: 0;
   background: transparent;
   padding: 2px 0;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 400;
   color: var(--accent-link);
   line-height: 1.4;
@@ -296,7 +342,7 @@ a {
 }
 
 /* ============================================================================
-   2. 980px COMPARE SHEET SHELL & 44px TOP NAV
+   2. 980px SHEET SHELL & 44px TOP NAV
    ============================================================================ */
 .ac-sheet-shell {
   min-height: 100dvh;
@@ -378,39 +424,31 @@ a {
   padding: 12px 0;
 }
 
-.ac-reselect-form {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+.ac-top-search-form {
+  display: flex;
   align-items: center;
   gap: 10px;
 }
 
 /* ============================================================================
-   3. 52px FROSTED-GLASS STICKY COMPARE BAR (APPLE SCROLL SPEC)
+   3. NATIVE IN-FLOW `position: sticky; top: 0` COMPARE BAR (ZERO OVERLAP!)
    ============================================================================ */
 .ac-sticky-bar {
-  position: fixed;
+  position: sticky;
   top: 0;
-  left: 0;
-  right: 0;
+  z-index: 40;
   height: 52px;
-  z-index: 50;
-  background: rgba(255, 255, 255, 0.78);
+  margin-bottom: 12px;
+  background: rgba(255, 255, 255, 0.88);
   -webkit-backdrop-filter: saturate(180%) blur(20px);
   backdrop-filter: saturate(180%) blur(20px);
   border-bottom: 1px solid var(--rule);
   display: flex;
   align-items: center;
-  opacity: 0;
-  transform: translateY(-100%);
-  pointer-events: none;
-  transition: transform 220ms var(--ease-apple), opacity 220ms var(--ease-apple);
 }
 
-.ac-sticky-bar.is-visible {
-  opacity: 1;
-  transform: translateY(0);
-  pointer-events: auto;
+.ac-sticky-bar > .ac-grid {
+  width: 100%;
 }
 
 .ac-sticky-col {
@@ -422,7 +460,7 @@ a {
 }
 
 .ac-sticky-title {
-  font-size: 16px;
+  font-size: 15.5px;
   font-weight: 600;
   letter-spacing: -0.018em;
   line-height: 1.2;
@@ -430,9 +468,6 @@ a {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
 }
 
 .ac-sticky-trim {
@@ -445,7 +480,7 @@ a {
 }
 
 /* ============================================================================
-   4. COMPARE GRID & TOP DEVICE HEADER + SINGLE <select> TRIM DROPDOWN
+   4. SOLO HEADER (`?q=`) & COMPARE HEADER (`?a=&b=`) + SINGLE `<select>`
    ============================================================================ */
 .ac-main {
   padding: 36px 0 72px;
@@ -469,6 +504,83 @@ a {
   grid-template-columns: minmax(0, 1fr);
 }
 
+/* Solo Header */
+.ac-solo-header {
+  padding-bottom: 28px;
+}
+
+.ac-solo-header-main {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+}
+
+.ac-solo-title-col {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ac-solo-actions {
+  flex-shrink: 0;
+}
+
+.ac-add-compare-btn {
+  height: 38px;
+  padding: 0 16px;
+  border: 1px solid var(--accent-blue);
+  border-radius: 980px;
+  background: var(--accent-blue);
+  color: #ffffff;
+  font-size: 14px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: opacity 150ms var(--ease-ui), background-color 150ms var(--ease-ui), color 150ms var(--ease-ui);
+}
+
+.ac-add-compare-btn:hover {
+  opacity: 0.9;
+}
+
+.ac-add-compare-btn.is-open {
+  background: var(--bg);
+  color: var(--ink-primary);
+  border-color: var(--rule);
+}
+
+.ac-compare-picker {
+  margin-top: 18px;
+  padding: 16px 18px;
+  background: var(--surface-gallery);
+  border-radius: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ac-picker-rivals {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.ac-picker-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.ac-picker-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Compare Header */
 .ac-header-block {
   padding-bottom: 28px;
 }
@@ -524,15 +636,20 @@ a {
   text-decoration: underline;
 }
 
-.ac-inline-muted {
-  border: 0;
-  background: transparent;
-  padding: 0;
-  font-size: 12.5px;
-  color: var(--ink-muted);
+.ac-close-compare-btn {
+  border: 1px solid var(--rule);
+  background: var(--bg);
+  border-radius: 980px;
+  height: 24px;
+  padding: 0 9px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  transition: border-color 150ms var(--ease-ui), color 150ms var(--ease-ui);
 }
 
-.ac-inline-muted:hover {
+.ac-close-compare-btn:hover {
+  border-color: var(--ink-primary);
   color: var(--ink-primary);
 }
 
@@ -562,16 +679,12 @@ a {
   word-break: keep-all;
 }
 
-.ac-slot-editor {
-  min-height: 38px;
+.ac-device-title.is-solo {
+  font-size: clamp(24px, 3vw, 34px);
 }
 
-.ac-add-prompt {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 500;
-  color: var(--ink-secondary);
-  line-height: 1.4;
+.ac-slot-editor {
+  min-height: 38px;
 }
 
 /* Single Apple-Style <select> Trim Dropdown */
@@ -619,10 +732,10 @@ a {
 }
 
 /* ============================================================================
-   5. INLINE 3D STAGE — APPLE #F5F5F7 GALLERY SURFACE (ZERO LABEL OVERLAP)
+   5. INLINE 3D STAGE — APPLE #F5F5F7 GALLERY SURFACE (ROLL-FREE TURNTABLE)
    ============================================================================ */
 .ac-stage-band {
-  margin-bottom: 44px;
+  margin-bottom: 32px;
 }
 
 .ac-stage {
@@ -683,7 +796,6 @@ a {
   color: var(--ink-primary);
 }
 
-/* Apple Segmented Control with Sliding White Capsule */
 .ac-seg {
   position: relative;
   display: inline-grid;
@@ -851,7 +963,7 @@ a {
 }
 
 /* ============================================================================
-   6. SECTIONS, BIG CALLOUT (`요약`), BENCHMARKS & SPEC ROWS (1px #D2D2D7)
+   6. SECTIONS, SOLO GRIDS, WINNER-ONLY BLUE DIFFS & BENCHMARK GAUGES
    ============================================================================ */
 .ac-section {
   border-top: 1px solid var(--rule);
@@ -859,6 +971,11 @@ a {
   display: flex;
   flex-direction: column;
   row-gap: 28px;
+}
+
+.ac-sticky-bar + .ac-section {
+  border-top: 0;
+  padding-top: 28px;
 }
 
 .ac-section-title {
@@ -876,7 +993,50 @@ a {
   row-gap: 28px;
 }
 
-/* Big Callout Rows (`요약` — zero inner 1px borders, pure 28px vertical rhythm) */
+/* Solo Mode Balanced Layouts (Zero empty right half) */
+.ac-solo-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 32px 3%;
+}
+
+.ac-solo-bench-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 24px 28px;
+}
+
+.ac-solo-dl {
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  row-gap: 24px;
+}
+
+.ac-solo-row {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 12px 24px;
+  align-items: baseline;
+}
+
+.ac-solo-dt {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.ac-solo-dd {
+  margin: 0;
+  min-width: 0;
+  font-size: 16px;
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--ink-primary);
+}
+
+/* Big Callouts (`요약`) */
 .ac-callout-row {
   padding: 0;
   border-top: 0;
@@ -890,18 +1050,15 @@ a {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
-  gap: 6px 10px;
-  font-size: clamp(34px, 4.2vw, 46px);
+  gap: 4px 10px;
+  font-size: clamp(32px, 4vw, 44px);
   font-weight: 600;
-  line-height: 1.08;
+  line-height: 1.1;
   letter-spacing: -0.025em;
   color: var(--ink-primary);
 }
 
-.ac-win-mult {
-  font-size: clamp(16px, 1.8vw, 21px);
-  font-weight: 600;
-  letter-spacing: -0.015em;
+.ac-big-num.is-winner {
   color: var(--accent-blue);
 }
 
@@ -912,7 +1069,40 @@ a {
   color: var(--ink-secondary);
 }
 
-/* Detail Spec Groups (Zero inner 1px lines, separated strictly by 28px row-gap) */
+/* Winner-Only Blue Delta Badges & Tie Captions */
+.ac-win-delta {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--accent-blue);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.ac-tie-badge {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  line-height: 1.3;
+}
+
+.is-winner-inline {
+  color: var(--accent-blue);
+  font-weight: 600;
+}
+
+.ac-delta-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 3px;
+}
+
+.ac-delta-strip:empty {
+  display: none;
+}
+
+/* Detail Spec Groups (Zero inner 1px lines, pure 28px row-gap) */
 .ac-spec-group {
   padding: 0;
   border-top: 0;
@@ -948,7 +1138,7 @@ a {
   color: var(--ink-secondary);
 }
 
-/* Benchmark Bars (4px pill track #E8E8ED, #1D1D1F A / #0071E3 B) */
+/* Benchmark Bars (Winner=#0071E3, Loser=#C7C7CC, Tie=#86868B) */
 .ac-bench-col {
   min-width: 0;
   display: flex;
@@ -959,7 +1149,8 @@ a {
 .ac-bench-head {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
 }
 
 .ac-bench-score {
@@ -970,13 +1161,7 @@ a {
   color: var(--ink-primary);
 }
 
-.ac-win-tag {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink-primary);
-}
-
-.ac-win-tag.is-b {
+.ac-bench-score.is-winner {
   color: var(--accent-blue);
 }
 
@@ -992,15 +1177,19 @@ a {
 .ac-bar-fill {
   height: 100%;
   border-radius: 999px;
-  transition: width 320ms var(--ease-apple);
+  transition: width 320ms var(--ease-apple), background-color 200ms var(--ease-ui);
 }
 
-.ac-bar-fill.is-a {
-  background: var(--ink-primary);
-}
-
-.ac-bar-fill.is-b {
+.ac-bar-fill.is-winner {
   background: var(--accent-blue);
+}
+
+.ac-bar-fill.is-loser {
+  background: var(--bar-loser);
+}
+
+.ac-bar-fill.is-tie {
+  background: var(--bar-tie);
 }
 
 .ac-bench-src {
@@ -1009,7 +1198,7 @@ a {
 }
 
 /* ============================================================================
-   7. FOOTER & UNDERSTATED KREAM LINKS (NO GIANT BLACK CTA)
+   7. FOOTER & DUAL EXTERNAL LINKS (DANAWA + KREAM)
    ============================================================================ */
 .ac-footer {
   border-top: 1px solid var(--rule);
@@ -1017,6 +1206,12 @@ a {
   display: flex;
   flex-direction: column;
   gap: 20px;
+}
+
+.ac-ext-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
 }
 
 .ac-kream-link {
@@ -1083,35 +1278,55 @@ a {
 }
 
 /* ============================================================================
-   9. MOBILE RESPONSIVE (<= 734px: APPLE 2-COLUMN SIDE-BY-SIDE PRESERVED)
+   9. MOBILE RESPONSIVE (<= 734px: APPLE 2-COLUMN COMPARE PRESERVED)
    ============================================================================ */
 @media (max-width: 734px) {
   .ac-container {
     padding: 0 16px;
   }
 
-  .ac-home-inputs,
-  .ac-reselect-form {
-    grid-template-columns: 1fr;
-    gap: 8px;
-  }
-
-  .ac-home-vs {
-    display: none;
-  }
-
-  .ac-home-submit {
-    width: 100%;
-  }
-
-  .ac-home-presets {
+  .ac-home-single-bar {
     flex-direction: column;
-    align-items: center;
-    gap: 8px;
+    align-items: stretch;
+  }
+
+  .ac-home-submit.is-hero {
+    width: 100%;
+    height: 48px;
+  }
+
+  .ac-home-compare-links {
+    flex-direction: column;
+    gap: 6px;
   }
 
   .ac-main {
     padding: 24px 0 56px;
+  }
+
+  .ac-solo-header-main {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
+  }
+
+  .ac-add-compare-btn {
+    width: 100%;
+  }
+
+  .ac-solo-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 22px 16px;
+  }
+
+  .ac-solo-bench-grid {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+
+  .ac-solo-row {
+    grid-template-columns: 1fr;
+    gap: 4px;
   }
 
   /* Apple Mobile Compare maintains 2-column side-by-side alignment */
@@ -1119,9 +1334,34 @@ a {
     column-gap: 16px;
   }
 
+  .ac-head-meta {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+
+  .ac-head-tag,
+  .ac-inline-link,
+  .ac-close-compare-btn {
+    white-space: nowrap;
+    font-size: 11.5px;
+  }
+
+  .ac-head-actions {
+    gap: 6px;
+  }
+
+  .ac-close-compare-btn {
+    height: 22px;
+    padding: 0 7px;
+  }
+
   .ac-device-title {
     font-size: 17px;
     line-height: 1.24;
+  }
+
+  .ac-device-title.is-solo {
+    font-size: 22px;
   }
 
   .ac-select {
@@ -1134,7 +1374,7 @@ a {
   }
 
   .ac-sticky-title {
-    font-size: 14px;
+    font-size: 13.5px;
   }
 
   .ac-sticky-trim {
@@ -1163,25 +1403,29 @@ a {
   }
 
   .ac-stage-band {
-    margin-bottom: 32px;
+    margin-bottom: 24px;
   }
 
   .ac-section {
     padding: 30px 0 34px;
+    row-gap: 22px;
   }
 
   .ac-section-title {
-    margin-bottom: 22px;
     font-size: 20px;
   }
 
   .ac-big-num {
-    font-size: clamp(24px, 6.4vw, 32px);
-    gap: 4px 6px;
+    font-size: clamp(22px, 6vw, 30px);
+    gap: 3px 6px;
   }
 
-  .ac-win-mult {
-    font-size: 14px;
+  .ac-win-delta {
+    font-size: 12px;
+  }
+
+  .ac-tie-badge {
+    font-size: 11.5px;
   }
 
   .ac-callout-sub {
@@ -1193,7 +1437,8 @@ a {
   }
 
   .ac-spec-val,
-  .ac-inspect-title {
+  .ac-inspect-title,
+  .ac-solo-dd {
     font-size: 14px;
   }
 

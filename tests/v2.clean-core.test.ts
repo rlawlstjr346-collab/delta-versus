@@ -6,9 +6,11 @@ import {
   buildInspectionPoints,
   getCategoryBenchmarkCeilings,
   getDefaultComparePeer,
+  getSuggestedCompareRivals,
   MASTER_CATALOG,
   matchCatalogDevice,
 } from "@/lib/catalog";
+import { compareNumericMetric, extractBandwidthGbps, extractChargingWatts } from "@/lib/diff";
 import { resolveDeviceQuery } from "@/lib/resolver";
 import {
   buildSpace3DScene,
@@ -277,5 +279,86 @@ describe("DELTA. V2 클린 코어 무결성 전수 검증", () => {
     const ceil = getCategoryBenchmarkCeilings("mac");
     expect(proM4.device.trims[0].benchmarks.cbR23MultiOrGb6Multi / ceil.multi).toBeLessThan(0.8);
     expect(airM1.device.trims[0].benchmarks.cbR23MultiOrGb6Multi / ceil.multi).toBeLessThan(0.5);
+  });
+
+  it("9) V2.3 diff.ts 수치 증감(+/-)·역방향 무게 판정·동률 중립 처리 및 범용 홈·1인 단독 상세 스펙 구조를 검증한다", () => {
+    // Higher-is-better: Multi-core, Brightness, Battery, RAM, Hz, Bandwidth
+    const multiDiff = compareNumericMetric(14850, 13800, { higherIsBetter: true });
+    expect(multiDiff.winner).toBe("a");
+    expect(multiDiff.aBetter).toBe(true);
+    expect(multiDiff.bBetter).toBe(false);
+    expect(multiDiff.winnerBadge).toBe("+1,050 (+7.6%)");
+
+    const singleDiff = compareNumericMetric(2650, 3780, { higherIsBetter: true });
+    expect(singleDiff.winner).toBe("b");
+    expect(singleDiff.bBetter).toBe(true);
+    expect(singleDiff.winnerBadge).toBe("+1,130 (+42.6%)");
+
+    const nitsDiff = compareNumericMetric(600, 412, { higherIsBetter: true, unit: "nits", spaceBeforeUnit: true });
+    expect(nitsDiff.aBetter).toBe(true);
+    expect(nitsDiff.winnerBadge).toBe("+188 nits (+45.6%)");
+
+    const hzDiff = compareNumericMetric(120, 60, {
+      higherIsBetter: true,
+      unit: "Hz",
+      suffix: "주사율",
+      useMultiplierOnExactMultiple: true,
+    });
+    expect(hzDiff.aBetter).toBe(true);
+    expect(hzDiff.winnerBadge).toBe("+60Hz (2배 주사율)");
+
+    const ramDiff = compareNumericMetric(16, 32, {
+      higherIsBetter: true,
+      unit: "GB",
+      suffix: "용량",
+      useMultiplierOnExactMultiple: true,
+    });
+    expect(ramDiff.bBetter).toBe(true);
+    expect(ramDiff.winnerBadge).toBe("+16GB (2배 용량)");
+
+    const batDiff = compareNumericMetric(70, 72.4, { higherIsBetter: true, unit: "Wh", spaceBeforeUnit: true });
+    expect(batDiff.bBetter).toBe(true);
+    expect(batDiff.winnerBadge).toBe("+2.4 Wh (+3.4%)");
+
+    // Lower-is-better (reverse winner): Weight & GPU TDP
+    const weightDiff = compareNumericMetric(1600, 1550, {
+      higherIsBetter: false,
+      unit: "g",
+      suffix: "가벼움",
+    });
+    expect(weightDiff.winner).toBe("b");
+    expect(weightDiff.aBetter).toBe(false);
+    expect(weightDiff.bBetter).toBe(true);
+    expect(weightDiff.winnerBadge).toBe("-50g (-3.1% 가벼움)");
+
+    // Exact Tie: BOTH sides neutral
+    const tieDiff = compareNumericMetric(1000, 1000, { higherIsBetter: true, unit: "nits", spaceBeforeUnit: true });
+    expect(tieDiff.winner).toBe("tie");
+    expect(tieDiff.aBetter).toBe(false);
+    expect(tieDiff.bBetter).toBe(false);
+    expect(tieDiff.isTie).toBe(true);
+    expect(tieDiff.winnerBadge).toBeNull();
+    expect(tieDiff.tieLabel).toBe("동일");
+
+    // Extractors & rivals
+    expect(extractBandwidthGbps("LPDDR5 통합 메모리 (200GB/s)")).toBe(200);
+    expect(extractChargingWatts("MagSafe 3 · USB-C PD 96W")).toBe(96);
+    const m4 = matchCatalogDevice("맥북프로 m4")!;
+    expect(getSuggestedCompareRivals(m4.device, 4).length).toBe(4);
+
+    // Home general-tech copy, single search bar, solo `?q=` flow & native sticky header (zero position: fixed)
+    const root = process.cwd();
+    const wb = fs.readFileSync(path.join(root, "components/RefurbWorkbench.tsx"), "utf8");
+    const css = fs.readFileSync(path.join(root, "app/globals.css"), "utf8");
+    expect(wb).not.toContain("리퍼비시 기기, 스펙으로");
+    expect(wb).toContain("테크 기기 성능, 실측 데이터로 정확히 읽다.");
+    expect(wb).toContain("home-search-input");
+    expect(wb).toContain("+ 비교 기기 추가");
+    expect(wb).toContain("× 비교 닫기");
+    expect(wb).toContain("하드웨어 · 중고 체크포인트");
+    expect(wb).toContain("다나와 최저가 · 상세정보");
+    expect(wb).not.toContain("getDefaultComparePeer(");
+    expect(css).toContain("position: sticky;");
+    expect(css).not.toContain("position: fixed;");
   });
 });

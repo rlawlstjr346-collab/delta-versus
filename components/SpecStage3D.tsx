@@ -246,11 +246,15 @@ export function SpecStage3D({
     const secondaryProj = projected.find((p) => p.node.role === "secondary") ?? null;
 
     // 6. Subtle vertical drop stems to y = 0 floor
+    const soloPrimaryBlue = !secondaryProj;
     for (const p of [primaryProj, secondaryProj]) {
       if (!p) continue;
       ctx.save();
       ctx.setLineDash([3, 3]);
-      ctx.strokeStyle = p.node.role === "secondary" ? "rgba(0, 113, 227, 0.34)" : "rgba(29, 29, 31, 0.25)";
+      ctx.strokeStyle =
+        p.node.role === "secondary" || soloPrimaryBlue
+          ? "rgba(0, 113, 227, 0.34)"
+          : "rgba(29, 29, 31, 0.25)";
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(p.sx, p.sy);
@@ -306,7 +310,9 @@ export function SpecStage3D({
       ctx.beginPath();
       ctx.arc(item.sx, item.sy, radius, 0, Math.PI * 2);
       ctx.fillStyle = isPrimary
-        ? "#1D1D1F"
+        ? soloPrimaryBlue
+          ? "#0071E3"
+          : "#1D1D1F"
         : isSecondary
         ? "#0071E3"
         : isHovered
@@ -355,7 +361,7 @@ export function SpecStage3D({
       }
 
       placedRects.push(chosen);
-      ctx.fillStyle = isPrimary ? "#1D1D1F" : "#0071E3";
+      ctx.fillStyle = isPrimary && !soloPrimaryBlue ? "#1D1D1F" : "#0071E3";
       ctx.beginPath();
       ctx.roundRect(chosen.x1, chosen.y1, pillW, pillH, 999);
       ctx.fill();
@@ -710,19 +716,19 @@ export function SpecStage3D({
 
       <div className="ac-stage-foot">
         <div className="ac-legend">
-          <span className="ac-legend-item">
-            <i className="ac-dot is-a" aria-hidden="true" />
-            {primary.shortName}
+          <span className={`ac-legend-item ${!secondary ? "is-b" : ""}`}>
+            <i className={`ac-dot ${!secondary ? "is-b" : "is-a"}`} aria-hidden="true" />
+            {secondary ? `A · ${primary.shortName}` : primary.shortName}
           </span>
           {secondary && (
             <span className="ac-legend-item is-b">
               <i className="ac-dot is-b" aria-hidden="true" />
-              {secondary.shortName}
+              B · {secondary.shortName}
             </span>
           )}
           <span className="ac-legend-item is-peer">
             <i className="ac-dot is-peer" aria-hidden="true" />
-            동급 기준 기기 ({peerCount})
+            동급 기준 기기 ({peerCount}) · 도트 클릭 시 1:1 비교
           </span>
         </div>
 

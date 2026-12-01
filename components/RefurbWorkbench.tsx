@@ -3,16 +3,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   buildCatalogSuggestions,
+  buildDanawaSearchUrl,
   buildInspectionPoints,
   buildKreamSearchUrl,
   getCatalogDeviceBySlug,
   getCategoryBenchmarkCeilings,
-  getDefaultComparePeer,
+  getSuggestedCompareRivals,
   inspectQueryIdentity,
   matchCatalogDevice,
   searchCatalogAutocomplete,
 } from "@/lib/catalog";
-import { computeRatioBadge } from "@/lib/space3d";
+import {
+  compareNumericMetric,
+  extractBandwidthGbps,
+  extractChargingWatts,
+  type NumericDiffResult,
+} from "@/lib/diff";
 import type { DeviceSpec, DeviceTrim, ResolveResult } from "@/lib/types";
 import { SpecStage3D } from "./SpecStage3D";
 
@@ -20,27 +26,28 @@ interface RefurbWorkbenchProps {
   initialEmbed?: boolean;
 }
 
-const DEFAULT_EMBED_A = getCatalogDeviceBySlug("macbook-air-13-m1")!;
-const DEFAULT_EMBED_B = getCatalogDeviceBySlug("macbook-pro-14-m4")!;
+const DEFAULT_EMBED_A = getCatalogDeviceBySlug("macbook-pro-14-m4")!;
 
-const HOME_PRESETS: Array<{ label: string; a: string; b: string }> = [
+const HOME_SOLO_PILLS: Array<{ label: string; q: string }> = [
+  { label: "MacBook Pro 14 M4", q: "Apple MacBook Pro 14 (M4, 2024)" },
+  { label: "Galaxy S25 Ultra", q: "Samsung Galaxy S25 Ultra" },
+  { label: "ThinkPad P16v Gen 2", q: "Lenovo ThinkPad P16v Gen 2" },
+  { label: "GeForce RTX 5080", q: "NVIDIA GeForce RTX 5080" },
+];
+
+const HOME_COMPARE_LINKS: Array<{ label: string; a: string; b: string }> = [
   {
-    label: "MacBook Air M1 vs MacBook Pro 14 M4",
-    a: "Apple MacBook Air 13 (M1, 2020)",
+    label: "MacBook Pro M2 Pro vs M4",
+    a: "Apple MacBook Pro 14 (M2 Pro, 2023)",
     b: "Apple MacBook Pro 14 (M4, 2024)",
   },
   {
-    label: "ThinkPad T480 vs ThinkPad T14 Gen 5",
-    a: "Lenovo ThinkPad T480",
-    b: "Lenovo ThinkPad T14 Gen 5",
+    label: "MacBook Air M1 vs M4",
+    a: "Apple MacBook Air 13 (M1, 2020)",
+    b: "Apple MacBook Air 13 (M4, 2025)",
   },
   {
-    label: "ThinkPad P14s Gen 5 vs ThinkPad P16v Gen 2",
-    a: "Lenovo ThinkPad P14s Gen 5 (Intel)",
-    b: "Lenovo ThinkPad P16v Gen 2",
-  },
-  {
-    label: "iPhone 13 Pro vs iPhone 16 Pro",
+    label: "iPhone 13 Pro vs 16 Pro",
     a: "Apple iPhone 13 Pro",
     b: "Apple iPhone 16 Pro",
   },
@@ -202,6 +209,7 @@ function fmtPanelGamutLine(device: DeviceSpec): string {
 }
 
 function fmtPortsSummary(device: DeviceSpec): string {
+  if (device.portsSummary) return device.portsSummary;
   const slug = device.slug;
   if (device.category === "gpu") {
     return /rtx-50/i.test(slug)
@@ -223,17 +231,28 @@ function fmtPortsSummary(device: DeviceSpec): string {
     if (/ally-x|legion-go|claw/i.test(slug)) return "USB4 / Thunderbolt 4 × 2 · microSD · 3.5mm 오디오";
     return "USB-C (DP Alt Mode) · microSD 슬롯 · 3.5mm 오디오";
   }
-  if (/macbook-air-13-m1/i.test(slug)) return "Thunderbolt / USB 4 × 2 · 3.5mm 오디오 잭";
-  if (/macbook-air/i.test(slug)) return "MagSafe 3 · Thunderbolt / USB 4 × 2 · 3.5mm 오디오 잭";
-  if (/macbook-pro/i.test(slug)) return "Thunderbolt 4/5 × 3 · HDMI 2.1 · SDXC · MagSafe 3 · 3.5mm";
-  if (/mac-mini/i.test(slug)) return "Thunderbolt 4/5 · USB-C · HDMI · 기가비트 이더넷 · 3.5mm";
-  if (/mac-studio/i.test(slug)) return "Thunderbolt 4/5 × 4~6 · USB-A × 2 · HDMI · 10Gb 이더넷 · SDXC";
-  if (/thinkpad-t480/i.test(slug)) return "Thunderbolt 3 · USB-C · USB-A × 2 · HDMI · RJ-45 LAN · SD";
-  if (/thinkpad-p14s|thinkpad-p16v|thinkpad-t14/i.test(slug)) {
-    return "Thunderbolt 4 × 2 · USB-A × 2 · HDMI 2.1 · RJ-45 LAN · 3.5mm";
-  }
-  if (/thinkpad-x1/i.test(slug)) return "Thunderbolt 4 × 2 · USB-A × 2 · HDMI 2.1 · 3.5mm";
   return "Thunderbolt 4 / USB4 × 2 · USB-A · HDMI 2.1 · 3.5mm 오디오";
+}
+
+function barToneClass(side: "a" | "b", diff: NumericDiffResult | null): string {
+  if (!diff) return "is-winner";
+  if (diff.isTie) return "is-tie";
+  const won = side === "a" ? diff.aBetter : diff.bBetter;
+  return won ? "is-winner" : "is-loser";
+}
+
+function renderDeltaBadge(side: "a" | "b", diff: NumericDiffResult | null) {
+  if (!diff) return null;
+  if (diff.isTie) {
+    return <span className="ac-tie-badge">{diff.tieLabel}</span>;
+  }
+  const won = side === "a" ? diff.aBetter : diff.bBetter;
+  if (!won || !diff.winnerBadge) return null;
+  return (
+    <span className="ac-win-delta tabular" data-testid={`delta-win-${side}`}>
+      {diff.winnerBadge}
+    </span>
+  );
 }
 
 interface AutocompleteInputProps {
@@ -242,7 +261,7 @@ interface AutocompleteInputProps {
   ariaLabel: string;
   testId: string;
   autoFocus?: boolean;
-  compact?: boolean;
+  variant?: "hero" | "compact";
   onChange: (val: string) => void;
   onSelect: (query: string) => void;
   onSubmitEnter?: (query: string) => void;
@@ -254,7 +273,7 @@ function DeviceAutocompleteInput({
   ariaLabel,
   testId,
   autoFocus = false,
-  compact = false,
+  variant = "compact",
   onChange,
   onSelect,
   onSubmitEnter,
@@ -280,7 +299,7 @@ function DeviceAutocompleteInput({
   }, []);
 
   return (
-    <div ref={wrapRef} className={`ac-field ${compact ? "is-compact" : ""}`}>
+    <div ref={wrapRef} className={`ac-field ${variant === "hero" ? "is-hero" : "is-compact"}`}>
       <input
         type="text"
         className="ac-field-input"
@@ -365,34 +384,28 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
   const [embedMode, setEmbedMode] = useState(initialEmbed);
   const [viewMode, setViewMode] = useState<"home" | "sheet">(initialEmbed ? "sheet" : "home");
 
-  // Home & drawer search inputs
-  const [homeInputA, setHomeInputA] = useState("");
-  const [homeInputB, setHomeInputB] = useState("");
-  const [showReselect, setShowReselect] = useState(false);
+  // Home single search input
+  const [homeQuery, setHomeQuery] = useState("");
 
-  // Inline column device switcher states
+  // Sheet search / compare add states
+  const [showComparePicker, setShowComparePicker] = useState(false);
+  const [compareAddInput, setCompareAddInput] = useState("");
   const [editingSlot, setEditingSlot] = useState<"A" | "B" | null>(null);
   const [slotInput, setSlotInput] = useState("");
-  const [addBInput, setAddBInput] = useState("");
+  const [showTopSearch, setShowTopSearch] = useState(false);
+  const [topSearchInput, setTopSearchInput] = useState("");
 
-  // Resolved states
+  // Resolved states (Solo by default when only `?q=` is given — ZERO forced auto-pairing!)
   const [stateA, setStateA] = useState<ResolveResult | null>(
     initialEmbed
       ? { status: "found", source: "catalog", device: DEFAULT_EMBED_A, pinnedTrimId: DEFAULT_EMBED_A.trims[0].id }
       : null
   );
-  const [stateB, setStateB] = useState<ResolveResult | null>(
-    initialEmbed
-      ? { status: "found", source: "catalog", device: DEFAULT_EMBED_B, pinnedTrimId: DEFAULT_EMBED_B.trims[0].id }
-      : null
-  );
+  const [stateB, setStateB] = useState<ResolveResult | null>(null);
   const [trimIdA, setTrimIdA] = useState<string>(initialEmbed ? DEFAULT_EMBED_A.trims[0].id : "");
-  const [trimIdB, setTrimIdB] = useState<string>(initialEmbed ? DEFAULT_EMBED_B.trims[0].id : "");
+  const [trimIdB, setTrimIdB] = useState<string>("");
   const [loading, setLoading] = useState(false);
 
-  // Frosted 52px sticky bar visibility (activates once main header scrolls past viewport top)
-  const [stickyVisible, setStickyVisible] = useState(false);
-  const headerSentinelRef = useRef<HTMLDivElement | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
 
   // Embed iframe dynamic height sync (`DELTA_EMBED_HEIGHT`)
@@ -411,26 +424,6 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
     ro.observe(el);
     return () => ro.disconnect();
   }, [embedMode, stateA, stateB, trimIdA, trimIdB, loading]);
-
-  // IntersectionObserver for 52px frosted-glass sticky bar
-  useEffect(() => {
-    if (viewMode !== "sheet" || typeof IntersectionObserver === "undefined") {
-      setStickyVisible(false);
-      return;
-    }
-    const target = headerSentinelRef.current;
-    if (!target) return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        const entry = entries[0];
-        if (!entry) return;
-        setStickyVisible(!entry.isIntersecting && entry.boundingClientRect.top < 0);
-      },
-      { threshold: 0 }
-    );
-    io.observe(target);
-    return () => io.disconnect();
-  }, [viewMode, stateA, stateB]);
 
   const syncUrl = useCallback((qA: string, qB: string, replace = false) => {
     if (typeof window === "undefined") return;
@@ -454,9 +447,9 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
     setStateB(null);
     setTrimIdA("");
     setTrimIdB("");
-    setShowReselect(false);
+    setShowComparePicker(false);
+    setShowTopSearch(false);
     setEditingSlot(null);
-    setStickyVisible(false);
     syncUrl("", "", false);
   }, [syncUrl]);
 
@@ -507,7 +500,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
   }, []);
 
   const runLookup = useCallback(
-    async (rawA: string, rawB: string, opts: { skipPush?: boolean; allowSolo?: boolean } = {}) => {
+    async (rawA: string, rawB: string, opts: { skipPush?: boolean } = {}) => {
       const qA = rawA.trim();
       const qB = rawB.trim();
       if (!qA && !qB) return;
@@ -516,37 +509,25 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
       const finalB = qA ? qB : "";
 
       setViewMode("sheet");
-      setShowReselect(false);
+      setShowComparePicker(false);
+      setShowTopSearch(false);
       setEditingSlot(null);
-      setAddBInput("");
+      setCompareAddInput("");
       if (!opts.skipPush) syncUrl(finalA, finalB, false);
 
-      // 0ms instant catalog hit (auto-pair same-category peer when entering with single `?q=`)
+      // 0ms instant catalog hit — NEVER auto-pairs a second device when `finalB` is empty!
       const hitA = matchCatalogDevice(finalA);
       const hitB = finalB ? matchCatalogDevice(finalB) : null;
       if (hitA && (!finalB || hitB)) {
         setStateA({ status: "found", source: "catalog", device: hitA.device, pinnedTrimId: hitA.pinnedTrimId });
         setTrimIdA(hitA.pinnedTrimId);
-        setHomeInputA(hitA.device.canonicalName);
 
         if (hitB) {
           setStateB({ status: "found", source: "catalog", device: hitB.device, pinnedTrimId: hitB.pinnedTrimId });
           setTrimIdB(hitB.pinnedTrimId);
-          setHomeInputB(hitB.device.canonicalName);
-        } else if (!opts.allowSolo) {
-          const autoPeer = getDefaultComparePeer(hitA.device);
-          setStateB({
-            status: "found",
-            source: "catalog",
-            device: autoPeer,
-            pinnedTrimId: autoPeer.trims[0].id,
-          });
-          setTrimIdB(autoPeer.trims[0].id);
-          setHomeInputB(autoPeer.canonicalName);
         } else {
           setStateB(null);
           setTrimIdB("");
-          setHomeInputB("");
         }
         setLoading(false);
         return;
@@ -561,29 +542,12 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
         setStateA(resA);
         if (resA.status === "found") {
           setTrimIdA(resA.pinnedTrimId);
-          setHomeInputA(resA.device.canonicalName);
         }
-
-        if (resB) {
-          setStateB(resB);
-          if (resB.status === "found") {
-            setTrimIdB(resB.pinnedTrimId);
-            setHomeInputB(resB.device.canonicalName);
-          }
-        } else if (!opts.allowSolo && resA.status === "found") {
-          const autoPeer = getDefaultComparePeer(resA.device);
-          setStateB({
-            status: "found",
-            source: "catalog",
-            device: autoPeer,
-            pinnedTrimId: autoPeer.trims[0].id,
-          });
-          setTrimIdB(autoPeer.trims[0].id);
-          setHomeInputB(autoPeer.canonicalName);
-        } else {
-          setStateB(null);
+        setStateB(resB);
+        if (resB && resB.status === "found") {
+          setTrimIdB(resB.pinnedTrimId);
+        } else if (!resB) {
           setTrimIdB("");
-          setHomeInputB("");
         }
       } finally {
         setLoading(false);
@@ -592,7 +556,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
     [resolveSingle, syncUrl]
   );
 
-  // Sync URL query params on mount & browser back/forward
+  // Read URL params (`?q=`, `?a=&b=`, `?embed=1`) on mount & popstate
   useEffect(() => {
     const readUrl = () => {
       const params = new URLSearchParams(window.location.search);
@@ -636,26 +600,12 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
 
   const inspectionA = useMemo(() => (deviceA && trimA ? buildInspectionPoints(deviceA, trimA) : []), [deviceA, trimA]);
   const inspectionB = useMemo(() => (deviceB && trimB ? buildInspectionPoints(deviceB, trimB) : []), [deviceB, trimB]);
+  const rivalSuggestions = useMemo(
+    () => (deviceA ? getSuggestedCompareRivals(deviceA, 4) : []),
+    [deviceA]
+  );
 
-  // Benchmark ratios & bar widths
-  const singleRatio = useMemo(() => {
-    if (!trimA || !trimB || trimA.benchmarks.gb6Single <= 0 || trimB.benchmarks.gb6Single <= 0) return null;
-    return computeRatioBadge(trimA.benchmarks.gb6Single, trimB.benchmarks.gb6Single, true);
-  }, [trimA, trimB]);
-
-  const multiRatio = useMemo(() => {
-    if (!trimA || !trimB) return null;
-    if (trimA.benchmarks.multiMetricKind !== trimB.benchmarks.multiMetricKind) return null;
-    return computeRatioBadge(trimA.benchmarks.cbR23MultiOrGb6Multi, trimB.benchmarks.cbR23MultiOrGb6Multi, true);
-  }, [trimA, trimB]);
-
-  const gpuRatio = useMemo(() => {
-    if (!deviceA || !deviceB || !trimA || !trimB) return null;
-    const aCal = calibratedGpuForCategory(trimA, deviceA.category);
-    const bCal = calibratedGpuForCategory(trimB, deviceB.category);
-    return computeRatioBadge(aCal, bCal, true);
-  }, [deviceA, deviceB, trimA, trimB]);
-
+  // Category benchmark ceilings for proportional gauge bars
   const benchCeilings = useMemo(() => {
     if (!deviceA || !trimA) return { single: 1, multi: 1, gpu: 1 };
     const catCeil = getCategoryBenchmarkCeilings(deviceA.category);
@@ -672,6 +622,127 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
     };
   }, [deviceA, deviceB, trimA, trimB]);
 
+  // Comprehensive Quantitative Diffs (Strict Winner-Only Blue Law via lib/diff.ts)
+  const diffs = useMemo(() => {
+    if (!isCompare || !deviceA || !deviceB || !trimA || !trimB) return null;
+
+    const single = compareNumericMetric(trimA.benchmarks.gb6Single, trimB.benchmarks.gb6Single, {
+      higherIsBetter: true,
+    });
+
+    const multiSameKind = trimA.benchmarks.multiMetricKind === trimB.benchmarks.multiMetricKind;
+    const multi = multiSameKind
+      ? compareNumericMetric(trimA.benchmarks.cbR23MultiOrGb6Multi, trimB.benchmarks.cbR23MultiOrGb6Multi, {
+          higherIsBetter: true,
+        })
+      : null;
+
+    const gpuSameKind = trimA.benchmarks.gpuMetricKind === trimB.benchmarks.gpuMetricKind;
+    const gpu = gpuSameKind
+      ? compareNumericMetric(trimA.benchmarks.gpu3dMarkOrMetal, trimB.benchmarks.gpu3dMarkOrMetal, {
+          higherIsBetter: true,
+        })
+      : compareNumericMetric(
+          calibratedGpuForCategory(trimA, deviceA.category),
+          calibratedGpuForCategory(trimB, deviceB.category),
+          { higherIsBetter: true }
+        );
+
+    const brightness =
+      deviceA.category === "gpu" && deviceB.category === "gpu"
+        ? gpu
+        : compareNumericMetric(deviceA.display.brightnessNits, deviceB.display.brightnessNits, {
+            higherIsBetter: true,
+            unit: "nits",
+            spaceBeforeUnit: true,
+          });
+
+    // Weight & GPU TDP: LOWER IS BETTER (reverse winner!)
+    const weightOrTdp =
+      deviceA.category === "gpu" && deviceB.category === "gpu"
+        ? compareNumericMetric(deviceA.battery.capacityWhOrMah, deviceB.battery.capacityWhOrMah, {
+            higherIsBetter: false,
+            unit: "W",
+            suffix: "저전력",
+          })
+        : compareNumericMetric(deviceA.weightGrams, deviceB.weightGrams, {
+            higherIsBetter: false,
+            unit: "g",
+            suffix: "가벼움",
+          });
+
+    // Battery capacity (Wh/mAh) or GPU VRAM (GB): HIGHER IS BETTER
+    const batteryOrVram =
+      deviceA.category === "gpu" && deviceB.category === "gpu"
+        ? compareNumericMetric(trimA.ramGb, trimB.ramGb, {
+            higherIsBetter: true,
+            unit: "GB",
+            suffix: "용량",
+            useMultiplierOnExactMultiple: true,
+          })
+        : deviceA.battery.unit === deviceB.battery.unit
+        ? compareNumericMetric(deviceA.battery.capacityWhOrMah, deviceB.battery.capacityWhOrMah, {
+            higherIsBetter: true,
+            unit: deviceA.battery.unit,
+            spaceBeforeUnit: true,
+          })
+        : null;
+
+    const ram = compareNumericMetric(trimA.ramGb, trimB.ramGb, {
+      higherIsBetter: true,
+      unit: "GB",
+      suffix: "용량",
+      useMultiplierOnExactMultiple: true,
+    });
+
+    const storage = compareNumericMetric(trimA.storageGb, trimB.storageGb, {
+      higherIsBetter: true,
+      unit: "GB",
+      suffix: "용량",
+      useMultiplierOnExactMultiple: true,
+    });
+
+    const bandwidth = compareNumericMetric(
+      extractBandwidthGbps(deviceA.ramSpec.standard),
+      extractBandwidthGbps(deviceB.ramSpec.standard),
+      { higherIsBetter: true, unit: "GB/s" }
+    );
+
+    const screenSize = compareNumericMetric(deviceA.display.sizeInch, deviceB.display.sizeInch, {
+      higherIsBetter: true,
+      unit: "형",
+      tolerance: 0.05,
+    });
+
+    const refreshHz = compareNumericMetric(deviceA.display.refreshHz, deviceB.display.refreshHz, {
+      higherIsBetter: true,
+      unit: "Hz",
+      suffix: "주사율",
+      useMultiplierOnExactMultiple: true,
+    });
+
+    const chargingW = compareNumericMetric(
+      extractChargingWatts(deviceA.battery.chargingSpec),
+      extractChargingWatts(deviceB.battery.chargingSpec),
+      { higherIsBetter: true, unit: "W" }
+    );
+
+    return {
+      single,
+      multi,
+      gpu,
+      brightness,
+      weightOrTdp,
+      batteryOrVram,
+      ram,
+      storage,
+      bandwidth,
+      screenSize,
+      refreshHz,
+      chargingW,
+    };
+  }, [isCompare, deviceA, deviceB, trimA, trimB]);
+
   const allSources = useMemo(() => {
     const set = new Set<string>();
     deviceA?.sources.forEach((s) => set.add(s));
@@ -680,7 +751,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
   }, [deviceA, deviceB]);
 
   // ============================================================================
-  // VIEW 1: PURE APPLE x GEM.APP CENTERED SEARCH HOME (`/`)
+  // VIEW 1: GENERAL TECH SINGLE-SEARCH HOME LAUNCHER (`/`)
   // ============================================================================
   if (viewMode === "home" && !embedMode) {
     return (
@@ -690,56 +761,62 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
             DELTA<span className="ac-wordmark-dot">.</span>
           </div>
 
-          <h1 className="ac-home-title">리퍼비시 기기, 스펙으로 정확히 비교하기.</h1>
+          <h1 className="ac-home-title" data-testid="ac-home-title">
+            테크 기기 성능, 실측 데이터로 정확히 읽다.
+          </h1>
           <p className="ac-home-sub">
-            모델명만 입력하면 실측 벤치마크·3D 체급·핵심 검수 포인트를 나란히 대조합니다.
+            모델명 하나로 공인 벤치마크 · 3D 체급 포지션 · 세부 하드웨어 제원을 한눈에 확인하고 원하는 기기와 1:1로 대조하세요.
           </p>
 
           <form
-            className="ac-home-form"
+            className="ac-home-single-form"
             onSubmit={(e) => {
               e.preventDefault();
-              void runLookup(homeInputA, homeInputB);
+              void runLookup(homeQuery, "");
             }}
           >
-            <div className="ac-home-inputs">
+            <div className="ac-home-single-bar">
               <DeviceAutocompleteInput
-                value={homeInputA}
-                placeholder="기기 A 검색 (예: 맥북 에어 M1)"
-                ariaLabel="기기 A 검색"
-                testId="home-input-a"
-                onChange={setHomeInputA}
-                onSelect={(val) => setHomeInputA(val)}
+                value={homeQuery}
+                placeholder="기기 모델명 검색 (예: MacBook Pro 14 M4, RTX 5080, ThinkPad T14, 아이폰 16 Pro)"
+                ariaLabel="테크 기기 모델명 검색"
+                testId="home-search-input"
+                variant="hero"
+                onChange={setHomeQuery}
+                onSelect={(val) => {
+                  setHomeQuery(val);
+                  void runLookup(val, "");
+                }}
                 onSubmitEnter={(val) => {
-                  const nextA = val || homeInputA;
-                  setHomeInputA(nextA);
-                  void runLookup(nextA, homeInputB);
+                  const target = val || homeQuery;
+                  setHomeQuery(target);
+                  void runLookup(target, "");
                 }}
               />
-              <span className="ac-home-vs" aria-hidden="true">
-                vs
-              </span>
-              <DeviceAutocompleteInput
-                value={homeInputB}
-                placeholder="기기 B 검색 (예: 맥북 프로 M4)"
-                ariaLabel="기기 B 검색"
-                testId="home-input-b"
-                onChange={setHomeInputB}
-                onSelect={(val) => setHomeInputB(val)}
-                onSubmitEnter={(val) => {
-                  const nextB = val || homeInputB;
-                  setHomeInputB(nextB);
-                  void runLookup(homeInputA, nextB);
-                }}
-              />
-              <button type="submit" className="ac-home-submit" data-testid="home-compare-btn">
-                비교하기
+              <button type="submit" className="ac-home-submit is-hero" data-testid="home-submit-btn">
+                스펙 보기
               </button>
             </div>
           </form>
 
-          <nav className="ac-home-presets" aria-label="추천 기기 비교">
-            {HOME_PRESETS.map((p) => (
+          {/* Row 1: 4 Popular Solo Spec Pills */}
+          <div className="ac-home-pills" aria-label="인기 기기 단독 스펙 바로가기">
+            {HOME_SOLO_PILLS.map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                className="ac-solo-pill"
+                onClick={() => void runLookup(item.q, "")}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+
+          {/* Row 2: Representative 1:1 Compare Text Links */}
+          <nav className="ac-home-compare-links" aria-label="대표 1:1 비교 바로보기">
+            <span className="ac-home-compare-kicker">대표 1:1 비교 바로보기:</span>
+            {HOME_COMPARE_LINKS.map((p) => (
               <button
                 key={p.label}
                 type="button"
@@ -756,7 +833,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
   }
 
   // ============================================================================
-  // VIEW 2: APPLE COMPARE 980px SINGLE VERTICAL SHEET
+  // VIEW 2: 980px DETAIL SPEC VIEW (SOLO `?q=` OR 1:1 COMPARE `?a=&b=`)
   // ============================================================================
   const ramA = deviceA && trimA ? fmtRamExpand(deviceA, trimA) : null;
   const ramB = deviceB && trimB ? fmtRamExpand(deviceB, trimB) : null;
@@ -772,6 +849,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
       ref={shellRef}
       className={`ac-sheet-shell ${embedMode ? "is-embed" : ""}`}
       data-embed={embedMode ? "true" : "false"}
+      data-mode={isCompare ? "compare" : "solo"}
       data-testid="ac-compare-sheet"
     >
       {/* 1. THIN TOP NAVIGATION (44px, hidden in /embed) */}
@@ -784,86 +862,49 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
             <button
               type="button"
               className="ac-topnav-action"
-              onClick={() => setShowReselect((prev) => !prev)}
+              onClick={() => {
+                setShowTopSearch((prev) => !prev);
+                setTopSearchInput("");
+              }}
               data-testid="ac-reselect-toggle"
             >
-              {showReselect ? "닫기" : "기기 다시 선택"}
+              {showTopSearch ? "닫기" : "다른 기기 검색"}
             </button>
           </div>
           {loading && <div className="ac-loading-line" role="progressbar" aria-label="기기 정보 조회 중" />}
         </header>
       )}
 
-      {/* Optional Inline Reselect Drawer */}
-      {!embedMode && showReselect && (
+      {/* Optional Top Quick Search Drawer */}
+      {!embedMode && showTopSearch && (
         <div className="ac-reselect-drawer">
           <form
-            className="ac-container ac-reselect-form"
+            className="ac-container ac-top-search-form"
             onSubmit={(e) => {
               e.preventDefault();
-              void runLookup(homeInputA, homeInputB);
+              void runLookup(topSearchInput, "");
             }}
           >
             <DeviceAutocompleteInput
-              value={homeInputA}
-              placeholder="기기 A 모델명"
-              ariaLabel="기기 A 다시 선택"
-              testId="reselect-input-a"
-              compact
-              onChange={setHomeInputA}
-              onSelect={(val) => setHomeInputA(val)}
-            />
-            <span className="ac-home-vs" aria-hidden="true">
-              vs
-            </span>
-            <DeviceAutocompleteInput
-              value={homeInputB}
-              placeholder="기기 B 모델명 (선택)"
-              ariaLabel="기기 B 다시 선택"
-              testId="reselect-input-b"
-              compact
-              onChange={setHomeInputB}
-              onSelect={(val) => setHomeInputB(val)}
+              value={topSearchInput}
+              placeholder="새 기기 모델명 입력 (단독 상세 스펙으로 이동)..."
+              ariaLabel="새 기기 검색"
+              testId="top-search-input"
+              autoFocus
+              onChange={setTopSearchInput}
+              onSelect={(val) => void runLookup(val, "")}
+              onSubmitEnter={(val) => {
+                if (val) void runLookup(val, "");
+              }}
             />
             <button type="submit" className="ac-home-submit is-compact">
-              비교하기
+              스펙 보기
             </button>
           </form>
         </div>
       )}
 
-      {/* 2. SCROLLED 52px FROSTED-GLASS STICKY COMPARE BAR */}
-      {!hasNotFound && deviceA && trimA && (
-        <div
-          className={`ac-sticky-bar ${stickyVisible ? "is-visible" : ""}`}
-          style={{
-            WebkitBackdropFilter: "saturate(180%) blur(20px)",
-            backdropFilter: "saturate(180%) blur(20px)",
-          }}
-          aria-hidden={!stickyVisible}
-          data-testid="ac-sticky-bar"
-        >
-          <div className="ac-container">
-            <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
-              <div className="ac-sticky-col">
-                <span className="ac-sticky-title">{deviceA.shortName}</span>
-                <span className="ac-sticky-trim tabular">{trimA.label}</span>
-              </div>
-              {isCompare && deviceB && trimB && (
-                <div className="ac-sticky-col">
-                  <span className="ac-sticky-title">
-                    <i className="ac-dot-inline is-b" aria-hidden="true" />
-                    {deviceB.shortName}
-                  </span>
-                  <span className="ac-sticky-trim tabular">{trimB.label}</span>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 3. MAIN 980px VERTICAL SHEET */}
+      {/* 2. MAIN 980px VERTICAL SHEET */}
       <main className="ac-main">
         <div className="ac-container">
           {hasNotFound ? (
@@ -888,7 +929,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                           data-testid="not-found-suggestion"
                           onClick={() => {
                             if (slot === "A") void runLookup(s.canonicalName, deviceB ? deviceB.canonicalName : "");
-                            else void runLookup(deviceA ? deviceA.canonicalName : homeInputA, s.canonicalName);
+                            else void runLookup(deviceA ? deviceA.canonicalName : "", s.canonicalName);
                           }}
                         >
                           {s.canonicalName} <span aria-hidden="true">›</span>
@@ -903,134 +944,30 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
             deviceA &&
             trimA && (
               <>
-                {/* A. TOP 2-COLUMN DEVICE HEADER & SINGLE <select> TRIM DROPDOWN */}
-                <div ref={headerSentinelRef} className="ac-header-block" data-testid="ac-device-header">
-                  <div className="ac-grid is-2col">
-                    {/* Column A */}
-                    <div className="ac-head-col">
-                      <div className="ac-head-meta">
-                        <span className="ac-head-tag">
-                          <i className="ac-dot-inline is-a" aria-hidden="true" />
-                          기준 기기
-                        </span>
-                        {!embedMode && (
-                          <button
-                            type="button"
-                            className="ac-inline-link"
-                            onClick={() => {
-                              setEditingSlot(editingSlot === "A" ? null : "A");
-                              setSlotInput("");
-                            }}
-                          >
-                            {editingSlot === "A" ? "취소" : "기기 변경 ›"}
-                          </button>
-                        )}
-                      </div>
-
-                      {editingSlot === "A" ? (
-                        <div className="ac-slot-editor">
-                          <DeviceAutocompleteInput
-                            value={slotInput}
-                            placeholder="새 기기 A 입력..."
-                            ariaLabel="기기 A 변경"
-                            testId="edit-slot-a"
-                            autoFocus
-                            compact
-                            onChange={setSlotInput}
-                            onSelect={(q) => void runLookup(q, deviceB ? deviceB.canonicalName : "")}
-                            onSubmitEnter={(q) => {
-                              if (q) void runLookup(q, deviceB ? deviceB.canonicalName : "");
-                            }}
-                          />
+                {/* ============================================================
+                    A. DEVICE HEADER (SOLO FULL-WIDTH OR 2-COL COMPARE)
+                   ============================================================ */}
+                {!isCompare ? (
+                  <div className="ac-solo-header" data-testid="ac-solo-header">
+                    <div className="ac-solo-header-main">
+                      <div className="ac-solo-title-col">
+                        <div className="ac-head-meta">
+                          <span className="ac-head-tag">
+                            {deviceA.brand} · {deviceA.releaseYear}년 출시
+                          </span>
                         </div>
-                      ) : (
-                        <h1 className="ac-device-title" data-testid="device-title-primary">
+                        <h1 className="ac-device-title is-solo" data-testid="device-title-primary">
                           {deviceA.canonicalName}
                         </h1>
-                      )}
-
-                      <div className="ac-select-wrap">
-                        <select
-                          className="ac-select tabular"
-                          aria-label={`${deviceA.canonicalName} 사양 선택`}
-                          value={trimA.id}
-                          onChange={(e) => setTrimIdA(e.target.value)}
-                          data-testid="select-trim-a"
-                        >
-                          {deviceA.trims.map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.label}
-                            </option>
-                          ))}
-                        </select>
-                        <svg className="ac-select-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                          <path d="M2.5 4.25L6 7.75L9.5 4.25" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
-                      </div>
-                    </div>
-
-                    {/* Column B (Compare Device OR Clean Add-Compare Input) */}
-                    {isCompare && deviceB && trimB ? (
-                      <div className="ac-head-col">
-                        <div className="ac-head-meta">
-                          <span className="ac-head-tag is-b">
-                            <i className="ac-dot-inline is-b" aria-hidden="true" />
-                            비교 기기
-                          </span>
-                          {!embedMode && (
-                            <div className="ac-head-actions">
-                              <button
-                                type="button"
-                                className="ac-inline-link"
-                                onClick={() => {
-                                  setEditingSlot(editingSlot === "B" ? null : "B");
-                                  setSlotInput("");
-                                }}
-                              >
-                                {editingSlot === "B" ? "취소" : "기기 변경 ›"}
-                              </button>
-                              <button
-                                type="button"
-                                className="ac-inline-muted"
-                                onClick={() => void runLookup(deviceA.canonicalName, "", { allowSolo: true })}
-                              >
-                                해제
-                              </button>
-                            </div>
-                          )}
-                        </div>
-
-                        {editingSlot === "B" ? (
-                          <div className="ac-slot-editor">
-                            <DeviceAutocompleteInput
-                              value={slotInput}
-                              placeholder="새 비교 기기 입력..."
-                              ariaLabel="비교 기기 변경"
-                              testId="edit-slot-b"
-                              autoFocus
-                              compact
-                              onChange={setSlotInput}
-                              onSelect={(q) => void runLookup(deviceA.canonicalName, q)}
-                              onSubmitEnter={(q) => {
-                                if (q) void runLookup(deviceA.canonicalName, q);
-                              }}
-                            />
-                          </div>
-                        ) : (
-                          <h2 className="ac-device-title" data-testid="device-title-secondary">
-                            {deviceB.canonicalName}
-                          </h2>
-                        )}
-
                         <div className="ac-select-wrap">
                           <select
                             className="ac-select tabular"
-                            aria-label={`${deviceB.canonicalName} 사양 선택`}
-                            value={trimB.id}
-                            onChange={(e) => setTrimIdB(e.target.value)}
-                            data-testid="select-trim-b"
+                            aria-label={`${deviceA.canonicalName} 사양 선택`}
+                            value={trimA.id}
+                            onChange={(e) => setTrimIdA(e.target.value)}
+                            data-testid="select-trim-a"
                           >
-                            {deviceB.trims.map((t) => (
+                            {deviceA.trims.map((t) => (
                               <option key={t.id} value={t.id}>
                                 {t.label}
                               </option>
@@ -1041,30 +978,196 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                           </svg>
                         </div>
                       </div>
-                    ) : (
-                      <div className="ac-head-col is-add-slot">
-                        <div className="ac-head-meta">
-                          <span className="ac-head-tag">비교 기기 추가</span>
+
+                      <div className="ac-solo-actions">
+                        <button
+                          type="button"
+                          className={`ac-add-compare-btn ${showComparePicker ? "is-open" : ""}`}
+                          onClick={() => setShowComparePicker((prev) => !prev)}
+                          data-testid="add-compare-btn"
+                        >
+                          {showComparePicker ? "닫기" : "+ 비교 기기 추가"}
+                        </button>
+                      </div>
+                    </div>
+
+                    {showComparePicker && (
+                      <div className="ac-compare-picker" data-testid="compare-picker-panel">
+                        <div className="ac-picker-input-row">
+                          <DeviceAutocompleteInput
+                            value={compareAddInput}
+                            placeholder="비교할 기기 모델명 검색 (예: MacBook Pro M2 Pro, Galaxy S25 Ultra)..."
+                            ariaLabel="비교 기기 추가 검색"
+                            testId="compare-picker-input"
+                            autoFocus
+                            onChange={setCompareAddInput}
+                            onSelect={(q) => void runLookup(deviceA.canonicalName, q)}
+                            onSubmitEnter={(q) => {
+                              if (q) void runLookup(deviceA.canonicalName, q);
+                            }}
+                          />
                         </div>
-                        <p className="ac-add-prompt">나란히 대조할 기기를 선택하세요</p>
-                        <DeviceAutocompleteInput
-                          value={addBInput}
-                          placeholder="+ 비교할 기기 선택 (예: 맥북 프로 M4)"
-                          ariaLabel="비교할 기기 선택"
-                          testId="add-compare-input"
-                          compact
-                          onChange={setAddBInput}
-                          onSelect={(q) => void runLookup(deviceA.canonicalName, q)}
-                          onSubmitEnter={(q) => {
-                            if (q) void runLookup(deviceA.canonicalName, q);
-                          }}
-                        />
+                        <div className="ac-picker-rivals">
+                          <span className="ac-picker-label">추천 비교 기기</span>
+                          <div className="ac-picker-chips">
+                            {rivalSuggestions.map((rival) => (
+                              <button
+                                key={rival.slug}
+                                type="button"
+                                className="ac-solo-pill is-sm"
+                                onClick={() => void runLookup(deviceA.canonicalName, rival.canonicalName)}
+                              >
+                                vs {rival.shortName}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
                       </div>
                     )}
                   </div>
-                </div>
+                ) : (
+                  <div className="ac-header-block" data-testid="ac-device-header">
+                    <div className="ac-grid is-2col">
+                      {/* Column A */}
+                      <div className="ac-head-col">
+                        <div className="ac-head-meta">
+                          <span className="ac-head-tag">
+                            <i className="ac-dot-inline is-a" aria-hidden="true" />
+                            기기 A
+                          </span>
+                          {!embedMode && (
+                            <button
+                              type="button"
+                              className="ac-inline-link"
+                              onClick={() => {
+                                setEditingSlot(editingSlot === "A" ? null : "A");
+                                setSlotInput("");
+                              }}
+                            >
+                              {editingSlot === "A" ? "취소" : "기기 변경 ›"}
+                            </button>
+                          )}
+                        </div>
 
-                {/* B. INLINE APPLE GALLERY #F5F5F7 3D SPATIAL STAGE */}
+                        {editingSlot === "A" ? (
+                          <div className="ac-slot-editor">
+                            <DeviceAutocompleteInput
+                              value={slotInput}
+                              placeholder="새 기기 A 입력..."
+                              ariaLabel="기기 A 변경"
+                              testId="edit-slot-a"
+                              autoFocus
+                              onChange={setSlotInput}
+                              onSelect={(q) => void runLookup(q, deviceB ? deviceB.canonicalName : "")}
+                              onSubmitEnter={(q) => {
+                                if (q) void runLookup(q, deviceB ? deviceB.canonicalName : "");
+                              }}
+                            />
+                          </div>
+                        ) : (
+                          <h1 className="ac-device-title" data-testid="device-title-primary">
+                            {deviceA.canonicalName}
+                          </h1>
+                        )}
+
+                        <div className="ac-select-wrap">
+                          <select
+                            className="ac-select tabular"
+                            aria-label={`${deviceA.canonicalName} 사양 선택`}
+                            value={trimA.id}
+                            onChange={(e) => setTrimIdA(e.target.value)}
+                            data-testid="select-trim-a"
+                          >
+                            {deviceA.trims.map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.label}
+                              </option>
+                            ))}
+                          </select>
+                          <svg className="ac-select-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                            <path d="M2.5 4.25L6 7.75L9.5 4.25" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                          </svg>
+                        </div>
+                      </div>
+
+                      {/* Column B */}
+                      {deviceB && trimB && (
+                        <div className="ac-head-col">
+                          <div className="ac-head-meta">
+                            <span className="ac-head-tag is-b">
+                              <i className="ac-dot-inline is-b" aria-hidden="true" />
+                              기기 B
+                            </span>
+                            {!embedMode && (
+                              <div className="ac-head-actions">
+                                <button
+                                  type="button"
+                                  className="ac-inline-link"
+                                  onClick={() => {
+                                    setEditingSlot(editingSlot === "B" ? null : "B");
+                                    setSlotInput("");
+                                  }}
+                                >
+                                  {editingSlot === "B" ? "취소" : "기기 변경 ›"}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ac-close-compare-btn"
+                                  onClick={() => void runLookup(deviceA.canonicalName, "")}
+                                  data-testid="close-compare-btn"
+                                >
+                                  × 비교 닫기
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          {editingSlot === "B" ? (
+                            <div className="ac-slot-editor">
+                              <DeviceAutocompleteInput
+                                value={slotInput}
+                                placeholder="새 비교 기기 입력..."
+                                ariaLabel="비교 기기 변경"
+                                testId="edit-slot-b"
+                                autoFocus
+                                onChange={setSlotInput}
+                                onSelect={(q) => void runLookup(deviceA.canonicalName, q)}
+                                onSubmitEnter={(q) => {
+                                  if (q) void runLookup(deviceA.canonicalName, q);
+                                }}
+                              />
+                            </div>
+                          ) : (
+                            <h2 className="ac-device-title" data-testid="device-title-secondary">
+                              {deviceB.canonicalName}
+                            </h2>
+                          )}
+
+                          <div className="ac-select-wrap">
+                            <select
+                              className="ac-select tabular"
+                              aria-label={`${deviceB.canonicalName} 사양 선택`}
+                              value={trimB.id}
+                              onChange={(e) => setTrimIdB(e.target.value)}
+                              data-testid="select-trim-b"
+                            >
+                              {deviceB.trims.map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.label}
+                                </option>
+                              ))}
+                            </select>
+                            <svg className="ac-select-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                              <path d="M2.5 4.25L6 7.75L9.5 4.25" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                            </svg>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* B. INLINE APPLE GALLERY #F5F5F7 3D TURNTABLE STAGE */}
                 <div className="ac-stage-band">
                   <SpecStage3D
                     primary={deviceA}
@@ -1078,366 +1181,647 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                   />
                 </div>
 
-                {/* C. SUMMARY — APPLE BIG CALLOUT SECTION (`요약`) */}
+                {/* C. NATIVE IN-FLOW `position: sticky; top: 0` COMPARE BAR (ZERO OVERLAP ON `70 Wh`!) */}
+                {isCompare && deviceB && trimB && (
+                  <div
+                    className="ac-sticky-bar"
+                    style={{
+                      WebkitBackdropFilter: "saturate(180%) blur(20px)",
+                      backdropFilter: "saturate(180%) blur(20px)",
+                    }}
+                    data-testid="ac-sticky-bar"
+                  >
+                    <div className="ac-grid is-2col">
+                      <div className="ac-sticky-col">
+                        <span className="ac-sticky-title">{deviceA.shortName}</span>
+                        <span className="ac-sticky-trim tabular">{trimA.label}</span>
+                      </div>
+                      <div className="ac-sticky-col">
+                        <span className="ac-sticky-title">{deviceB.shortName}</span>
+                        <span className="ac-sticky-trim tabular">{trimB.label}</span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* ============================================================
+                    D. SUMMARY (`요약`) — 2x2 SOLO GRID OR 2-COL DIFF COMPARE
+                   ============================================================ */}
                 <section className="ac-section" aria-labelledby="sec-summary" data-testid="sec-summary">
                   <h2 id="sec-summary" className="ac-section-title">
                     요약
                   </h2>
 
-                  {/* 1. Multi-Core Compute */}
-                  <div className={`ac-callout-row ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
-                    <div className="ac-callout-cell">
-                      <div className="ac-big-num tabular">
-                        <span>{fmtNum(trimA.benchmarks.cbR23MultiOrGb6Multi)}</span>
-                        {isCompare && multiRatio && multiRatio.winner === "primary" && (
-                          <span className="ac-win-mult">{multiRatio.label}</span>
+                  {!isCompare ? (
+                    <div className="ac-solo-kpi-grid">
+                      <div className="ac-callout-cell">
+                        <div className="ac-big-num tabular">{fmtNum(trimA.benchmarks.cbR23MultiOrGb6Multi)}</div>
+                        <p className="ac-callout-sub">{fmtMultiMetricCaption(deviceA, trimA)}</p>
+                      </div>
+                      {brightA && (
+                        <div className="ac-callout-cell">
+                          <div className="ac-big-num tabular">{brightA.value}</div>
+                          <p className="ac-callout-sub">
+                            {brightA.label} · {brightA.sub}
+                          </p>
+                        </div>
+                      )}
+                      {weightA && (
+                        <div className="ac-callout-cell">
+                          <div className="ac-big-num tabular">{weightA.value}</div>
+                          <p className="ac-callout-sub">
+                            {weightA.label} · {weightA.sub}
+                          </p>
+                        </div>
+                      )}
+                      {batA && (
+                        <div className="ac-callout-cell">
+                          <div className="ac-big-num tabular">{batA.value}</div>
+                          <p className="ac-callout-sub">
+                            {batA.label} · {batA.sub}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    deviceB &&
+                    trimB &&
+                    diffs && (
+                      <>
+                        {/* 1. Multi-Core Compute */}
+                        <div className="ac-callout-row ac-grid is-2col">
+                          <div className="ac-callout-cell">
+                            <div className={`ac-big-num tabular ${diffs.multi?.aBetter ? "is-winner" : ""}`}>
+                              <span>{fmtNum(trimA.benchmarks.cbR23MultiOrGb6Multi)}</span>
+                              {renderDeltaBadge("a", diffs.multi)}
+                            </div>
+                            <p className="ac-callout-sub">{fmtMultiMetricCaption(deviceA, trimA)}</p>
+                          </div>
+                          <div className="ac-callout-cell">
+                            <div className={`ac-big-num tabular ${diffs.multi?.bBetter ? "is-winner" : ""}`}>
+                              <span>{fmtNum(trimB.benchmarks.cbR23MultiOrGb6Multi)}</span>
+                              {renderDeltaBadge("b", diffs.multi)}
+                            </div>
+                            <p className="ac-callout-sub">{fmtMultiMetricCaption(deviceB, trimB)}</p>
+                          </div>
+                        </div>
+
+                        {/* 2. Display Peak Brightness (or GPU Time Spy) */}
+                        {brightA && brightB && (
+                          <div className="ac-callout-row ac-grid is-2col">
+                            <div className="ac-callout-cell">
+                              <div className={`ac-big-num tabular ${diffs.brightness.aBetter ? "is-winner" : ""}`}>
+                                <span>{brightA.value}</span>
+                                {renderDeltaBadge("a", diffs.brightness)}
+                              </div>
+                              <p className="ac-callout-sub">
+                                {brightA.label} · {brightA.sub}
+                              </p>
+                            </div>
+                            <div className="ac-callout-cell">
+                              <div className={`ac-big-num tabular ${diffs.brightness.bBetter ? "is-winner" : ""}`}>
+                                <span>{brightB.value}</span>
+                                {renderDeltaBadge("b", diffs.brightness)}
+                              </div>
+                              <p className="ac-callout-sub">
+                                {brightB.label} · {brightB.sub}
+                              </p>
+                            </div>
+                          </div>
                         )}
-                      </div>
-                      <p className="ac-callout-sub">{fmtMultiMetricCaption(deviceA, trimA)}</p>
-                    </div>
-                    {isCompare && deviceB && trimB && (
-                      <div className="ac-callout-cell">
-                        <div className="ac-big-num tabular">
-                          <span>{fmtNum(trimB.benchmarks.cbR23MultiOrGb6Multi)}</span>
-                          {multiRatio && multiRatio.winner === "secondary" && (
-                            <span className="ac-win-mult">{multiRatio.label}</span>
-                          )}
-                        </div>
-                        <p className="ac-callout-sub">{fmtMultiMetricCaption(deviceB, trimB)}</p>
-                      </div>
-                    )}
-                  </div>
 
-                  {/* 2. Display Peak Brightness (or GPU Time Spy) */}
-                  {brightA && (
-                    <div className={`ac-callout-row ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
-                      <div className="ac-callout-cell">
-                        <div className="ac-big-num tabular">{brightA.value}</div>
-                        <p className="ac-callout-sub">
-                          {brightA.label} · {brightA.sub}
-                        </p>
-                      </div>
-                      {isCompare && brightB && (
-                        <div className="ac-callout-cell">
-                          <div className="ac-big-num tabular">{brightB.value}</div>
-                          <p className="ac-callout-sub">
-                            {brightB.label} · {brightB.sub}
-                          </p>
-                        </div>
-                      )}
-                    </div>
-                  )}
+                        {/* 3. Weight (LOWER WINS!) or GPU TDP (LOWER WINS!) */}
+                        {weightA && weightB && (
+                          <div className="ac-callout-row ac-grid is-2col">
+                            <div className="ac-callout-cell">
+                              <div className={`ac-big-num tabular ${diffs.weightOrTdp.aBetter ? "is-winner" : ""}`}>
+                                <span>{weightA.value}</span>
+                                {renderDeltaBadge("a", diffs.weightOrTdp)}
+                              </div>
+                              <p className="ac-callout-sub">
+                                {weightA.label} · {weightA.sub}
+                              </p>
+                            </div>
+                            <div className="ac-callout-cell">
+                              <div className={`ac-big-num tabular ${diffs.weightOrTdp.bBetter ? "is-winner" : ""}`}>
+                                <span>{weightB.value}</span>
+                                {renderDeltaBadge("b", diffs.weightOrTdp)}
+                              </div>
+                              <p className="ac-callout-sub">
+                                {weightB.label} · {weightB.sub}
+                              </p>
+                            </div>
+                          </div>
+                        )}
 
-                  {/* 3. Weight (or GPU TDP) */}
-                  {weightA && (
-                    <div className={`ac-callout-row ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
-                      <div className="ac-callout-cell">
-                        <div className="ac-big-num tabular">{weightA.value}</div>
-                        <p className="ac-callout-sub">
-                          {weightA.label} · {weightA.sub}
-                        </p>
-                      </div>
-                      {isCompare && weightB && (
-                        <div className="ac-callout-cell">
-                          <div className="ac-big-num tabular">{weightB.value}</div>
-                          <p className="ac-callout-sub">
-                            {weightB.label} · {weightB.sub}
-                          </p>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* 4. Battery Rated Capacity (or GPU VRAM) */}
-                  {batA && (
-                    <div className={`ac-callout-row ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
-                      <div className="ac-callout-cell">
-                        <div className="ac-big-num tabular">{batA.value}</div>
-                        <p className="ac-callout-sub">
-                          {batA.label} · {batA.sub}
-                        </p>
-                      </div>
-                      {isCompare && batB && (
-                        <div className="ac-callout-cell">
-                          <div className="ac-big-num tabular">{batB.value}</div>
-                          <p className="ac-callout-sub">
-                            {batB.label} · {batB.sub}
-                          </p>
-                        </div>
-                      )}
-                    </div>
+                        {/* 4. Battery Rated Capacity (HIGHER WINS!) or GPU VRAM */}
+                        {batA && batB && (
+                          <div className="ac-callout-row ac-grid is-2col">
+                            <div className="ac-callout-cell">
+                              <div className={`ac-big-num tabular ${diffs.batteryOrVram?.aBetter ? "is-winner" : ""}`}>
+                                <span>{batA.value}</span>
+                                {renderDeltaBadge("a", diffs.batteryOrVram)}
+                              </div>
+                              <p className="ac-callout-sub">
+                                {batA.label} · {batA.sub}
+                              </p>
+                            </div>
+                            <div className="ac-callout-cell">
+                              <div className={`ac-big-num tabular ${diffs.batteryOrVram?.bBetter ? "is-winner" : ""}`}>
+                                <span>{batB.value}</span>
+                                {renderDeltaBadge("b", diffs.batteryOrVram)}
+                              </div>
+                              <p className="ac-callout-sub">
+                                {batB.label} · {batB.sub}
+                              </p>
+                            </div>
+                          </div>
+                        )}
+                      </>
+                    )
                   )}
                 </section>
 
-                {/* D. BENCHMARKS SECTION (`벤치마크`) */}
+                {/* ============================================================
+                    E. BENCHMARKS (`벤치마크`) — WINNER-ONLY BLUE GAUGES
+                   ============================================================ */}
                 <section className="ac-section" aria-labelledby="sec-bench" data-testid="sec-bench">
                   <h2 id="sec-bench" className="ac-section-title">
                     벤치마크
                   </h2>
 
-                  {/* Single-Core (skipped for discrete GPUs where gb6Single is 0) */}
-                  {trimA.benchmarks.gb6Single > 0 && (
-                    <div className="ac-spec-group">
-                      <h3 className="ac-row-label">싱글코어 (Geekbench 6)</h3>
-                      <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
+                  {!isCompare ? (
+                    <div className="ac-solo-bench-grid">
+                      {trimA.benchmarks.gb6Single > 0 && (
                         <div className="ac-bench-col">
+                          <h3 className="ac-row-label">싱글코어 (Geekbench 6)</h3>
                           <div className="ac-bench-head tabular">
-                            <span className="ac-bench-score">{fmtNum(trimA.benchmarks.gb6Single)}</span>
-                            {isCompare && singleRatio && singleRatio.winner === "primary" && (
-                              <span className="ac-win-tag">{singleRatio.label}</span>
-                            )}
+                            <span className="ac-bench-score is-winner">{fmtNum(trimA.benchmarks.gb6Single)}</span>
                           </div>
                           <div className="ac-bar-track">
                             <div
-                              className="ac-bar-fill is-a"
-                              style={{ width: `${Math.min(100, Math.max(6, Math.round((trimA.benchmarks.gb6Single / benchCeilings.single) * 100)))}%` }}
+                              className="ac-bar-fill is-winner"
+                              style={{
+                                width: `${Math.min(100, Math.max(6, Math.round((trimA.benchmarks.gb6Single / benchCeilings.single) * 100)))}%`,
+                              }}
                             />
                           </div>
                           <span className="ac-bench-src">{deviceA.sources[0] ?? "Geekbench 6 DB"}</span>
                         </div>
+                      )}
 
-                        {isCompare && deviceB && trimB && trimB.benchmarks.gb6Single > 0 && (
-                          <div className="ac-bench-col">
-                            <div className="ac-bench-head tabular">
-                              <span className="ac-bench-score">{fmtNum(trimB.benchmarks.gb6Single)}</span>
-                              {singleRatio && singleRatio.winner === "secondary" && (
-                                <span className="ac-win-tag is-b">{singleRatio.label}</span>
-                              )}
-                            </div>
-                            <div className="ac-bar-track">
-                              <div
-                                className="ac-bar-fill is-b"
-                                style={{ width: `${Math.min(100, Math.max(6, Math.round((trimB.benchmarks.gb6Single / benchCeilings.single) * 100)))}%` }}
-                              />
-                            </div>
-                            <span className="ac-bench-src">{deviceB.sources[0] ?? "Geekbench 6 DB"}</span>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Multi-Core */}
-                  <div className="ac-spec-group">
-                    <h3 className="ac-row-label">{fmtMultiMetricCaption(deviceA, trimA)}</h3>
-                    <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
                       <div className="ac-bench-col">
+                        <h3 className="ac-row-label">{fmtMultiMetricCaption(deviceA, trimA)}</h3>
                         <div className="ac-bench-head tabular">
-                          <span className="ac-bench-score">{fmtNum(trimA.benchmarks.cbR23MultiOrGb6Multi)}</span>
-                          {isCompare && multiRatio && multiRatio.winner === "primary" && (
-                            <span className="ac-win-tag">{multiRatio.label}</span>
-                          )}
+                          <span className="ac-bench-score is-winner">{fmtNum(trimA.benchmarks.cbR23MultiOrGb6Multi)}</span>
                         </div>
                         <div className="ac-bar-track">
                           <div
-                            className="ac-bar-fill is-a"
-                            style={{ width: `${Math.min(100, Math.max(6, Math.round((trimA.benchmarks.cbR23MultiOrGb6Multi / benchCeilings.multi) * 100)))}%` }}
+                            className="ac-bar-fill is-winner"
+                            style={{
+                              width: `${Math.min(100, Math.max(6, Math.round((trimA.benchmarks.cbR23MultiOrGb6Multi / benchCeilings.multi) * 100)))}%`,
+                            }}
                           />
                         </div>
                         <span className="ac-bench-src">{fmtMultiMetricCaption(deviceA, trimA)}</span>
                       </div>
 
-                      {isCompare && deviceB && trimB && (
-                        <div className="ac-bench-col">
-                          <div className="ac-bench-head tabular">
-                            <span className="ac-bench-score">{fmtNum(trimB.benchmarks.cbR23MultiOrGb6Multi)}</span>
-                            {multiRatio && multiRatio.winner === "secondary" && (
-                              <span className="ac-win-tag is-b">{multiRatio.label}</span>
-                            )}
-                          </div>
-                          <div className="ac-bar-track">
-                            <div
-                              className="ac-bar-fill is-b"
-                              style={{ width: `${Math.min(100, Math.max(6, Math.round((trimB.benchmarks.cbR23MultiOrGb6Multi / benchCeilings.multi) * 100)))}%` }}
-                            />
-                          </div>
-                          <span className="ac-bench-src">{fmtMultiMetricCaption(deviceB, trimB)}</span>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* GPU */}
-                  <div className="ac-spec-group">
-                    <h3 className="ac-row-label">그래픽 (Metal / 3DMark Time Spy)</h3>
-                    <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
                       <div className="ac-bench-col">
+                        <h3 className="ac-row-label">{fmtGpuMetricCaption(trimA)}</h3>
                         <div className="ac-bench-head tabular">
-                          <span className="ac-bench-score">{fmtNum(trimA.benchmarks.gpu3dMarkOrMetal)}</span>
-                          {isCompare && gpuRatio && gpuRatio.winner === "primary" && (
-                            <span className="ac-win-tag">{gpuRatio.label}</span>
-                          )}
+                          <span className="ac-bench-score is-winner">{fmtNum(trimA.benchmarks.gpu3dMarkOrMetal)}</span>
                         </div>
                         <div className="ac-bar-track">
                           <div
-                            className="ac-bar-fill is-a"
-                            style={{ width: `${Math.min(100, Math.max(6, Math.round((calibratedGpuForCategory(trimA, deviceA.category) / benchCeilings.gpu) * 100)))}%` }}
+                            className="ac-bar-fill is-winner"
+                            style={{
+                              width: `${Math.min(100, Math.max(6, Math.round((calibratedGpuForCategory(trimA, deviceA.category) / benchCeilings.gpu) * 100)))}%`,
+                            }}
                           />
                         </div>
                         <span className="ac-bench-src">{fmtGpuMetricCaption(trimA)}</span>
                       </div>
-
-                      {isCompare && deviceB && trimB && (
-                        <div className="ac-bench-col">
-                          <div className="ac-bench-head tabular">
-                            <span className="ac-bench-score">{fmtNum(trimB.benchmarks.gpu3dMarkOrMetal)}</span>
-                            {gpuRatio && gpuRatio.winner === "secondary" && (
-                              <span className="ac-win-tag is-b">{gpuRatio.label}</span>
-                            )}
-                          </div>
-                          <div className="ac-bar-track">
-                            <div
-                              className="ac-bar-fill is-b"
-                              style={{ width: `${Math.min(100, Math.max(6, Math.round((calibratedGpuForCategory(trimB, deviceB.category) / benchCeilings.gpu) * 100)))}%` }}
-                            />
-                          </div>
-                          <span className="ac-bench-src">{fmtGpuMetricCaption(trimB)}</span>
-                        </div>
-                      )}
                     </div>
-                  </div>
+                  ) : (
+                    deviceB &&
+                    trimB &&
+                    diffs && (
+                      <>
+                        {/* Single-Core */}
+                        {trimA.benchmarks.gb6Single > 0 && trimB.benchmarks.gb6Single > 0 && (
+                          <div className="ac-spec-group">
+                            <h3 className="ac-row-label">싱글코어 (Geekbench 6)</h3>
+                            <div className="ac-grid is-2col">
+                              <div className="ac-bench-col">
+                                <div className="ac-bench-head tabular">
+                                  <span className={`ac-bench-score ${diffs.single.aBetter ? "is-winner" : ""}`}>
+                                    {fmtNum(trimA.benchmarks.gb6Single)}
+                                  </span>
+                                  {renderDeltaBadge("a", diffs.single)}
+                                </div>
+                                <div className="ac-bar-track">
+                                  <div
+                                    className={`ac-bar-fill ${barToneClass("a", diffs.single)}`}
+                                    style={{
+                                      width: `${Math.min(100, Math.max(6, Math.round((trimA.benchmarks.gb6Single / benchCeilings.single) * 100)))}%`,
+                                    }}
+                                  />
+                                </div>
+                                <span className="ac-bench-src">{deviceA.sources[0] ?? "Geekbench 6 DB"}</span>
+                              </div>
+
+                              <div className="ac-bench-col">
+                                <div className="ac-bench-head tabular">
+                                  <span className={`ac-bench-score ${diffs.single.bBetter ? "is-winner" : ""}`}>
+                                    {fmtNum(trimB.benchmarks.gb6Single)}
+                                  </span>
+                                  {renderDeltaBadge("b", diffs.single)}
+                                </div>
+                                <div className="ac-bar-track">
+                                  <div
+                                    className={`ac-bar-fill ${barToneClass("b", diffs.single)}`}
+                                    style={{
+                                      width: `${Math.min(100, Math.max(6, Math.round((trimB.benchmarks.gb6Single / benchCeilings.single) * 100)))}%`,
+                                    }}
+                                  />
+                                </div>
+                                <span className="ac-bench-src">{deviceB.sources[0] ?? "Geekbench 6 DB"}</span>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Multi-Core */}
+                        <div className="ac-spec-group">
+                          <h3 className="ac-row-label">{fmtMultiMetricCaption(deviceA, trimA)}</h3>
+                          <div className="ac-grid is-2col">
+                            <div className="ac-bench-col">
+                              <div className="ac-bench-head tabular">
+                                <span className={`ac-bench-score ${diffs.multi?.aBetter ? "is-winner" : ""}`}>
+                                  {fmtNum(trimA.benchmarks.cbR23MultiOrGb6Multi)}
+                                </span>
+                                {renderDeltaBadge("a", diffs.multi)}
+                              </div>
+                              <div className="ac-bar-track">
+                                <div
+                                  className={`ac-bar-fill ${barToneClass("a", diffs.multi)}`}
+                                  style={{
+                                    width: `${Math.min(100, Math.max(6, Math.round((trimA.benchmarks.cbR23MultiOrGb6Multi / benchCeilings.multi) * 100)))}%`,
+                                  }}
+                                />
+                              </div>
+                              <span className="ac-bench-src">{fmtMultiMetricCaption(deviceA, trimA)}</span>
+                            </div>
+
+                            <div className="ac-bench-col">
+                              <div className="ac-bench-head tabular">
+                                <span className={`ac-bench-score ${diffs.multi?.bBetter ? "is-winner" : ""}`}>
+                                  {fmtNum(trimB.benchmarks.cbR23MultiOrGb6Multi)}
+                                </span>
+                                {renderDeltaBadge("b", diffs.multi)}
+                              </div>
+                              <div className="ac-bar-track">
+                                <div
+                                  className={`ac-bar-fill ${barToneClass("b", diffs.multi)}`}
+                                  style={{
+                                    width: `${Math.min(100, Math.max(6, Math.round((trimB.benchmarks.cbR23MultiOrGb6Multi / benchCeilings.multi) * 100)))}%`,
+                                  }}
+                                />
+                              </div>
+                              <span className="ac-bench-src">{fmtMultiMetricCaption(deviceB, trimB)}</span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* GPU */}
+                        <div className="ac-spec-group">
+                          <h3 className="ac-row-label">그래픽 (Metal / 3DMark Time Spy)</h3>
+                          <div className="ac-grid is-2col">
+                            <div className="ac-bench-col">
+                              <div className="ac-bench-head tabular">
+                                <span className={`ac-bench-score ${diffs.gpu.aBetter ? "is-winner" : ""}`}>
+                                  {fmtNum(trimA.benchmarks.gpu3dMarkOrMetal)}
+                                </span>
+                                {renderDeltaBadge("a", diffs.gpu)}
+                              </div>
+                              <div className="ac-bar-track">
+                                <div
+                                  className={`ac-bar-fill ${barToneClass("a", diffs.gpu)}`}
+                                  style={{
+                                    width: `${Math.min(100, Math.max(6, Math.round((calibratedGpuForCategory(trimA, deviceA.category) / benchCeilings.gpu) * 100)))}%`,
+                                  }}
+                                />
+                              </div>
+                              <span className="ac-bench-src">{fmtGpuMetricCaption(trimA)}</span>
+                            </div>
+
+                            <div className="ac-bench-col">
+                              <div className="ac-bench-head tabular">
+                                <span className={`ac-bench-score ${diffs.gpu.bBetter ? "is-winner" : ""}`}>
+                                  {fmtNum(trimB.benchmarks.gpu3dMarkOrMetal)}
+                                </span>
+                                {renderDeltaBadge("b", diffs.gpu)}
+                              </div>
+                              <div className="ac-bar-track">
+                                <div
+                                  className={`ac-bar-fill ${barToneClass("b", diffs.gpu)}`}
+                                  style={{
+                                    width: `${Math.min(100, Math.max(6, Math.round((calibratedGpuForCategory(trimB, deviceB.category) / benchCeilings.gpu) * 100)))}%`,
+                                  }}
+                                />
+                              </div>
+                              <span className="ac-bench-src">{fmtGpuMetricCaption(trimB)}</span>
+                            </div>
+                          </div>
+                        </div>
+                      </>
+                    )
+                  )}
                 </section>
 
-                {/* E. CHIP & MEMORY (`칩 및 메모리`) */}
+                {/* ============================================================
+                    F. CHIP & MEMORY (`칩 및 메모리`)
+                   ============================================================ */}
                 <section className="ac-section" aria-labelledby="sec-chip">
                   <h2 id="sec-chip" className="ac-section-title">
                     칩 및 메모리
                   </h2>
 
-                  <div className="ac-spec-group">
-                    <h3 className="ac-row-label">프로세서</h3>
-                    <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
-                      <div className="ac-spec-val">{trimA.cpu}</div>
-                      {isCompare && trimB && <div className="ac-spec-val">{trimB.cpu}</div>}
-                    </div>
-                  </div>
-
-                  <div className="ac-spec-group">
-                    <h3 className="ac-row-label">그래픽</h3>
-                    <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
-                      <div className="ac-spec-val">{trimA.gpu}</div>
-                      {isCompare && trimB && <div className="ac-spec-val">{trimB.gpu}</div>}
-                    </div>
-                  </div>
-
-                  {ramA && (
-                    <div className="ac-spec-group">
-                      <h3 className="ac-row-label">메모리 및 확장성</h3>
-                      <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
-                        <div className="ac-spec-val">
-                          <div className="tabular">{ramA.main}</div>
-                          <p className="ac-spec-sub">{ramA.sub}</p>
+                  {!isCompare ? (
+                    <dl className="ac-solo-dl">
+                      <div className="ac-solo-row">
+                        <dt className="ac-solo-dt">프로세서</dt>
+                        <dd className="ac-solo-dd">{trimA.cpu}</dd>
+                      </div>
+                      <div className="ac-solo-row">
+                        <dt className="ac-solo-dt">그래픽</dt>
+                        <dd className="ac-solo-dd">{trimA.gpu}</dd>
+                      </div>
+                      {ramA && (
+                        <div className="ac-solo-row">
+                          <dt className="ac-solo-dt">메모리 및 확장성</dt>
+                          <dd className="ac-solo-dd">
+                            <div className="tabular">{ramA.main}</div>
+                            <p className="ac-spec-sub">{ramA.sub}</p>
+                          </dd>
                         </div>
-                        {isCompare && ramB && (
-                          <div className="ac-spec-val">
-                            <div className="tabular">{ramB.main}</div>
-                            <p className="ac-spec-sub">{ramB.sub}</p>
+                      )}
+                    </dl>
+                  ) : (
+                    deviceB &&
+                    trimB &&
+                    diffs && (
+                      <div className="ac-section-stack">
+                        <div className="ac-spec-group">
+                          <h3 className="ac-row-label">프로세서</h3>
+                          <div className="ac-grid is-2col">
+                            <div className="ac-spec-val">{trimA.cpu}</div>
+                            <div className="ac-spec-val">{trimB.cpu}</div>
+                          </div>
+                        </div>
+
+                        <div className="ac-spec-group">
+                          <h3 className="ac-row-label">그래픽</h3>
+                          <div className="ac-grid is-2col">
+                            <div className="ac-spec-val">{trimA.gpu}</div>
+                            <div className="ac-spec-val">{trimB.gpu}</div>
+                          </div>
+                        </div>
+
+                        {ramA && ramB && (
+                          <div className="ac-spec-group">
+                            <h3 className="ac-row-label">메모리 및 확장성</h3>
+                            <div className="ac-grid is-2col">
+                              <div className="ac-spec-val">
+                                <div className="ac-spec-line tabular">
+                                  <span className={diffs.ram.aBetter || diffs.bandwidth.aBetter ? "is-winner-inline" : ""}>
+                                    {ramA.main}
+                                  </span>
+                                </div>
+                                <div className="ac-delta-strip">
+                                  {renderDeltaBadge("a", diffs.ram)}
+                                  {!diffs.bandwidth.isTie && diffs.bandwidth.aBetter && renderDeltaBadge("a", diffs.bandwidth)}
+                                  {!diffs.storage.isTie && diffs.storage.aBetter && renderDeltaBadge("a", diffs.storage)}
+                                </div>
+                                <p className="ac-spec-sub">{ramA.sub}</p>
+                              </div>
+                              <div className="ac-spec-val">
+                                <div className="ac-spec-line tabular">
+                                  <span className={diffs.ram.bBetter || diffs.bandwidth.bBetter ? "is-winner-inline" : ""}>
+                                    {ramB.main}
+                                  </span>
+                                </div>
+                                <div className="ac-delta-strip">
+                                  {renderDeltaBadge("b", diffs.ram)}
+                                  {!diffs.bandwidth.isTie && diffs.bandwidth.bBetter && renderDeltaBadge("b", diffs.bandwidth)}
+                                  {!diffs.storage.isTie && diffs.storage.bBetter && renderDeltaBadge("b", diffs.storage)}
+                                </div>
+                                <p className="ac-spec-sub">{ramB.sub}</p>
+                              </div>
+                            </div>
                           </div>
                         )}
                       </div>
-                    </div>
+                    )
                   )}
                 </section>
 
-                {/* F. DISPLAY (`디스플레이` — non-duplicate specs only; peak nits is in `요약`) */}
+                {/* ============================================================
+                    G. DISPLAY (`디스플레이`)
+                   ============================================================ */}
                 <section className="ac-section" aria-labelledby="sec-display">
                   <h2 id="sec-display" className="ac-section-title">
                     디스플레이
                   </h2>
 
-                  <div className="ac-section-stack">
-                    <div className="ac-spec-group">
-                      <h3 className="ac-row-label">화면 크기 및 해상도</h3>
-                      <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
-                        <div className="ac-spec-val tabular">
+                  {!isCompare ? (
+                    <dl className="ac-solo-dl">
+                      <div className="ac-solo-row">
+                        <dt className="ac-solo-dt">화면 크기 및 해상도</dt>
+                        <dd className="ac-solo-dd tabular">
                           {deviceA.display.sizeInch
                             ? `${deviceA.display.sizeInch.toFixed(1)}형 · ${deviceA.display.resolution ?? ""}`
                             : "외장 모니터 연결 (내장 디스플레이 없음)"}
-                        </div>
-                        {isCompare && deviceB && (
-                          <div className="ac-spec-val tabular">
-                            {deviceB.display.sizeInch
-                              ? `${deviceB.display.sizeInch.toFixed(1)}형 · ${deviceB.display.resolution ?? ""}`
-                              : "외장 모니터 연결 (내장 디스플레이 없음)"}
+                        </dd>
+                      </div>
+                      <div className="ac-solo-row">
+                        <dt className="ac-solo-dt">패널 · 주사율 · 색역</dt>
+                        <dd className="ac-solo-dd tabular">{fmtPanelGamutLine(deviceA)}</dd>
+                      </div>
+                    </dl>
+                  ) : (
+                    deviceB &&
+                    diffs && (
+                      <div className="ac-section-stack">
+                        <div className="ac-spec-group">
+                          <h3 className="ac-row-label">화면 크기 및 해상도</h3>
+                          <div className="ac-grid is-2col">
+                            <div className="ac-spec-val tabular">
+                              <div className={diffs.screenSize.aBetter ? "is-winner-inline" : ""}>
+                                {deviceA.display.sizeInch
+                                  ? `${deviceA.display.sizeInch.toFixed(1)}형 · ${deviceA.display.resolution ?? ""}`
+                                  : "외장 모니터 연결 (내장 디스플레이 없음)"}
+                              </div>
+                              <div className="ac-delta-strip">{renderDeltaBadge("a", diffs.screenSize)}</div>
+                            </div>
+                            <div className="ac-spec-val tabular">
+                              <div className={diffs.screenSize.bBetter ? "is-winner-inline" : ""}>
+                                {deviceB.display.sizeInch
+                                  ? `${deviceB.display.sizeInch.toFixed(1)}형 · ${deviceB.display.resolution ?? ""}`
+                                  : "외장 모니터 연결 (내장 디스플레이 없음)"}
+                              </div>
+                              <div className="ac-delta-strip">{renderDeltaBadge("b", diffs.screenSize)}</div>
+                            </div>
                           </div>
-                        )}
-                      </div>
-                    </div>
+                        </div>
 
-                    <div className="ac-spec-group">
-                      <h3 className="ac-row-label">패널 · 주사율 · 색역</h3>
-                      <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
-                        <div className="ac-spec-val tabular">{fmtPanelGamutLine(deviceA)}</div>
-                        {isCompare && deviceB && (
-                          <div className="ac-spec-val tabular">{fmtPanelGamutLine(deviceB)}</div>
-                        )}
+                        <div className="ac-spec-group">
+                          <h3 className="ac-row-label">패널 · 주사율 · 색역</h3>
+                          <div className="ac-grid is-2col">
+                            <div className="ac-spec-val tabular">
+                              <div className={diffs.refreshHz.aBetter ? "is-winner-inline" : ""}>
+                                {fmtPanelGamutLine(deviceA)}
+                              </div>
+                              <div className="ac-delta-strip">{renderDeltaBadge("a", diffs.refreshHz)}</div>
+                            </div>
+                            <div className="ac-spec-val tabular">
+                              <div className={diffs.refreshHz.bBetter ? "is-winner-inline" : ""}>
+                                {fmtPanelGamutLine(deviceB)}
+                              </div>
+                              <div className="ac-delta-strip">{renderDeltaBadge("b", diffs.refreshHz)}</div>
+                            </div>
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                  </div>
+                    )
+                  )}
                 </section>
 
-                {/* G. BATTERY & CONNECTIVITY (`배터리 및 연결` — non-duplicate specs only; Wh & kg are in `요약`) */}
+                {/* ============================================================
+                    H. BATTERY & CONNECTIVITY (`배터리 및 연결`)
+                   ============================================================ */}
                 <section className="ac-section" aria-labelledby="sec-battery">
                   <h2 id="sec-battery" className="ac-section-title">
                     배터리 및 연결
                   </h2>
 
-                  <div className="ac-section-stack">
-                    <div className="ac-spec-group">
-                      <h3 className="ac-row-label">충전 규격 및 어댑터</h3>
-                      <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
-                        <div className="ac-spec-val">{deviceA.battery.chargingSpec}</div>
-                        {isCompare && deviceB && <div className="ac-spec-val">{deviceB.battery.chargingSpec}</div>}
+                  {!isCompare ? (
+                    <dl className="ac-solo-dl">
+                      <div className="ac-solo-row">
+                        <dt className="ac-solo-dt">충전 규격 및 어댑터</dt>
+                        <dd className="ac-solo-dd">{deviceA.battery.chargingSpec}</dd>
                       </div>
-                    </div>
-
-                    <div className="ac-spec-group">
-                      <h3 className="ac-row-label">주요 포트 구성</h3>
-                      <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
-                        <div className="ac-spec-val">{fmtPortsSummary(deviceA)}</div>
-                        {isCompare && deviceB && <div className="ac-spec-val">{fmtPortsSummary(deviceB)}</div>}
+                      <div className="ac-solo-row">
+                        <dt className="ac-solo-dt">주요 포트 구성</dt>
+                        <dd className="ac-solo-dd">{fmtPortsSummary(deviceA)}</dd>
                       </div>
-                    </div>
-                  </div>
-                </section>
-
-                {/* H. REFURBISHED INSPECTION CHECKPOINTS (`리퍼비시 검수 포인트`) */}
-                <section className="ac-section" aria-labelledby="sec-inspect" data-testid="refurb-inspection">
-                  <h2 id="sec-inspect" className="ac-section-title">
-                    리퍼비시 검수 포인트
-                  </h2>
-
-                  {[0, 1, 2].map((idx) => {
-                    const ptA = inspectionA[idx];
-                    const ptB = inspectionB[idx];
-                    if (!ptA) return null;
-                    const rowHeading =
-                      idx === 0 ? "패널 검수" : idx === 1 ? "메모리 · 스토리지 구성" : "배터리 사이클 · 단자";
-                    return (
-                      <div key={rowHeading} className="ac-spec-group" data-testid={`inspect-row-${idx}`}>
-                        <h3 className="ac-row-label">{rowHeading}</h3>
-                        <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
-                          <div className="ac-spec-val">
-                            <div className="ac-inspect-title">{ptA.value}</div>
-                            <p className="ac-spec-sub">{ptA.detail}</p>
-                          </div>
-                          {isCompare && ptB && (
+                    </dl>
+                  ) : (
+                    deviceB &&
+                    diffs && (
+                      <div className="ac-section-stack">
+                        <div className="ac-spec-group">
+                          <h3 className="ac-row-label">충전 규격 및 어댑터</h3>
+                          <div className="ac-grid is-2col">
                             <div className="ac-spec-val">
-                              <div className="ac-inspect-title">{ptB.value}</div>
-                              <p className="ac-spec-sub">{ptB.detail}</p>
+                              <div className={diffs.chargingW.aBetter ? "is-winner-inline" : ""}>
+                                {deviceA.battery.chargingSpec}
+                              </div>
+                              <div className="ac-delta-strip">{renderDeltaBadge("a", diffs.chargingW)}</div>
                             </div>
-                          )}
+                            <div className="ac-spec-val">
+                              <div className={diffs.chargingW.bBetter ? "is-winner-inline" : ""}>
+                                {deviceB.battery.chargingSpec}
+                              </div>
+                              <div className="ac-delta-strip">{renderDeltaBadge("b", diffs.chargingW)}</div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="ac-spec-group">
+                          <h3 className="ac-row-label">주요 포트 구성</h3>
+                          <div className="ac-grid is-2col">
+                            <div className="ac-spec-val">{fmtPortsSummary(deviceA)}</div>
+                            <div className="ac-spec-val">{fmtPortsSummary(deviceB)}</div>
+                          </div>
                         </div>
                       </div>
-                    );
-                  })}
+                    )
+                  )}
                 </section>
 
-                {/* I. FOOTNOTE & UNDERSTATED KREAM LINKS (hidden in /embed) */}
+                {/* ============================================================
+                    I. HARDWARE & USED CHECKPOINTS (`하드웨어 · 중고 체크포인트`)
+                   ============================================================ */}
+                <section className="ac-section" aria-labelledby="sec-inspect" data-testid="refurb-inspection">
+                  <h2 id="sec-inspect" className="ac-section-title">
+                    하드웨어 · 중고 체크포인트
+                  </h2>
+
+                  {!isCompare ? (
+                    <dl className="ac-solo-dl">
+                      {[0, 1, 2].map((idx) => {
+                        const ptA = inspectionA[idx];
+                        if (!ptA) return null;
+                        const rowHeading =
+                          idx === 0 ? "패널 · 디스플레이" : idx === 1 ? "메모리 · 스토리지 구성" : "배터리 · 단자 점검";
+                        return (
+                          <div key={rowHeading} className="ac-solo-row" data-testid={`inspect-row-${idx}`}>
+                            <dt className="ac-solo-dt">{rowHeading}</dt>
+                            <dd className="ac-solo-dd">
+                              <div className="ac-inspect-title">{ptA.value}</div>
+                              <p className="ac-spec-sub">{ptA.detail}</p>
+                            </dd>
+                          </div>
+                        );
+                      })}
+                    </dl>
+                  ) : (
+                    <div className="ac-section-stack">
+                      {[0, 1, 2].map((idx) => {
+                        const ptA = inspectionA[idx];
+                        const ptB = inspectionB[idx];
+                        if (!ptA) return null;
+                        const rowHeading =
+                          idx === 0 ? "패널 · 디스플레이" : idx === 1 ? "메모리 · 스토리지 구성" : "배터리 · 단자 점검";
+                        return (
+                          <div key={rowHeading} className="ac-spec-group" data-testid={`inspect-row-${idx}`}>
+                            <h3 className="ac-row-label">{rowHeading}</h3>
+                            <div className="ac-grid is-2col">
+                              <div className="ac-spec-val">
+                                <div className="ac-inspect-title">{ptA.value}</div>
+                                <p className="ac-spec-sub">{ptA.detail}</p>
+                              </div>
+                              {ptB && (
+                                <div className="ac-spec-val">
+                                  <div className="ac-inspect-title">{ptB.value}</div>
+                                  <p className="ac-spec-sub">{ptB.detail}</p>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+
+                {/* ============================================================
+                    J. GENERAL TECH FOOTER LINKS (DANAWA + KREAM, HIDDEN IN /embed)
+                   ============================================================ */}
                 {!embedMode && (
                   <footer className="ac-footer" data-testid="ac-footer">
                     <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
-                      <div>
+                      <div className="ac-ext-links">
+                        <a
+                          href={buildDanawaSearchUrl(deviceA)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="ac-kream-link"
+                          data-testid="danawa-link-a"
+                        >
+                          다나와 최저가 · 상세정보 <span aria-hidden="true">›</span>
+                        </a>
                         <a
                           href={buildKreamSearchUrl(deviceA)}
                           target="_blank"
@@ -1445,11 +1829,20 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                           className="ac-kream-link"
                           data-testid="kream-link-a"
                         >
-                          KREAM에서 {deviceA.shortName} 실매물 보기 <span aria-hidden="true">›</span>
+                          KREAM 시세 보기 <span aria-hidden="true">›</span>
                         </a>
                       </div>
                       {isCompare && deviceB && (
-                        <div>
+                        <div className="ac-ext-links">
+                          <a
+                            href={buildDanawaSearchUrl(deviceB)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="ac-kream-link"
+                            data-testid="danawa-link-b"
+                          >
+                            다나와 최저가 · 상세정보 <span aria-hidden="true">›</span>
+                          </a>
                           <a
                             href={buildKreamSearchUrl(deviceB)}
                             target="_blank"
@@ -1457,7 +1850,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                             className="ac-kream-link"
                             data-testid="kream-link-b"
                           >
-                            KREAM에서 {deviceB.shortName} 실매물 보기 <span aria-hidden="true">›</span>
+                            KREAM 시세 보기 <span aria-hidden="true">›</span>
                           </a>
                         </div>
                       )}

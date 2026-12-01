@@ -2231,6 +2231,35 @@ export function buildKreamSearchUrl(device: DeviceSpec, trimSpec?: DeviceTrim | 
   return `https://kream.co.kr/search?keyword=${encodeURIComponent(`${base}${suffix}`.trim())}`;
 }
 
+export function buildDanawaSearchUrl(device: DeviceSpec): string {
+  const base = device.canonicalName
+    .replace(/\s*\([^)]*20\d{2}[^)]*\)/g, "")
+    .trim();
+  return `https://search.danawa.com/dsearch.php?query=${encodeURIComponent(base)}`;
+}
+
+/**
+ * Returns 3~4 curated rival devices in the same category for the `[+ 비교 기기 추가]` picker.
+ */
+export function getSuggestedCompareRivals(device: DeviceSpec, limit = 4): DeviceSpec[] {
+  const picks: DeviceSpec[] = [];
+  const push = (d: DeviceSpec | undefined | null) => {
+    if (!d || d.slug === device.slug || picks.some((p) => p.slug === d.slug)) return;
+    picks.push(d);
+  };
+
+  push(getDefaultComparePeer(device));
+
+  const sameCat = MASTER_CATALOG.filter((d) => d.category === device.category && d.slug !== device.slug).sort(
+    (a, b) => b.releaseYear - a.releaseYear
+  );
+  for (const d of sameCat) {
+    if (picks.length >= limit) break;
+    push(d);
+  }
+  return picks.slice(0, limit);
+}
+
 const CURATED_DEFAULT_PEERS: Record<string, string> = {
   "macbook-air-13-m1": "macbook-pro-14-m4",
   "macbook-air-13-m2": "macbook-pro-14-m4",
