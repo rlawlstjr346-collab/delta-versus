@@ -70,7 +70,7 @@ describe("parseMyDevice — Windows", () => {
     expect(r.specs.ramGB).toBe(32);
     expect(r.specs.gpu).toBe("NVIDIA GeForce RTX 4070 Ti");
     expect(r.specs.osVersion).toBe("Windows 11 Pro 24H2");
-    expect(r.displayName).toBe("AMD Ryzen 5 7500F + NVIDIA GeForce RTX 4070 Ti 데스크톱");
+    expect(r.displayName).toBe("AMD Ryzen 5 7500F + RTX 4070 Ti (32GB)");
     expect(r.sources).toContain("webgl");
   });
   it("한글 정보 파싱", () => {
@@ -137,7 +137,7 @@ describe("parseMyDevice — Android UA-CH / 자연어", () => {
     expect(r.specs.gpu).toBe("NVIDIA GeForce RTX 4070 Ti");
     expect(r.specs.ramGB).toBe(32);
     expect(r.specs.storage).toBe("1TB");
-    expect(r.displayName).toBe("AMD Ryzen 5 7500F + NVIDIA GeForce RTX 4070 Ti 데스크톱");
+    expect(r.displayName).toBe("AMD Ryzen 5 7500F + RTX 4070 Ti (32GB)");
   });
 });
 
@@ -191,7 +191,7 @@ GPU_SMI: NVIDIA GeForce RTX 5070 Ti, 16303 MiB
     expect(parsed.specs.cpuCores).toBe(16);
     expect(parsed.specs.gpu).toBe("NVIDIA GeForce RTX 5070 Ti");
     expect(parsed.specs.ramGB).toBe(32);
-    expect(parsed.displayName).toBe("AMD Ryzen 7 9800X3D + NVIDIA GeForce RTX 5070 Ti 데스크톱");
+    expect(parsed.displayName).toBe("AMD Ryzen 7 9800X3D + RTX 5070 Ti (32GB)");
     expect(parsed.displayName).not.toContain("GTX 980");
   });
 });

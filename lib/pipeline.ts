@@ -15,6 +15,7 @@ import {
   setEdgeCached,
 } from "./cache";
 import { CATEGORY_LABEL, detectCategory, isChinaDomestic } from "./category";
+import { extractRamGbFromQuery, tryBuildVerifiedCustomRig } from "./customRig";
 import {
   buildUnresolvedReason,
   buildUnresolvedSuggestions,
@@ -254,8 +255,38 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
 
   const finalizeProfile = (baseProfile: DeviceProfile): DeviceProfile => {
     const withRegion = addRegionDefaultCheckpoints(structuredClone(baseProfile), regionSku);
-    return pinned ? applySpecPinToProfile(withRegion, pin) : withRegion;
+    if (pinned) return applySpecPinToProfile(withRegion, pin);
+    // For "+" custom PC combos where parseQueryWithSpecPin preserves rawQuery, honor explicit RAM GB (e.g. "Ryzen 5 7500F + RTX 4070 Ti 32GB")
+    if (/\+/.test(cleaned)) {
+      const explicitComboRam = extractRamGbFromQuery(cleaned);
+      if (explicitComboRam !== null) {
+        return applySpecPinToProfile(withRegion, {
+          rawQuery: cleaned,
+          baseQuery: cleaned,
+          ramGb: explicitComboRam,
+        });
+      }
+    }
+    return withRegion;
   };
+
+  // 0. Track B — Deterministic Verified Custom Rig Synthesis (0ms, bypasses stale D1 LLM snapshots & OEM gate)
+  // Handles "[Real CPU] + [Real GPU] (RAM)", "[Real GPU/CPU] PC / 데스크톱 / 조립PC / 본체"
+  // while strictly blocking OEM prebuilt queries and fake/unreleased SKUs (e.g. "RTX 9090 PC").
+  const customRigEarly = tryBuildVerifiedCustomRig(cleaned) ?? tryBuildVerifiedCustomRig(canonicalName);
+  if (customRigEarly && !findSeedProfile(canonicalName) && !findSeedProfile(cleaned)) {
+    const sanitized = attachGenerations(customRigEarly.profile, alias.generations);
+    const check = validateHardwareOntology(sanitized, rawConstraints);
+    if (check.valid) {
+      return {
+        profile: addRegionDefaultCheckpoints(structuredClone(sanitized), regionSku),
+        pipeline: "seed",
+        model: null,
+        cached: false,
+        notes: [...notes, customRigEarly.note],
+      };
+    }
+  }
 
   // 1. 4-Tier Read-Through Cache (v2 prefix) — Re-verified through Hardware Ontology Gate on read!
   if (!options.forceRefresh) {
@@ -346,7 +377,32 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
     }
   }
 
-  // 2c. Layer 1c — Custom PC CPU + GPU Combo Promotion (e.g., "Ryzen 7 7800X3D + RTX 4060")
+  // 2c. Track B — Verified Custom Rig / Desktop Component Synthesis (0ms, zero Gemini OEM gate)
+  // Handles "[Real CPU] + [Real GPU] (RAM)", "[Real GPU/CPU] PC / 데스크톱 / 조립PC / 본체"
+  // while strictly blocking OEM prebuilt queries and fake/unreleased SKUs (e.g. "RTX 9090 PC").
+  const customRig = tryBuildVerifiedCustomRig(cleaned) ?? tryBuildVerifiedCustomRig(canonicalName);
+  if (customRig) {
+    const sanitized = attachGenerations(customRig.profile, alias.generations);
+    const check = validateHardwareOntology(sanitized, rawConstraints);
+    if (check.valid) {
+      const envelope: CachedProfileEnvelope = {
+        profile: sanitized,
+        pipeline: "seed",
+        model: null,
+        notes: [...notes, customRig.note],
+      };
+      void cacheIfQualified(cacheKey, envelope, rawConstraints);
+      return {
+        profile: addRegionDefaultCheckpoints(structuredClone(sanitized), regionSku),
+        pipeline: "seed",
+        model: null,
+        cached: false,
+        notes: envelope.notes,
+      };
+    }
+  }
+
+  // 2d. Layer 1c — Legacy Custom PC CPU + GPU Combo Promotion fallback
   const comboProfile = findAndBuildSiliconComboProfile(canonicalName) ?? findAndBuildSiliconComboProfile(lookupQuery);
   if (comboProfile) {
     const sanitized = attachGenerations(sanitizeDeviceProfile(comboProfile, comboProfile.device.name), alias.generations);

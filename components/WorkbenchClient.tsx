@@ -7,9 +7,13 @@ import {
   type DetectedClientEnv,
   type SavedVerifiedDevice,
 } from "@/lib/clientDeviceDetect";
+import { compareDevices } from "@/lib/compare";
+import { selectEcosystemPeers } from "@/lib/constellationPeers";
+import { buildInstantSingleResult } from "@/lib/customRig";
 import { parseIntent } from "@/lib/intent";
+import { buildMarketLinksForProfile } from "@/lib/markets";
 import { SHOWCASE_CARDS, SHOWCASE_TABS, type ShowcaseTabId } from "@/lib/showcase";
-import type { AnalyzeResult, ConstellationPeer, RegionSku } from "@/lib/types";
+import type { AnalyzeResult, ConstellationPeer, DeviceProfile, RegionSku } from "@/lib/types";
 import { DeviceSearchInput } from "./DeviceSearchInput";
 import { MyDeviceModal } from "./MyDeviceModal";
 import { ResultView } from "./ResultView";
@@ -50,6 +54,7 @@ export function WorkbenchClient({ initialEmbed = false }: WorkbenchClientProps) 
   const inputARef = useRef<HTMLInputElement | null>(null);
   const inputBRef = useRef<HTMLInputElement | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
+  const verifiedRigProfilesRef = useRef<Map<string, DeviceProfile>>(new Map());
 
   useEffect(() => {
     let active = true;
@@ -143,7 +148,50 @@ export function WorkbenchClient({ initialEmbed = false }: WorkbenchClientProps) 
         if (!res.ok) {
           throw new Error(json?.error || `기기를 불러오지 못했습니다 (${res.status})`);
         }
-        const parsed = json as AnalyzeResult;
+        let parsed = json as AnalyzeResult;
+
+        // Preserve locally verified Custom Rig profile in Compare mode if server couldn't match an obscure local CPU string
+        if (parsed.mode === "compare") {
+          const localA =
+            parsed.meta.pipeline[0] === "unresolved"
+              ? verifiedRigProfilesRef.current.get(intent.a.trim().toLowerCase()) ?? null
+              : null;
+          const localB =
+            parsed.meta.pipeline[1] === "unresolved" && intent.b
+              ? verifiedRigProfilesRef.current.get(intent.b.trim().toLowerCase()) ?? null
+              : null;
+          if (localA || localB) {
+            const nextA = localA ?? parsed.a;
+            const nextB = localB ?? parsed.b;
+            const cmp = compareDevices(nextA, nextB, region);
+            parsed = {
+              ...parsed,
+              a: nextA,
+              b: nextB,
+              verdict: cmp.verdict,
+              comparisonRows: cmp.comparisonRows,
+              powerTcoNote: cmp.powerTcoNote,
+              marketLinks: {
+                a: localA ? buildMarketLinksForProfile(nextA, nextA.device.name, region) : parsed.marketLinks.a,
+                b: localB ? buildMarketLinksForProfile(nextB, nextB.device.name, region) : parsed.marketLinks.b,
+              },
+              peers: selectEcosystemPeers(nextA, nextB, 16),
+              meta: {
+                ...parsed.meta,
+                pipeline: [
+                  localA ? "seed" : parsed.meta.pipeline[0],
+                  localB ? "seed" : parsed.meta.pipeline[1],
+                ],
+              },
+            };
+          }
+        } else if (parsed.meta.pipeline[0] === "unresolved") {
+          const localSingle = verifiedRigProfilesRef.current.get(intent.a.trim().toLowerCase()) ?? null;
+          if (localSingle) {
+            parsed = buildInstantSingleResult(localSingle, region);
+          }
+        }
+
         setResult(parsed);
         if (parsed.mode === "compare") {
           setInputA(parsed.a.device.name);
@@ -449,12 +497,25 @@ export function WorkbenchClient({ initialEmbed = false }: WorkbenchClientProps) 
         savedDevice={savedDevice}
         targetSlot="A"
         onClose={() => setModalOpen(false)}
-        onApply={(name) => {
+        onApply={(name, _target, instantProfile) => {
           setInputA(name);
+          setError(null);
+          if (instantProfile) {
+            verifiedRigProfilesRef.current.set(name.trim().toLowerCase(), instantProfile);
+            verifiedRigProfilesRef.current.set(instantProfile.device.name.trim().toLowerCase(), instantProfile);
+          }
+
           if (result && result.mode === "compare") {
             runAnalyze(name, result.b.device.name, regionSku);
           } else if (inputB.trim()) {
             runAnalyze(name, inputB, regionSku);
+          } else if (instantProfile) {
+            // 0ms instant landing directly into Slot A — zero LLM latency!
+            const instantResult = buildInstantSingleResult(instantProfile, regionSku);
+            setInputA(instantProfile.device.name);
+            setInputB("");
+            setResult(instantResult);
+            syncUrl(instantProfile.device.name, "", regionSku, false);
           } else {
             runAnalyze(name, "", regionSku);
           }

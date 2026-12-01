@@ -165,7 +165,8 @@ export function parseQueryWithSpecPin(rawQuery: string): SpecPin {
     }
   }
 
-  // 5. GPU hint extraction (only strip if a meaningful base device name remains)
+  // 5. GPU hint extraction (only strip if a meaningful OEM device name remains — never strip for Custom PC / "RTX ... 데스크톱")
+  const GENERIC_PC_ONLY_RE = /^(?:pc|desktop|custom\s*pc|custom\s*rig|데스크톱|조립\s*pc|조립컴|본체|컴퓨터)$/i;
   const gpuPatterns: RegExp[] = [
     /(?:NVIDIA\s+)?RTX\s*(?:500|1000|2000|3000|3500|4000|5000)\s*Ada(?:\s*Generation)?(?:\s*Laptop(?:\s*GPU)?)?/i,
     /(?:NVIDIA\s+)?(?:GeForce\s+)?RTX\s*(?:3050|3060|3070|3080|4050|4060|4070|4080|4090|5050|5060|5070|5080|5090)(?:\s*(?:Ti|Super))?(?:\s*Laptop(?:\s*GPU)?)?/i,
@@ -177,14 +178,14 @@ export function parseQueryWithSpecPin(rawQuery: string): SpecPin {
     const m = working.match(re);
     if (!m) continue;
     const candidateBase = cleanResidualQuery(working.replace(m[0], " "));
-    if (candidateBase.length >= 3) {
+    if (candidateBase.length >= 3 && !GENERIC_PC_ONLY_RE.test(candidateBase)) {
       gpuHint = normalizeGpuHint(m[0]);
       working = candidateBase;
       break;
     }
   }
 
-  // 6. CPU hint extraction (only strip when not embedded in model name and base device remains)
+  // 6. CPU hint extraction (only strip when not embedded in model name and meaningful OEM base remains)
   if (!preserveEmbeddedCpu) {
     const cpuPatterns: RegExp[] = [
       /(?:Intel\s+)?(?:Core\s+)?(?:Ultra|울트라)\s*[579](?:\s*(?:125H|135H|155H|165H|185H|225H|226V|228V|255H|256V|258V|265H|268V|285H|288V))?/i,
@@ -197,7 +198,7 @@ export function parseQueryWithSpecPin(rawQuery: string): SpecPin {
       const m = working.match(re);
       if (!m) continue;
       const candidateBase = cleanResidualQuery(working.replace(m[0], " "));
-      if (candidateBase.length >= 3) {
+      if (candidateBase.length >= 3 && !GENERIC_PC_ONLY_RE.test(candidateBase)) {
         cpuHint = normalizeCpuHint(m[0]);
         working = candidateBase;
         break;

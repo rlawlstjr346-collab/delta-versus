@@ -1,3 +1,11 @@
+export const OS_SPEC_COMMANDS = {
+  windows:
+    'powershell -NoProfile -Command "$c=(Get-CimInstance Win32_Processor).Name; $g=(Get-CimInstance Win32_VideoController | Where-Object {$_.Name -notmatch \'Basic|Microsoft\'}).Name -join \', \'; $r=[math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB); \\"Processor`t$c`nGPU_SMI: $g`nInstalled RAM`t$r.0 GB`nDevice specifications\\" | Set-Clipboard; Write-Host \'복사 완료 — 브라우저에 붙여넣기 하세요\'"',
+  macos: "system_profiler SPHardwareDataType | head -n 14 | pbcopy",
+  linux:
+    "(LC_ALL=C lscpu | grep -iE 'Architecture|Model name|^CPU\\(s\\):|Thread\\(s\\) per core|Core\\(s\\) per socket'; LC_ALL=C free -h | grep -i '^Mem:'; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null | sed 's/^/GPU_SMI: /'; LC_ALL=C lspci | grep -iE 'vga|3d|display') | (wl-copy 2>/dev/null || xclip -selection clipboard 2>/dev/null || xsel --clipboard --input 2>/dev/null || cat)",
+} as const;
+
 export interface MyDeviceHints {
   webglRenderer?: string | null;
   uaModel?: string | null;
@@ -281,11 +289,43 @@ function parseDanawaOrPcText(text: string): {
   return { cpu, gpu, ramGB, storage };
 }
 
-function buildPcDisplayName(cpu: string | null, gpu: string | null): string {
-  if (cpu && gpu) return `${cpu} + ${gpu} 데스크톱`;
-  if (cpu) return `${cpu} PC`;
-  if (gpu) return `${gpu} PC`;
+function compactGpuForCombo(gpu: string): string {
+  return gpu
+    .replace(/^NVIDIA\s+GeForce\s+/i, "")
+    .replace(/^AMD\s+Radeon\s+/i, "Radeon ")
+    .replace(/^Intel\s+Arc\s+/i, "Arc ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function buildPcDisplayName(cpu: string | null, gpu: string | null, ramGB?: number | null): string {
+  const ramSuffix = ramGB && Number.isFinite(ramGB) && ramGB > 0 ? ` (${Math.round(ramGB)}GB)` : "";
+  if (cpu && gpu) {
+    return `${cpu} + ${compactGpuForCombo(gpu)}${ramSuffix}`;
+  }
+  if (gpu) {
+    // Pure official GPU name — NEVER append artificial " PC"
+    return gpu;
+  }
+  if (cpu) {
+    return `${cpu}${ramSuffix}`;
+  }
   return "내 PC";
+}
+
+function parseExplicitWindowsGpu(text: string): string | null {
+  const smi = parseNvidiaSmiGpu(text);
+  if (smi) return smi;
+
+  const labeled = text.match(/(?:Graphics\s*Card|GPU|그래픽\s*카드|비디오\s*카드)\s*[:：\t]\s*([^\r\n]+)/i);
+  if (labeled) {
+    const first = labeled[1].split(",")[0]?.trim() ?? "";
+    if (first && !isMaskedOrGenericGpu(first)) return first;
+  }
+
+  const fromText = parseDanawaOrPcText(text).gpu;
+  if (fromText && !isMaskedOrGenericGpu(fromText)) return fromText;
+  return null;
 }
 
 export function parseMyDevice(rawText: string, hints: MyDeviceHints = {}): ParsedMyDevice {
@@ -306,32 +346,35 @@ export function parseMyDevice(rawText: string, hints: MyDeviceHints = {}): Parse
 
   const webglGpu = cleanWebglRenderer(hints.webglRenderer);
 
-  // 1. Windows ms-settings:about (EN / KO)
-  if (/Device specifications|Windows specifications|장치 사양|Windows 사양|Installed RAM|설치된 RAM/i.test(text)) {
-    const procMatch = text.match(/(?:Processor|프로세서)\s+([^\r\n]+)/i);
+  // 1. Windows ms-settings:about / PowerShell / Korean Windows summary (EN / KO)
+  if (/Device specifications|Windows specifications|장치 사양|Windows 사양|Installed RAM|설치된 RAM|그래픽\s*카드\s*[:：\t]/i.test(text)) {
+    const procMatch = text.match(/(?:Processor|프로세서)\s*[:：\t ]+([^\r\n]+)/i);
     if (procMatch) specs.cpu = cleanCpuName(procMatch[1]);
 
-    const ramMatch = text.match(/(?:Installed RAM|설치된 RAM)\s+([\d.]+)\s*GB/i);
+    const ramMatch = text.match(/(?:Installed RAM|설치된 RAM|설치된 메모리)\s*[:：\t ]+([\d.]+)\s*(?:GB|기가)/i);
     if (ramMatch) specs.ramGB = normalizeRamGB(Number(ramMatch[1]));
 
-    const edMatch = text.match(/(?:Edition|에디션)\s+([^\r\n]+)/i);
-    const verMatch = text.match(/(?:Version|버전)\s+([^\r\n]+)/i);
+    const edMatch = text.match(/(?:Edition|에디션)\s*[:：\t ]+([^\r\n]+)/i);
+    const verMatch = text.match(/(?:Version|버전)\s*[:：\t ]+([^\r\n]+)/i);
     if (edMatch || verMatch) {
       specs.osVersion = [edMatch?.[1]?.trim(), verMatch?.[1]?.trim()].filter(Boolean).join(" ");
     }
 
-    if (webglGpu) {
+    const textGpu = parseExplicitWindowsGpu(text);
+    if (textGpu) {
+      specs.gpu = textGpu;
+    } else if (webglGpu) {
       specs.gpu = webglGpu;
       sources.push("webgl");
     }
 
-    const displayName = buildPcDisplayName(specs.cpu, specs.gpu);
+    const displayName = buildPcDisplayName(specs.cpu, specs.gpu, specs.ramGB);
     return {
       os: "windows",
       displayName,
       specs,
       sources,
-      confidence: specs.cpu ? "high" : "medium",
+      confidence: specs.cpu || specs.gpu ? "high" : "medium",
     };
   }
 
@@ -364,34 +407,63 @@ export function parseMyDevice(rawText: string, hints: MyDeviceHints = {}): Parse
     };
   }
 
-  // 3. Linux lscpu / free / nvidia-smi / lspci
-  if (/Architecture:|Model name:|VGA compatible controller|3D controller|Display controller|Mem:\s+\d|GPU_SMI:|,\s*\d+\s*MiB\b/i.test(text)) {
-    const cpuMatch = text.match(/Model name:\s*([^\r\n]+)/i);
-    if (cpuMatch) specs.cpu = cleanCpuName(cpuMatch[1]);
+  // 3. Linux lscpu / free / nvidia-smi / lspci (EN & KO locale resilient!)
+  if (
+    /Architecture:|아키텍처:|Model name:|모델\s*이름:|CPU\s*모델:|코어당\s*스레드\s*수:|소켓당\s*코어\s*수:|VGA compatible controller|3D controller|Display controller|(?:Mem|메모리):\s+\d|GPU_SMI:|,\s*\d+\s*MiB\b/i.test(
+      text
+    )
+  ) {
+    const cpuMatch = text.match(/(?:Model name|모델\s*이름|CPU\s*모델)\s*[:：]\s*([^\r\n]+)/i);
+    if (cpuMatch) {
+      specs.cpu = cleanCpuName(cpuMatch[1]);
+    } else {
+      // Fallback: extract CPU directly from text if lscpu key label was omitted or localized differently
+      const fallbackPc = parseDanawaOrPcText(text);
+      if (fallbackPc.cpu) specs.cpu = fallbackPc.cpu;
+    }
 
-    const coresMatch = text.match(/^CPU\(s\):\s*(\d+)/im);
-    if (coresMatch) specs.cpuCores = Number(coresMatch[1]);
+    const coresMatch = text.match(/^(?:CPU\(s\)|CPU)\s*[:：]\s*(\d+)/im);
+    if (coresMatch) {
+      specs.cpuCores = Number(coresMatch[1]);
+    } else {
+      const coresPerSocket = text.match(/(?:Core\(s\)\s*per\s*socket|소켓당\s*코어\s*수)\s*[:：]\s*(\d+)/i);
+      const threadsPerCore = text.match(/(?:Thread\(s\)\s*per\s*core|코어당\s*스레드\s*수)\s*[:：]\s*(\d+)/i);
+      if (coresPerSocket) {
+        const c = Number(coresPerSocket[1]);
+        const t = threadsPerCore ? Number(threadsPerCore[1]) : 1;
+        if (Number.isFinite(c) && c > 0) specs.cpuCores = c * Math.max(1, t);
+      }
+    }
 
-    const memGiMatch = text.match(/Mem:\s+([\d.]+)\s*Gi/i);
-    const memGMatch = text.match(/Mem:\s+([\d.]+)\s*G\b/i);
-    const memMiMatch = text.match(/Mem:\s+([\d.]+)\s*Mi/i);
-    if (memGiMatch) specs.ramGB = normalizeRamGB(Number(memGiMatch[1]));
-    else if (memGMatch) specs.ramGB = normalizeRamGB(Number(memGMatch[1]));
-    else if (memMiMatch) specs.ramGB = normalizeRamGB(Number(memMiMatch[1]) / 1024);
+    const memMatch = text.match(/(?:Mem|메모리)\s*[:：]\s*([\d.]+)\s*(GiB|Gi|GB|G|MiB|Mi|MB|M)\b/i);
+    if (memMatch) {
+      const val = Number(memMatch[1]);
+      const unit = memMatch[2].toLowerCase();
+      if (unit.startsWith("m")) {
+        specs.ramGB = normalizeRamGB(val / 1024);
+      } else {
+        specs.ramGB = normalizeRamGB(val);
+      }
+    }
 
-    // Highest priority: real nvidia-smi output -> lspci -> unmasked WebGL fallback
+    // Highest priority: real nvidia-smi output -> lspci -> text GPU -> unmasked WebGL fallback
     const smiGpu = parseNvidiaSmiGpu(text);
     const lspciGpu = parseLspciGpu(text);
     if (smiGpu) {
       specs.gpu = smiGpu;
     } else if (lspciGpu) {
       specs.gpu = lspciGpu;
-    } else if (webglGpu) {
-      specs.gpu = webglGpu;
-      sources.push("webgl");
+    } else {
+      const fallbackGpu = parseDanawaOrPcText(text).gpu;
+      if (fallbackGpu) {
+        specs.gpu = fallbackGpu;
+      } else if (webglGpu) {
+        specs.gpu = webglGpu;
+        sources.push("webgl");
+      }
     }
 
-    const displayName = buildPcDisplayName(specs.cpu, specs.gpu);
+    const displayName = buildPcDisplayName(specs.cpu, specs.gpu, specs.ramGB);
     return {
       os: "linux",
       displayName,
@@ -432,7 +504,7 @@ export function parseMyDevice(rawText: string, hints: MyDeviceHints = {}): Parse
       specs.storage = pc.storage;
       return {
         os: "text",
-        displayName: buildPcDisplayName(specs.cpu, specs.gpu),
+        displayName: buildPcDisplayName(specs.cpu, specs.gpu, specs.ramGB),
         specs,
         sources,
         confidence: specs.cpu && specs.gpu ? "high" : "medium",

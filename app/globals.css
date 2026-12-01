@@ -2200,9 +2200,10 @@ a:focus-visible {
   .ac-single-top-grid,
   .ac-single-grid-3,
   .ac-single-grid-2,
-  .ac-refurb-block {
+  .ac-refurb-block,
+  .ac-col-2.ac-refurb-compare {
     grid-template-columns: 1fr;
-    row-gap: 14px;
+    row-gap: 18px;
   }
 
   .ac-single-metric-cell {

@@ -7,7 +7,9 @@ import {
   type DetectedClientEnv,
   type SavedVerifiedDevice,
 } from "@/lib/clientDeviceDetect";
-import { parseMyDevice, type MyDeviceHints, type ParsedMyDevice } from "@/lib/parseMyDevice";
+import { tryBuildVerifiedCustomRigFromParsed } from "@/lib/customRig";
+import { OS_SPEC_COMMANDS, parseMyDevice, type MyDeviceHints, type ParsedMyDevice } from "@/lib/parseMyDevice";
+import type { DeviceProfile } from "@/lib/types";
 
 interface MyDeviceModalProps {
   open: boolean;
@@ -15,29 +17,44 @@ interface MyDeviceModalProps {
   savedDevice: SavedVerifiedDevice | null;
   targetSlot?: "A" | "B";
   onClose: () => void;
-  onApply: (deviceName: string, target: "A" | "B") => void;
+  onApply: (deviceName: string, target: "A" | "B", instantProfile?: DeviceProfile | null) => void;
   onSavedDeviceChange: (device: SavedVerifiedDevice | null) => void;
 }
 
 type OsGuideTab = "windows" | "macos" | "linux";
 
-const WINDOWS_SPEC_CMD =
-  'powershell -NoProfile -Command "$c=(Get-CimInstance Win32_Processor).Name; $g=(Get-CimInstance Win32_VideoController | Where-Object {$_.Name -notmatch \'Basic|Microsoft\'}).Name -join \', \'; $r=[math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB); \\"Processor`t$c`nGPU_SMI: $g`nInstalled RAM`t$r.0 GB`nDevice specifications\\" | Set-Clipboard; Write-Host \'복사 완료 — 브라우저에 붙여넣기 하세요\'"';
-
-const MACOS_SPEC_CMD = "system_profiler SPHardwareDataType | head -n 14 | pbcopy";
-
-const LINUX_SPEC_CMD =
-  "(lscpu | grep -iE 'Architecture|Model name|^CPU\\(s\\):'; free -h | grep -i '^Mem:'; nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null | sed 's/^/GPU_SMI: /'; lspci | grep -iE 'vga|3d|display')";
-
-function toSavedDevice(parsed: ParsedMyDevice): SavedVerifiedDevice {
+function toSavedDevice(parsed: ParsedMyDevice, overrideName?: string): SavedVerifiedDevice {
   return {
-    displayName: parsed.displayName,
+    displayName: overrideName || parsed.displayName,
     cpu: parsed.specs.cpu,
     gpu: parsed.specs.gpu,
     ramGB: parsed.specs.ramGB,
     os: parsed.os,
     savedAt: new Date().toISOString(),
   };
+}
+
+function buildInstantProfileFromSaved(saved: SavedVerifiedDevice): DeviceProfile | null {
+  const synthetic: ParsedMyDevice = {
+    os:
+      saved.os === "linux" || saved.os === "windows" || saved.os === "macos" || saved.os === "android" || saved.os === "ios"
+        ? saved.os
+        : "text",
+    displayName: saved.displayName,
+    specs: {
+      cpu: saved.cpu,
+      cpuCores: null,
+      gpu: saved.gpu,
+      ramGB: saved.ramGB,
+      storage: null,
+      model: null,
+      osVersion: null,
+      batteryHealth: null,
+    },
+    sources: ["text"],
+    confidence: "high",
+  };
+  return tryBuildVerifiedCustomRigFromParsed(synthetic)?.profile ?? null;
 }
 
 function initialOsTab(os: DetectedClientEnv["os"]): OsGuideTab {
@@ -81,10 +98,11 @@ export function MyDeviceModal({
 
   function applyVerifiedParsed(result: ParsedMyDevice) {
     if (!result.displayName) return;
-    const verified = toSavedDevice(result);
+    const instantRig = tryBuildVerifiedCustomRigFromParsed(result);
+    const verified = toSavedDevice(result, instantRig?.profile.device.name);
     saveVerifiedDevice(verified);
     onSavedDeviceChange(verified);
-    onApply(verified.displayName, targetSlot);
+    onApply(verified.displayName, targetSlot, instantRig?.profile ?? null);
     onClose();
   }
 
@@ -101,10 +119,11 @@ export function MyDeviceModal({
       const result = parseMyDevice(clip, hints);
       if (result.displayName && result.confidence !== "low") {
         e.preventDefault();
-        const verified = toSavedDevice(result);
+        const instantRig = tryBuildVerifiedCustomRigFromParsed(result);
+        const verified = toSavedDevice(result, instantRig?.profile.device.name);
         saveVerifiedDevice(verified);
         onSavedDeviceChange(verified);
-        onApply(verified.displayName, targetSlot);
+        onApply(verified.displayName, targetSlot, instantRig?.profile ?? null);
         onClose();
         return;
       }
@@ -126,12 +145,7 @@ export function MyDeviceModal({
   if (!open) return null;
 
   async function copySpecCommand() {
-    const cmd =
-      osTab === "windows"
-        ? WINDOWS_SPEC_CMD
-        : osTab === "macos"
-        ? MACOS_SPEC_CMD
-        : LINUX_SPEC_CMD;
+    const cmd = OS_SPEC_COMMANDS[osTab];
     try {
       await navigator.clipboard.writeText(cmd);
       setCopied(true);
@@ -191,7 +205,7 @@ export function MyDeviceModal({
                 type="button"
                 className="btn-ink btn-sm"
                 onClick={() => {
-                  onApply(savedDevice.displayName, targetSlot);
+                  onApply(savedDevice.displayName, targetSlot, buildInstantProfileFromSaved(savedDevice));
                   onClose();
                 }}
                 data-testid="launch-saved-device-btn"
