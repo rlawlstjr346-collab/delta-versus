@@ -8,9 +8,11 @@ import {
 import {
   CACHE_VERSION,
   getCached,
+  getD1Cached,
   getEdgeCached,
   normalizeCacheKey,
   setCached,
+  setD1Cached,
   setEdgeCached,
 } from "./cache";
 import { CATEGORY_LABEL, detectCategory, isChinaDomestic } from "./category";
@@ -134,10 +136,11 @@ function buildUnresolvedProfile(query: string): DeviceProfile {
   );
 }
 
-function cacheIfQualified(cacheKey: string, envelope: CachedProfileEnvelope): void {
+async function cacheIfQualified(cacheKey: string, envelope: CachedProfileEnvelope): Promise<void> {
   if (isCacheableProfile(envelope.profile)) {
     setCached(cacheKey, envelope);
     void setEdgeCached(cacheKey, envelope, 6 * 60 * 60);
+    await setD1Cached(cacheKey, envelope);
   }
 }
 
@@ -171,9 +174,20 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
     return pinned ? applySpecPinToProfile(withRegion, pin) : withRegion;
   };
 
-  // 1. Check Worker LRU / local dev cache + Cloudflare Edge Cache API (0 KV)
+  // 1. 4-Tier Read-Through Cache: 1) Worker Memory LRU (0ms) -> 2) Cloudflare Edge Cache API -> 3) Cloudflare D1 Persistent Snapshot
   if (!options.forceRefresh) {
-    const hit = getCached<CachedProfileEnvelope>(cacheKey) ?? (await getEdgeCached<CachedProfileEnvelope>(cacheKey));
+    let hit = getCached<CachedProfileEnvelope>(cacheKey);
+    let cacheSource = "워커 메모리 LRU(0ms) 즉시 응답";
+
+    if (!hit) {
+      hit = await getEdgeCached<CachedProfileEnvelope>(cacheKey);
+      cacheSource = "Cloudflare Edge 캐시 즉시 응답";
+    }
+    if (!hit) {
+      hit = await getD1Cached<CachedProfileEnvelope>(cacheKey);
+      cacheSource = "Cloudflare D1 영구 스냅샷 캐시 응답";
+    }
+
     if (hit && isCacheableProfile(hit.profile)) {
       const cloned = attachGenerations(structuredClone(hit.profile), alias.generations);
       return {
@@ -181,7 +195,7 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
         pipeline: hit.pipeline,
         model: hit.model,
         cached: true,
-        notes: [...notes, ...hit.notes, "워커 LRU · Edge 캐시에서 즉시 응답"],
+        notes: [...notes, ...hit.notes, cacheSource],
       };
     }
   }
@@ -268,7 +282,7 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
           model: grounded.model,
           notes: [...notes, `${grounded.model} + Google Search 그라운딩 + 실리콘 DB 결합 완료`],
         };
-        cacheIfQualified(cacheKey, envelope);
+        await cacheIfQualified(cacheKey, envelope);
         return {
           profile: finalizeProfile(enriched),
           pipeline: "gemini-grounded",
@@ -311,7 +325,7 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
             model: extracted.model,
             notes: [...notes, `Geekbench/EN Infobox/Wikidata 기반 ${extracted.model} 수치 추출`],
           };
-          cacheIfQualified(cacheKey, envelope);
+          await cacheIfQualified(cacheKey, envelope);
           return {
             profile: finalizeProfile(enriched),
             pipeline: "gemini-openweb",
@@ -331,7 +345,7 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
           model: null,
           notes: [...notes, "Geekbench 6 · 영문 Infobox · Wikidata · 실리콘 DB 결정론 추출"],
         };
-        cacheIfQualified(cacheKey, envelope);
+        await cacheIfQualified(cacheKey, envelope);
         return {
           profile: finalizeProfile(enriched),
           pipeline: "openweb-parser",

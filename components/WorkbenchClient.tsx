@@ -16,6 +16,7 @@ import { ResultView } from "./ResultView";
 
 interface WorkbenchClientProps {
   initialPeers?: ConstellationPeer[];
+  initialEmbed?: boolean;
 }
 
 const DEFAULT_CLIENT_ENV: DetectedClientEnv = {
@@ -32,7 +33,7 @@ const DEFAULT_CLIENT_ENV: DetectedClientEnv = {
   liveCard: null,
 };
 
-export function WorkbenchClient(_props: WorkbenchClientProps) {
+export function WorkbenchClient({ initialEmbed = false }: WorkbenchClientProps) {
   const [inputA, setInputA] = useState("");
   const [inputB, setInputB] = useState("");
   const [regionSku, setRegionSku] = useState<RegionSku>("kr_official");
@@ -40,6 +41,7 @@ export function WorkbenchClient(_props: WorkbenchClientProps) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showcaseTab, setShowcaseTab] = useState<ShowcaseTabId>("all");
+  const [embedMode, setEmbedMode] = useState(initialEmbed);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [clientEnv, setClientEnv] = useState<DetectedClientEnv>(DEFAULT_CLIENT_ENV);
@@ -47,6 +49,7 @@ export function WorkbenchClient(_props: WorkbenchClientProps) {
 
   const inputARef = useRef<HTMLInputElement | null>(null);
   const inputBRef = useRef<HTMLInputElement | null>(null);
+  const shellRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -58,6 +61,23 @@ export function WorkbenchClient(_props: WorkbenchClientProps) {
       active = false;
     };
   }, []);
+
+  // Post dynamic height updates to parent commerce PDP frame in embed mode
+  useEffect(() => {
+    if (!embedMode || typeof window === "undefined") return;
+    const el = shellRef.current ?? document.body;
+    const postHeight = () => {
+      const h = Math.ceil(el.scrollHeight || document.documentElement.scrollHeight);
+      if (h > 0 && window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: "DELTA_EMBED_HEIGHT", height: h }, "*");
+      }
+    };
+    postHeight();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(postHeight);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [embedMode, result, loading]);
 
   const syncUrl = useCallback(
     (aVal: string, bVal: string, region: RegionSku, replace = false) => {
@@ -147,6 +167,10 @@ export function WorkbenchClient(_props: WorkbenchClientProps) {
       const q = (params.get("q") ?? "").trim();
       const a = (params.get("a") ?? "").trim();
       const b = (params.get("b") ?? "").trim();
+      const isEmbedParam = params.get("embed") === "1" || params.get("embed") === "true";
+      if (initialEmbed || isEmbedParam) {
+        setEmbedMode(true);
+      }
       const regRaw = params.get("region");
       const reg: RegionSku =
         regRaw === "cn_import" || regRaw === "global" || regRaw === "kr_official" ? regRaw : "kr_official";
@@ -166,7 +190,7 @@ export function WorkbenchClient(_props: WorkbenchClientProps) {
     readUrlAndRun();
     window.addEventListener("popstate", readUrlAndRun);
     return () => window.removeEventListener("popstate", readUrlAndRun);
-  }, [runAnalyze]);
+  }, [runAnalyze, initialEmbed]);
 
   function handleFormSubmit(e?: React.FormEvent) {
     e?.preventDefault();
@@ -217,31 +241,33 @@ export function WorkbenchClient(_props: WorkbenchClientProps) {
   const submitLabel = isCompareDraft ? "비교하기" : "스펙 보기";
 
   return (
-    <div className="page-shell">
-      {/* Slim 56px Solid #FFFFFF Top Header (Left DELTA. | Right Prominent [내 기기 스펙 검증]) */}
-      <header className="site-header">
-        <div className="site-wrap site-header-inner">
-          <button
-            type="button"
-            className="site-brand"
-            onClick={handleResetHome}
-            aria-label="DELTA 홈으로 돌아가기"
-          >
-            DELTA<span className="site-brand-dot">.</span>
-          </button>
+    <div ref={shellRef} className={`page-shell ${embedMode ? "is-embed" : ""}`} data-embed={embedMode ? "true" : "false"}>
+      {/* Slim 56px Solid #FFFFFF Top Header (Hidden in /embed PDP widget mode) */}
+      {!embedMode && (
+        <header className="site-header">
+          <div className="site-wrap site-header-inner">
+            <button
+              type="button"
+              className="site-brand"
+              onClick={handleResetHome}
+              aria-label="DELTA 홈으로 돌아가기"
+            >
+              DELTA<span className="site-brand-dot">.</span>
+            </button>
 
-          <button
-            type="button"
-            className={`header-verify-btn ${savedDevice ? "has-saved" : ""}`}
-            onClick={() => setModalOpen(true)}
-            title={savedDevice ? `저장된 내 기기: ${savedDevice.displayName}` : "내 PC·노트북 스펙 검증"}
-            data-testid="open-my-device-modal"
-          >
-            {savedDevice && <span className="header-verify-dot" aria-hidden="true" />}
-            <span>내 기기 스펙 검증</span>
-          </button>
-        </div>
-      </header>
+            <button
+              type="button"
+              className={`header-verify-btn ${savedDevice ? "has-saved" : ""}`}
+              onClick={() => setModalOpen(true)}
+              title={savedDevice ? `저장된 내 기기: ${savedDevice.displayName}` : "내 PC·노트북 스펙 검증"}
+              data-testid="open-my-device-modal"
+            >
+              {savedDevice && <span className="header-verify-dot" aria-hidden="true" />}
+              <span>내 기기 스펙 검증</span>
+            </button>
+          </div>
+        </header>
+      )}
 
       <main className="site-main" data-testid={result ? "result-workspace" : "home-landing"}>
         {error && (
@@ -268,7 +294,7 @@ export function WorkbenchClient(_props: WorkbenchClientProps) {
         {/* ====================================================================
             HOME (/): Minimal Apple Compare Selector + 1-Line Popular List
            ==================================================================== */}
-        {!result && !loading && (
+        {!result && !loading && !embedMode && (
           <div className="site-wrap home-sheet">
             {/* Compact Centered Apple Compare 2-Column Selector (No Giant Banner Copy) */}
             <section className="home-selector-section" aria-label="기기 비교 검색">
@@ -403,6 +429,8 @@ export function WorkbenchClient(_props: WorkbenchClientProps) {
           <ResultView
             result={result}
             regionSku={regionSku}
+            savedDevice={savedDevice}
+            embedMode={embedMode}
             onRegionChange={handleRegionChange}
             onSelectSingle={(name) => runAnalyze(name, "", regionSku)}
             onCompareWith={(a, b) => runAnalyze(a, b, regionSku)}

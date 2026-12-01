@@ -7,6 +7,13 @@
   "vars": {
     "NEXT_PUBLIC_SITE_URL": "https://delta-versus.rlawlstjr346.workers.dev"
   },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "delta-versus-db",
+      "database_id": "d8374139-825a-47fc-8e3b-e9b0ae54f63b"
+    }
+  ],
   "assets": {
     "directory": ".open-next/assets",
     "binding": "ASSETS"

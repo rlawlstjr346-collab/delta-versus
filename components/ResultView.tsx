@@ -1,11 +1,17 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { extractBenchmarkMetrics, extractCompareBarMetrics } from "@/lib/benchmarks/metrics";
 import { detectSiliconEntries } from "@/lib/benchmarks/siliconDb";
 import { isChinaDomestic } from "@/lib/category";
+import type { SavedVerifiedDevice } from "@/lib/clientDeviceDetect";
 import { compareDevices } from "@/lib/compare";
 import { makeShortDeviceLabel } from "@/lib/constellation";
+import {
+  buildRefurbishedGuide,
+  partitionCompareAccordionSpecs,
+  partitionSingleAccordionSpecs,
+  type RefurbishedGuide,
+} from "@/lib/refurbished";
 import { buildMemoryDiagnostic } from "@/lib/specPinning";
 import {
   applyUniversalSelectionToProfile,
@@ -34,6 +40,8 @@ import { WhiteBenchmarkCube } from "./WhiteBenchmarkCube";
 interface ResultViewProps {
   result: AnalyzeResult;
   regionSku: RegionSku;
+  savedDevice?: SavedVerifiedDevice | null;
+  embedMode?: boolean;
   onRegionChange: (region: RegionSku) => void;
   onSelectSingle: (deviceName: string) => void;
   onCompareWith: (deviceA: string, deviceB: string) => void;
@@ -90,14 +98,12 @@ function pickAlignedMetricKey(
   keys: string[]
 ): string | null {
   if (profileB) {
-    // 1. Prefer a metric both devices have with numeric values (apples-to-apples)
     for (const k of keys) {
       if (hasValidNumeric(findSpec(profileA, k)) && hasValidNumeric(findSpec(profileB, k))) {
         return k;
       }
     }
   }
-  // 2. Otherwise pick the first key with a valid numeric value on either device
   for (const k of keys) {
     if (hasValidNumeric(findSpec(profileA, k)) || hasValidNumeric(findSpec(profileB, k))) {
       return k;
@@ -145,9 +151,6 @@ function fmtHours(item: SpecItem | null): string {
   return `약 ${h}시간`;
 }
 
-/**
- * Strictly separates Wh vs mAh battery capacity so laptops/UMPCs/tablets NEVER render `90 mAh`.
- */
 function formatBatteryCapacity(
   batWh: SpecItem | null,
   batMah: SpecItem | null,
@@ -283,12 +286,82 @@ function buildConfirmedSpecSummary(
   const ramStd = profile.device.optionCatalog?.ramStandard;
   const ramPart = ramNum ? `${ramNum}GB${ramStd ? ` ${ramStd}` : " RAM"}` : null;
 
-  // Avoid duplicate GPU text on Apple Silicon where CPU already implies GPU
   const showGpu =
     gpuPart &&
     (!cpuPart || !gpuPart.toLowerCase().includes(cpuPart.toLowerCase()));
 
   return [cpuPart, showGpu ? gpuPart : null, ramPart].filter(Boolean).join(" · ");
+}
+
+interface RefurbishedColumnProps {
+  guide: RefurbishedGuide;
+  slotTag: "single" | "a" | "b";
+  compact?: boolean;
+}
+
+function RefurbishedColumn({ guide, slotTag, compact = false }: RefurbishedColumnProps) {
+  return (
+    <div className={`ac-refurb-block ${compact ? "is-compact" : ""}`} data-testid={`refurb-col-${slotTag}`}>
+      {/* 1. Grade Price Bands (S / A / B) + New Price Savings */}
+      <div className="ac-refurb-panel">
+        <div className="ac-refurb-subhead">
+          <span className="ac-row-label">등급별 예상 시세</span>
+          <span className="ac-src-text tabular">신품 기준 약 {guide.baseNewManwon.toLocaleString("ko-KR")}만원</span>
+        </div>
+
+        <div className="ac-refurb-grades">
+          {guide.grades.map((g) => (
+            <div key={g.grade} className="ac-refurb-grade-row" data-testid={`refurb-grade-${slotTag}-${g.grade}`}>
+              <div className="ac-refurb-grade-meta">
+                <span className="ac-grade-tag">{g.grade}</span>
+                <span className="ac-grade-sub">{g.subtitle}</span>
+              </div>
+              <div className="ac-refurb-grade-bar" aria-hidden="true">
+                <div className="ac-bar-track">
+                  <div
+                    className={`ac-bar-fill ${g.grade === "S급" ? "fill-ink" : g.grade === "A급" ? "fill-b" : "fill-a"}`}
+                    style={{ transform: `scaleX(${g.barPct / 100})` }}
+                  />
+                </div>
+              </div>
+              <div className="ac-refurb-grade-price tabular">
+                <strong>{g.priceText}</strong>
+                <span className="ac-discount-pill">{g.discountLabel}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {guide.tradeIn && (
+          <div className="ac-refurb-tradein tabular" data-testid={`refurb-tradein-${slotTag}`}>
+            <div className="ac-tradein-top">
+              <span className="ac-tradein-label">내 기기 처분 시 예상 기변 추가금</span>
+              <strong className="ac-tradein-val">{guide.tradeIn.deltaText}</strong>
+            </div>
+            <div className="ac-sub-line">{guide.tradeIn.detailText}</div>
+          </div>
+        )}
+      </div>
+
+      {/* 2. Domain Inspection Checkpoints (3~4 Factual Rows) */}
+      <div className="ac-refurb-panel">
+        <div className="ac-refurb-subhead">
+          <span className="ac-row-label">리퍼 · 중고 검수 기준</span>
+        </div>
+        <div className="ac-refurb-checks">
+          {guide.checkpoints.map((cp) => (
+            <div key={cp.id} className="ac-refurb-check-row">
+              <div className="ac-check-top">
+                <span className="ac-check-label">{cp.label}</span>
+                <span className={`ac-check-val tone-${cp.tone}`}>{cp.value}</span>
+              </div>
+              <div className="ac-sub-line">{cp.note}</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 interface UniversalOptionColumnProps {
@@ -354,7 +427,6 @@ function UniversalOptionColumn({
 
   return (
     <div className="ac-opt-col" data-testid={`variant-bar-${slotTone}`}>
-      {/* Confirmed Formal Model Title + Pinned Badge + 1-Line Spec Summary */}
       <div className="ac-device-heading">
         <div className="ac-device-title-row">
           <HeadingTag className="ac-device-title" data-testid={`device-title-${slotTone}`}>
@@ -373,7 +445,6 @@ function UniversalOptionColumn({
         )}
       </div>
 
-      {/* Tier 1: Model / Generation Trim Pills */}
       {hasTrims && (
         <div className="ac-opt-row">
           <span className="ac-opt-kicker">모델</span>
@@ -398,7 +469,6 @@ function UniversalOptionColumn({
         </div>
       )}
 
-      {/* Tier 2a: Dynamic Open-World CPU Pills */}
       {hasCpus && (
         <div className="ac-opt-row">
           <span className="ac-opt-kicker">CPU</span>
@@ -421,7 +491,6 @@ function UniversalOptionColumn({
         </div>
       )}
 
-      {/* Tier 2b: Dynamic Open-World GPU Pills */}
       {hasGpus && (
         <div className="ac-opt-row">
           <span className="ac-opt-kicker">GPU</span>
@@ -444,7 +513,6 @@ function UniversalOptionColumn({
         </div>
       )}
 
-      {/* Tier 3: RAM / Storage SKU Pills */}
       {hasSkus && (
         <div className="ac-opt-row">
           <span className="ac-opt-kicker">{config.isSeeded ? "용량" : "RAM"}</span>
@@ -467,7 +535,6 @@ function UniversalOptionColumn({
         </div>
       )}
 
-      {/* 1-Line Concise Estimated Price ONLY (Never verbose prose) */}
       {priceLine && (
         <div className="ac-price-line tabular" data-testid={`sku-summary-${slotTone}`}>
           {priceLine}
@@ -489,6 +556,8 @@ interface BenchmarkRowSpec {
 export function ResultView({
   result,
   regionSku,
+  savedDevice = null,
+  embedMode = false,
   onRegionChange,
   onSelectSingle,
   onCompareWith,
@@ -502,7 +571,6 @@ export function ResultView({
   const baseNameA = rawProfileA.device.name;
   const baseNameB = rawProfileB ? rawProfileB.device.name : null;
 
-  // Inline selector drafts synced with active devices
   const [draftA, setDraftA] = useState(baseNameA);
   const [draftB, setDraftB] = useState(baseNameB ?? "");
 
@@ -514,7 +582,6 @@ export function ResultView({
     setDraftB(baseNameB ?? "");
   }, [baseNameB]);
 
-  // Universal option configs (works for BOTH seeded and open-world devices)
   const variantA = useMemo(() => buildUniversalVariantConfig(rawProfileA), [rawProfileA]);
   const variantB = useMemo(
     () => (rawProfileB ? buildUniversalVariantConfig(rawProfileB) : null),
@@ -567,7 +634,7 @@ export function ResultView({
     [variantB, skuIdB]
   );
 
-  // Live effective result reflecting chosen CPU / GPU / RAM options
+  // Zero-network client-side recomputation (0ms) on CPU / GPU / RAM option switch
   const effectiveResult = useMemo<AnalyzeResult>(() => {
     const selA = { cpu: activeCpuA, gpu: activeGpuA, sku: activeSkuA };
     const selB = { cpu: activeCpuB, gpu: activeGpuB, sku: activeSkuB };
@@ -626,7 +693,7 @@ export function ResultView({
   const shortA = makeShortDeviceLabel(profileA.device.name);
   const shortB = profileB ? makeShortDeviceLabel(profileB.device.name) : null;
 
-  // 1. Core Benchmark Rows (100% aligned with 3D Cube 3 axes: Single / Multi / Graphics)
+  // 1. Core Benchmark Rows (100% aligned with 3D Cube 3 axes)
   const benchmarkRows = useMemo<BenchmarkRowSpec[]>(() => {
     const rows: BenchmarkRowSpec[] = [];
     const cat = profileA.device.category;
@@ -694,7 +761,7 @@ export function ResultView({
     return rows;
   }, [profileA, profileB]);
 
-  // 2. Chip & Memory specs (Guaranteed 3 rows: CPU, GPU, RAM + expandability diagnostics)
+  // 2. Chip & Memory specs
   const chipA = findSpec(profileA, "chipset");
   const chipB = findSpec(profileB, "chipset");
   const gpuDispA = useMemo(() => resolveGpuDisplay(profileA), [profileA]);
@@ -733,7 +800,7 @@ export function ResultView({
     hasValidSpec(dispSizeA) || hasValidSpec(dispSizeB) || hasValidSpec(hzA) || hasValidSpec(hzB) || hasValidSpec(nitsA) || hasValidSpec(nitsB)
   );
 
-  // 4. Battery / Portability / Power specs (Strict Wh vs mAh separation)
+  // 4. Battery / Portability / Power specs
   const batHoursA = findSpec(profileA, "battery_hours");
   const batHoursB = findSpec(profileB, "battery_hours");
   const batWhA = findSpec(profileA, "battery_wh");
@@ -753,16 +820,23 @@ export function ResultView({
     hasBatteryRow || hasValidSpec(weightA) || hasValidSpec(weightB) || hasValidSpec(powerA) || hasValidSpec(powerB)
   );
 
-  // Raw tables for collapsible bottom full-spec drawer
-  const rawSingleBars = useMemo(
-    () => (effectiveResult.mode === "single" ? extractBenchmarkMetrics(effectiveResult) : []),
+  // 5. Refurbished & Used Market Guide (live-recomputed on CPU/GPU/RAM switch + Trade-in delta)
+  const refurbA = useMemo(() => buildRefurbishedGuide(profileA, savedDevice), [profileA, savedDevice]);
+  const refurbB = useMemo(
+    () => (profileB ? buildRefurbishedGuide(profileB, savedDevice) : null),
+    [profileB, savedDevice]
+  );
+
+  // 6. Strictly Disjoint Accordion Tables (ZERO duplicate spec keys between Table 1 and Table 2)
+  const singlePartition = useMemo(
+    () => (effectiveResult.mode === "single" ? partitionSingleAccordionSpecs(effectiveResult) : null),
     [effectiveResult]
   );
-  const rawCompareBars = useMemo(
+  const comparePartition = useMemo(
     () =>
       effectiveResult.mode === "compare"
-        ? extractCompareBarMetrics(effectiveResult.a, effectiveResult.b)
-        : [],
+        ? partitionCompareAccordionSpecs(effectiveResult.a, effectiveResult.b, effectiveResult.comparisonRows)
+        : null,
     [effectiveResult]
   );
 
@@ -833,58 +907,60 @@ export function ResultView({
 
   return (
     <div
-      className="ac-result-root"
+      className={`ac-result-root ${embedMode ? "is-embed" : ""}`}
       data-testid={isCompare ? "compare-result" : "single-result"}
     >
       {/* ====================================================================
-          1. TOP IN-FLOW DEVICE SELECTOR BAR (Single Fixed Header Only at top-0)
+          1. TOP IN-FLOW DEVICE SELECTOR BAR (Hidden in /embed PDP widget mode)
          ==================================================================== */}
-      <div className="ac-selector-bar" data-testid="sticky-compare-header">
-        <div className={`site-wrap ac-selector-inner ${isCompare ? "is-compare" : ""}`}>
-          <div className="ac-selector-slot">
-            <DeviceSearchInput
-              variant="sticky"
-              dotTone="a"
-              value={draftA}
-              onChange={setDraftA}
-              onSelectOption={(opt) => handleCommitA(opt.name)}
-              onSubmitEnter={() => handleCommitA(draftA)}
-              placeholder="기준 기기 검색 (예: ThinkPad P16v Gen 2 16GB)"
-              label="기준 기기"
-              testId="sticky-input-a"
-            />
-          </div>
+      {!embedMode && (
+        <div className="ac-selector-bar" data-testid="sticky-compare-header">
+          <div className={`site-wrap ac-selector-inner ${isCompare ? "is-compare" : ""}`}>
+            <div className="ac-selector-slot">
+              <DeviceSearchInput
+                variant="sticky"
+                dotTone="a"
+                value={draftA}
+                onChange={setDraftA}
+                onSelectOption={(opt) => handleCommitA(opt.name)}
+                onSubmitEnter={() => handleCommitA(draftA)}
+                placeholder="기준 기기 검색 (예: ThinkPad P16v Gen 2 16GB)"
+                label="기준 기기"
+                testId="sticky-input-a"
+              />
+            </div>
 
-          {isCompare && (
-            <button
-              type="button"
-              className="ac-swap-btn"
-              onClick={onSwapCompare}
-              aria-label="두 기기 자리 바꾸기"
-              title="두 기기 자리 바꾸기"
-              data-testid="result-swap-btn"
-            >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M7 16V4m0 0L3 8m4-4 4 4M17 8v12m0 0 4-4m-4 4-4-4" />
-              </svg>
-            </button>
-          )}
+            {isCompare && (
+              <button
+                type="button"
+                className="ac-swap-btn"
+                onClick={onSwapCompare}
+                aria-label="두 기기 자리 바꾸기"
+                title="두 기기 자리 바꾸기"
+                data-testid="result-swap-btn"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M7 16V4m0 0L3 8m4-4 4 4M17 8v12m0 0 4-4m-4 4-4-4" />
+                </svg>
+              </button>
+            )}
 
-          <div className="ac-selector-slot">
-            <DeviceSearchInput
-              variant="sticky"
-              dotTone={isCompare ? "b" : "none"}
-              value={draftB}
-              onChange={setDraftB}
-              onSelectOption={(opt) => handleCommitB(opt.name)}
-              onSubmitEnter={() => handleCommitB(draftB)}
-              placeholder="+ 비교 기기 추가 (예: 맥북프로 M4 16GB)"
-              label="비교할 기기"
-              testId="sticky-input-b"
-            />
+            <div className="ac-selector-slot">
+              <DeviceSearchInput
+                variant="sticky"
+                dotTone={isCompare ? "b" : "none"}
+                value={draftB}
+                onChange={setDraftB}
+                onSelectOption={(opt) => handleCommitB(opt.name)}
+                onSubmitEnter={() => handleCommitB(draftB)}
+                placeholder="+ 비교 기기 추가 (예: 맥북프로 M4 16GB)"
+                label="비교할 기기"
+                testId="sticky-input-b"
+              />
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Main Single-Sheet Container */}
       <div className="site-wrap ac-sheet-wrap">
@@ -892,7 +968,7 @@ export function ResultView({
             2. FORMAL DEVICE TITLE + CONFIRMED SPEC SUMMARY + UNIVERSAL SKU PILLS
            ==================================================================== */}
         <section className="ac-options-strip" aria-label="기기 요약 및 세부 옵션">
-          <div className="ac-col-2">
+          <div className={isCompare ? "ac-col-2" : embedMode ? "ac-single-col" : "ac-single-top-grid"}>
             <UniversalOptionColumn
               slotTone={isCompare ? "a" : "single"}
               profile={profileA}
@@ -923,32 +999,28 @@ export function ResultView({
                 onSelectGpu={setGpuIdB}
                 onSelectSku={setSkuIdB}
               />
-            ) : (
+            ) : !embedMode && effectiveResult.mode === "single" && effectiveResult.suggestedRivals.length > 0 ? (
               <div className="ac-opt-col ac-single-rival-col" data-testid="single-quick-compare">
-                {effectiveResult.mode === "single" && effectiveResult.suggestedRivals.length > 0 && (
-                  <>
-                    <span className="ac-rival-kicker">바로 비교</span>
-                    <div className="ac-pill-group">
-                      {effectiveResult.suggestedRivals.slice(0, 4).map((rival) => (
-                        <button
-                          key={rival.name}
-                          type="button"
-                          className="ac-pill"
-                          onClick={() => onCompareWith(profileA.device.name, rival.name)}
-                        >
-                          vs {makeShortDeviceLabel(rival.name)}
-                        </button>
-                      ))}
-                    </div>
-                  </>
-                )}
+                <span className="ac-rival-kicker">바로 비교</span>
+                <div className="ac-pill-group">
+                  {effectiveResult.suggestedRivals.slice(0, 4).map((rival) => (
+                    <button
+                      key={rival.name}
+                      type="button"
+                      className="ac-pill"
+                      onClick={() => onCompareWith(profileA.device.name, rival.name)}
+                    >
+                      vs {makeShortDeviceLabel(rival.name)}
+                    </button>
+                  ))}
+                </div>
               </div>
-            )}
+            ) : null}
           </div>
         </section>
 
         {/* ====================================================================
-            3. FULL-WIDTH WHITE 3D MULTI-BENCHMARK STAGE (No Outer Card Border)
+            3. FULL-WIDTH WHITE 3D MULTI-BENCHMARK STAGE (Viewport-Gated rAF)
            ==================================================================== */}
         <WhiteBenchmarkCube
           result={effectiveResult}
@@ -959,7 +1031,7 @@ export function ResultView({
         />
 
         {/* ====================================================================
-            4. APPLE COMPARE 2-COLUMN SYMMETRICAL SHEET (1px #E5E5EA Rules ONLY)
+            4. CORE METRICS SHEET (Full-Width Dense in Single | 2-Col in Compare)
            ==================================================================== */}
 
         {/* Section A: 벤치마크 점수 */}
@@ -967,92 +1039,106 @@ export function ResultView({
           <section className="ac-section" aria-label="벤치마크 점수" data-testid="sheet-benchmarks">
             <h2 className="ac-section-title">벤치마크 점수</h2>
 
-            <div className="ac-rows">
-              {benchmarkRows.map((row) => {
-                const rawA = row.itemA?.rawNumber ?? null;
-                const rawB = row.itemB?.rawNumber ?? null;
-                const maxVal = Math.max(rawA ?? 0, rawB ?? 0, 1);
-                const pctA = rawA ? Math.max(0.06, rawA / maxVal) : 0;
-                const pctB = rawB ? Math.max(0.06, rawB / maxVal) : 0;
-                const ratio = isCompare ? formatRatioBadge(rawA, rawB, true) : { winner: null, badge: null };
-                const srcUrl = row.itemB?.sourceUrl ?? row.itemA?.sourceUrl ?? null;
-                const srcName = row.itemB?.sourceName ?? row.itemA?.sourceName ?? null;
+            {isCompare ? (
+              <div className="ac-rows">
+                {benchmarkRows.map((row) => {
+                  const rawA = row.itemA?.rawNumber ?? null;
+                  const rawB = row.itemB?.rawNumber ?? null;
+                  const maxVal = Math.max(rawA ?? 0, rawB ?? 0, 1);
+                  const pctA = rawA ? Math.max(0.06, rawA / maxVal) : 0;
+                  const pctB = rawB ? Math.max(0.06, rawB / maxVal) : 0;
+                  const ratio = formatRatioBadge(rawA, rawB, true);
+                  const srcUrl = row.itemB?.sourceUrl ?? row.itemA?.sourceUrl ?? null;
+                  const srcName = row.itemB?.sourceName ?? row.itemA?.sourceName ?? null;
 
-                return (
-                  <div key={row.id} className="ac-row" data-testid={`bench-row-${row.id}`}>
-                    <div className="ac-row-head">
-                      <span className="ac-row-label">
-                        <TermTooltip term={row.tooltipTerm}>{row.label}</TermTooltip>
-                      </span>
+                  return (
+                    <div key={row.id} className="ac-row" data-testid={`bench-row-${row.id}`}>
+                      <div className="ac-row-head">
+                        <span className="ac-row-label">
+                          <TermTooltip term={row.tooltipTerm}>{row.label}</TermTooltip>
+                        </span>
+                        {srcName &&
+                          (srcUrl ? (
+                            <a href={srcUrl} target="_blank" rel="noopener noreferrer" className="ac-src-link">
+                              {srcName} ↗
+                            </a>
+                          ) : (
+                            <span className="ac-src-text">{srcName}</span>
+                          ))}
+                      </div>
+
+                      <div className="ac-col-2">
+                        <div className="ac-cell">
+                          <div className="ac-stat-line">
+                            <span className={`ac-big-num tabular ${ratio.winner === "A" ? "is-win" : ""}`}>
+                              {fmtScore(row.itemA)}
+                            </span>
+                            {ratio.winner === "A" && ratio.badge && (
+                              <span className="ac-ratio-badge is-win-a tabular">{ratio.badge}</span>
+                            )}
+                          </div>
+                          {rawA !== null && (
+                            <div className="ac-bar-track" aria-hidden="true">
+                              <div className="ac-bar-fill fill-a" style={{ transform: `scaleX(${pctA})` }} />
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="ac-cell">
+                          <div className="ac-stat-line">
+                            <span className={`ac-big-num tabular ${ratio.winner === "B" ? "is-win-b" : ""}`}>
+                              {fmtScore(row.itemB)}
+                            </span>
+                            {ratio.winner === "B" && ratio.badge && (
+                              <span className="ac-ratio-badge is-win-b tabular">{ratio.badge}</span>
+                            )}
+                            {ratio.winner === null && ratio.badge && (
+                              <span className="ac-ratio-badge is-tie tabular">{ratio.badge}</span>
+                            )}
+                          </div>
+                          {rawB !== null && (
+                            <div className="ac-bar-track" aria-hidden="true">
+                              <div className="ac-bar-fill fill-b" style={{ transform: `scaleX(${pctB})` }} />
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              /* Single Mode: Full-Width 3-Column Dense Hairline Grid (ZERO blank right half) */
+              <div className="ac-single-grid-3" data-testid="single-bench-grid">
+                {benchmarkRows.map((row) => {
+                  const srcUrl = row.itemA?.sourceUrl ?? null;
+                  const srcName = row.itemA?.sourceName ?? null;
+                  return (
+                    <div key={row.id} className="ac-single-metric-cell" data-testid={`bench-row-${row.id}`}>
+                      <div className="ac-row-head">
+                        <span className="ac-row-label">
+                          <TermTooltip term={row.tooltipTerm}>{row.label}</TermTooltip>
+                        </span>
+                      </div>
+                      <div className="ac-big-num tabular">{fmtScore(row.itemA)}</div>
+                      {row.itemA?.rawNumber !== null && (
+                        <div className="ac-bar-track" aria-hidden="true">
+                          <div className="ac-bar-fill fill-ink" style={{ transform: "scaleX(1)" }} />
+                        </div>
+                      )}
                       {srcName &&
                         (srcUrl ? (
-                          <a
-                            href={srcUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="ac-src-link"
-                          >
+                          <a href={srcUrl} target="_blank" rel="noopener noreferrer" className="ac-src-link">
                             {srcName} ↗
                           </a>
                         ) : (
                           <span className="ac-src-text">{srcName}</span>
                         ))}
                     </div>
-
-                    <div className="ac-col-2">
-                      {/* Left: Device A */}
-                      <div className="ac-cell">
-                        <div className="ac-stat-line">
-                          <span className={`ac-big-num tabular ${ratio.winner === "A" ? "is-win" : ""}`}>
-                            {fmtScore(row.itemA)}
-                          </span>
-                          {ratio.winner === "A" && ratio.badge && (
-                            <span className="ac-ratio-badge is-win-a tabular">{ratio.badge}</span>
-                          )}
-                        </div>
-                        {rawA !== null && (
-                          <div className="ac-bar-track" aria-hidden="true">
-                            <div
-                              className={`ac-bar-fill ${isCompare ? "fill-a" : "fill-ink"}`}
-                              style={{ transform: `scaleX(${isCompare ? pctA : 1})` }}
-                            />
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Right: Device B */}
-                      <div className="ac-cell">
-                        {isCompare ? (
-                          <>
-                            <div className="ac-stat-line">
-                              <span className={`ac-big-num tabular ${ratio.winner === "B" ? "is-win-b" : ""}`}>
-                                {fmtScore(row.itemB)}
-                              </span>
-                              {ratio.winner === "B" && ratio.badge && (
-                                <span className="ac-ratio-badge is-win-b tabular">{ratio.badge}</span>
-                              )}
-                              {ratio.winner === null && ratio.badge && (
-                                <span className="ac-ratio-badge is-tie tabular">{ratio.badge}</span>
-                              )}
-                            </div>
-                            {rawB !== null && (
-                              <div className="ac-bar-track" aria-hidden="true">
-                                <div
-                                  className="ac-bar-fill fill-b"
-                                  style={{ transform: `scaleX(${pctB})` }}
-                                />
-                              </div>
-                            )}
-                          </>
-                        ) : (
-                          <span className="ac-empty-dash">—</span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            )}
           </section>
         )}
 
@@ -1067,25 +1153,21 @@ export function ResultView({
                 <div className="ac-row-head">
                   <span className="ac-row-label">프로세서 · 코어 구성</span>
                 </div>
-                <div className="ac-col-2">
+                <div className={isCompare ? "ac-col-2" : "ac-single-col"}>
                   <div className="ac-cell">
                     <div className="ac-val-strong">
                       {chipA?.value ? <RichGlossaryText text={chipA.value} maxTooltips={2} /> : "—"}
                     </div>
                     {chipA?.lifeTip && <div className="ac-sub-line">{chipA.lifeTip}</div>}
                   </div>
-                  <div className="ac-cell">
-                    {isCompare ? (
-                      <>
-                        <div className="ac-val-strong">
-                          {chipB?.value ? <RichGlossaryText text={chipB.value} maxTooltips={2} /> : "—"}
-                        </div>
-                        {chipB?.lifeTip && <div className="ac-sub-line">{chipB.lifeTip}</div>}
-                      </>
-                    ) : (
-                      <span className="ac-empty-dash">—</span>
-                    )}
-                  </div>
+                  {isCompare && (
+                    <div className="ac-cell">
+                      <div className="ac-val-strong">
+                        {chipB?.value ? <RichGlossaryText text={chipB.value} maxTooltips={2} /> : "—"}
+                      </div>
+                      {chipB?.lifeTip && <div className="ac-sub-line">{chipB.lifeTip}</div>}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1096,21 +1178,17 @@ export function ResultView({
                     그래픽 (GPU · <TermTooltip term="VRAM">VRAM</TermTooltip>)
                   </span>
                 </div>
-                <div className="ac-col-2">
+                <div className={isCompare ? "ac-col-2" : "ac-single-col"}>
                   <div className="ac-cell">
                     <div className="ac-val-strong">{gpuDispA ? gpuDispA.title : "—"}</div>
                     {gpuDispA?.sub && <div className="ac-sub-line tabular">{gpuDispA.sub}</div>}
                   </div>
-                  <div className="ac-cell">
-                    {isCompare ? (
-                      <>
-                        <div className="ac-val-strong">{gpuDispB ? gpuDispB.title : "—"}</div>
-                        {gpuDispB?.sub && <div className="ac-sub-line tabular">{gpuDispB.sub}</div>}
-                      </>
-                    ) : (
-                      <span className="ac-empty-dash">—</span>
-                    )}
-                  </div>
+                  {isCompare && (
+                    <div className="ac-cell">
+                      <div className="ac-val-strong">{gpuDispB ? gpuDispB.title : "—"}</div>
+                      {gpuDispB?.sub && <div className="ac-sub-line tabular">{gpuDispB.sub}</div>}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1123,7 +1201,7 @@ export function ResultView({
                       : "메모리 (RAM) · 확장성"}
                   </span>
                 </div>
-                <div className="ac-col-2">
+                <div className={isCompare ? "ac-col-2" : "ac-single-col"}>
                   <div className="ac-cell">
                     <div className="ac-big-num tabular" data-testid="ram-callout-a">
                       {effectiveRamGbA
@@ -1149,37 +1227,33 @@ export function ResultView({
                             .join(" · ") || "공식 제원 기준"}
                     </div>
                   </div>
-                  <div className="ac-cell">
-                    {isCompare ? (
-                      <>
-                        <div className="ac-big-num tabular" data-testid="ram-callout-b">
-                          {effectiveRamGbB
-                            ? `${effectiveRamGbB} GB`
-                            : ramB?.rawNumber
-                            ? `${ramB.rawNumber} GB`
-                            : ramB?.value ?? "—"}
-                        </div>
-                        <div className="ac-sub-line tabular" data-testid="ram-diag-b">
-                          {effectiveRamGbB && memDiagB
-                            ? [
-                                memDiagB.fullLine,
-                                bwB?.rawNumber ? `대역폭 ${bwB.rawNumber} GB/s` : null,
-                                storageB?.rawNumber ? `저장장치 ${fmtStorage(storageB.rawNumber)}` : null,
-                              ]
-                                .filter(Boolean)
-                                .join(" · ")
-                            : [
-                                bwB?.rawNumber ? `대역폭 ${bwB.rawNumber} GB/s` : null,
-                                storageB?.rawNumber ? `저장장치 ${fmtStorage(storageB.rawNumber)}` : null,
-                              ]
-                                .filter(Boolean)
-                                .join(" · ") || "공식 제원 기준"}
-                        </div>
-                      </>
-                    ) : (
-                      <span className="ac-empty-dash">—</span>
-                    )}
-                  </div>
+                  {isCompare && (
+                    <div className="ac-cell">
+                      <div className="ac-big-num tabular" data-testid="ram-callout-b">
+                        {effectiveRamGbB
+                          ? `${effectiveRamGbB} GB`
+                          : ramB?.rawNumber
+                          ? `${ramB.rawNumber} GB`
+                          : ramB?.value ?? "—"}
+                      </div>
+                      <div className="ac-sub-line tabular" data-testid="ram-diag-b">
+                        {effectiveRamGbB && memDiagB
+                          ? [
+                              memDiagB.fullLine,
+                              bwB?.rawNumber ? `대역폭 ${bwB.rawNumber} GB/s` : null,
+                              storageB?.rawNumber ? `저장장치 ${fmtStorage(storageB.rawNumber)}` : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")
+                          : [
+                              bwB?.rawNumber ? `대역폭 ${bwB.rawNumber} GB/s` : null,
+                              storageB?.rawNumber ? `저장장치 ${fmtStorage(storageB.rawNumber)}` : null,
+                            ]
+                              .filter(Boolean)
+                              .join(" · ") || "공식 제원 기준"}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -1199,7 +1273,7 @@ export function ResultView({
                     <TermTooltip term="nits">실측 최대 밝기(nits)</TermTooltip>
                   </span>
                 </div>
-                <div className="ac-col-2">
+                <div className={isCompare ? "ac-col-2" : "ac-single-col"}>
                   <div className="ac-cell">
                     <div className="ac-stat-line">
                       <span className="ac-big-num tabular">
@@ -1229,39 +1303,35 @@ export function ResultView({
                     </div>
                   </div>
 
-                  <div className="ac-cell">
-                    {isCompare ? (
-                      <>
-                        <div className="ac-stat-line">
-                          <span className="ac-big-num tabular">
-                            {nitsB?.rawNumber
-                              ? `${Math.round(nitsB.rawNumber).toLocaleString("ko-KR")} nits`
-                              : hzB?.rawNumber
-                              ? `${hzB.rawNumber} Hz`
-                              : dispSizeB?.value ?? "—"}
-                          </span>
-                          {nitsA?.rawNumber &&
-                            nitsB?.rawNumber &&
-                            nitsB.rawNumber - nitsA.rawNumber >= 30 && (
-                              <span className="ac-ratio-badge is-win-b tabular">
-                                +{Math.round(nitsB.rawNumber - nitsA.rawNumber)} nits
-                              </span>
-                            )}
-                        </div>
-                        <div className="ac-sub-line tabular">
-                          {[
-                            dispSizeB?.value?.replace(/\s*\([^)]*\)/g, ""),
-                            hzB?.rawNumber ? `${hzB.rawNumber}Hz` : null,
-                            pwmB?.value ? pwmB.value.replace(/\s*\([^)]*\)/g, "") : null,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </div>
-                      </>
-                    ) : (
-                      <span className="ac-empty-dash">—</span>
-                    )}
-                  </div>
+                  {isCompare && (
+                    <div className="ac-cell">
+                      <div className="ac-stat-line">
+                        <span className="ac-big-num tabular">
+                          {nitsB?.rawNumber
+                            ? `${Math.round(nitsB.rawNumber).toLocaleString("ko-KR")} nits`
+                            : hzB?.rawNumber
+                            ? `${hzB.rawNumber} Hz`
+                            : dispSizeB?.value ?? "—"}
+                        </span>
+                        {nitsA?.rawNumber &&
+                          nitsB?.rawNumber &&
+                          nitsB.rawNumber - nitsA.rawNumber >= 30 && (
+                            <span className="ac-ratio-badge is-win-b tabular">
+                              +{Math.round(nitsB.rawNumber - nitsA.rawNumber)} nits
+                            </span>
+                          )}
+                      </div>
+                      <div className="ac-sub-line tabular">
+                        {[
+                          dispSizeB?.value?.replace(/\s*\([^)]*\)/g, ""),
+                          hzB?.rawNumber ? `${hzB.rawNumber}Hz` : null,
+                          pwmB?.value ? pwmB.value.replace(/\s*\([^)]*\)/g, "") : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -1275,94 +1345,82 @@ export function ResultView({
               {hasBatteryRow || hasValidSpec(weightA) || hasValidSpec(weightB) ? "배터리 · 휴대성" : "전력 · 효율"}
             </h2>
 
-            <div className="ac-rows">
-              {hasBatteryRow && (
-                <div className="ac-row" data-testid="mobility-row-battery">
-                  <div className="ac-row-head">
-                    <span className="ac-row-label">배터리 용량 · 충전</span>
-                  </div>
-                  <div className="ac-col-2">
-                    <div className="ac-cell">
-                      <div className="ac-stat-line">
-                        <span className="ac-big-num tabular" data-testid="battery-main-a">
-                          {hasValidSpec(batHoursA)
-                            ? fmtHours(batHoursA)
-                            : batCapA ?? "—"}
-                        </span>
-                        {isCompare &&
-                          batHoursA?.rawNumber &&
-                          batHoursB?.rawNumber &&
-                          batHoursA.rawNumber - batHoursB.rawNumber >= 0.5 && (
-                            <span className="ac-ratio-badge is-win-a tabular">
-                              +{(batHoursA.rawNumber - batHoursB.rawNumber).toFixed(1).replace(/\.0$/, "")}시간
-                            </span>
-                          )}
-                      </div>
-                      <div className="ac-sub-line tabular" data-testid="battery-sub-a">
-                        {[
-                          hasValidSpec(batHoursA) ? batCapA : null,
-                          chargeA?.rawNumber ? `최대 ${chargeA.rawNumber}W 충전` : null,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ") || (hasValidSpec(batHoursA) ? "실사용 측정 기준" : "제조사 표기 배터리 용량")}
-                      </div>
+            {isCompare ? (
+              <div className="ac-rows">
+                {hasBatteryRow && (
+                  <div className="ac-row" data-testid="mobility-row-battery">
+                    <div className="ac-row-head">
+                      <span className="ac-row-label">배터리 용량 · 충전</span>
                     </div>
+                    <div className="ac-col-2">
+                      <div className="ac-cell">
+                        <div className="ac-stat-line">
+                          <span className="ac-big-num tabular" data-testid="battery-main-a">
+                            {hasValidSpec(batHoursA) ? fmtHours(batHoursA) : batCapA ?? "—"}
+                          </span>
+                          {batHoursA?.rawNumber &&
+                            batHoursB?.rawNumber &&
+                            batHoursA.rawNumber - batHoursB.rawNumber >= 0.5 && (
+                              <span className="ac-ratio-badge is-win-a tabular">
+                                +{(batHoursA.rawNumber - batHoursB.rawNumber).toFixed(1).replace(/\.0$/, "")}시간
+                              </span>
+                            )}
+                        </div>
+                        <div className="ac-sub-line tabular" data-testid="battery-sub-a">
+                          {[
+                            hasValidSpec(batHoursA) ? batCapA : null,
+                            chargeA?.rawNumber ? `최대 ${chargeA.rawNumber}W 충전` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ") || (hasValidSpec(batHoursA) ? "실사용 측정 기준" : "제조사 표기 배터리 용량")}
+                        </div>
+                      </div>
 
-                    <div className="ac-cell">
-                      {isCompare ? (
-                        <>
-                          <div className="ac-stat-line">
-                            <span className="ac-big-num tabular" data-testid="battery-main-b">
-                              {hasValidSpec(batHoursB)
-                                ? fmtHours(batHoursB)
-                                : batCapB ?? "—"}
-                            </span>
-                            {batHoursA?.rawNumber &&
-                              batHoursB?.rawNumber &&
-                              batHoursB.rawNumber - batHoursA.rawNumber >= 0.5 && (
-                                <span className="ac-ratio-badge is-win-b tabular">
-                                  +{(batHoursB.rawNumber - batHoursA.rawNumber).toFixed(1).replace(/\.0$/, "")}시간
-                                </span>
-                              )}
-                          </div>
-                          <div className="ac-sub-line tabular" data-testid="battery-sub-b">
-                            {[
-                              hasValidSpec(batHoursB) ? batCapB : null,
-                              chargeB?.rawNumber ? `최대 ${chargeB.rawNumber}W 충전` : null,
-                            ]
-                              .filter(Boolean)
-                              .join(" · ") || (hasValidSpec(batHoursB) ? "실사용 측정 기준" : "제조사 표기 배터리 용량")}
-                          </div>
-                        </>
-                      ) : (
-                        <span className="ac-empty-dash">—</span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {(hasValidSpec(weightA) || hasValidSpec(weightB)) && (
-                <div className="ac-row">
-                  <div className="ac-row-head">
-                    <span className="ac-row-label">무게</span>
-                  </div>
-                  <div className="ac-col-2">
-                    <div className="ac-cell">
-                      <div className="ac-stat-line">
-                        <span className="ac-big-num tabular">{fmtWeight(weightA)}</span>
-                        {isCompare &&
-                          weightA?.rawNumber &&
-                          weightB?.rawNumber &&
-                          weightB.rawNumber - weightA.rawNumber >= 15 && (
-                            <span className="ac-ratio-badge is-win-a tabular">
-                              {Math.round(weightB.rawNumber - weightA.rawNumber)}g 가벼움
-                            </span>
-                          )}
+                      <div className="ac-cell">
+                        <div className="ac-stat-line">
+                          <span className="ac-big-num tabular" data-testid="battery-main-b">
+                            {hasValidSpec(batHoursB) ? fmtHours(batHoursB) : batCapB ?? "—"}
+                          </span>
+                          {batHoursA?.rawNumber &&
+                            batHoursB?.rawNumber &&
+                            batHoursB.rawNumber - batHoursA.rawNumber >= 0.5 && (
+                              <span className="ac-ratio-badge is-win-b tabular">
+                                +{(batHoursB.rawNumber - batHoursA.rawNumber).toFixed(1).replace(/\.0$/, "")}시간
+                              </span>
+                            )}
+                        </div>
+                        <div className="ac-sub-line tabular" data-testid="battery-sub-b">
+                          {[
+                            hasValidSpec(batHoursB) ? batCapB : null,
+                            chargeB?.rawNumber ? `최대 ${chargeB.rawNumber}W 충전` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ") || (hasValidSpec(batHoursB) ? "실사용 측정 기준" : "제조사 표기 배터리 용량")}
+                        </div>
                       </div>
                     </div>
-                    <div className="ac-cell">
-                      {isCompare ? (
+                  </div>
+                )}
+
+                {(hasValidSpec(weightA) || hasValidSpec(weightB)) && (
+                  <div className="ac-row">
+                    <div className="ac-row-head">
+                      <span className="ac-row-label">무게</span>
+                    </div>
+                    <div className="ac-col-2">
+                      <div className="ac-cell">
+                        <div className="ac-stat-line">
+                          <span className="ac-big-num tabular">{fmtWeight(weightA)}</span>
+                          {weightA?.rawNumber &&
+                            weightB?.rawNumber &&
+                            weightB.rawNumber - weightA.rawNumber >= 15 && (
+                              <span className="ac-ratio-badge is-win-a tabular">
+                                {Math.round(weightB.rawNumber - weightA.rawNumber)}g 가벼움
+                              </span>
+                            )}
+                        </div>
+                      </div>
+                      <div className="ac-cell">
                         <div className="ac-stat-line">
                           <span className="ac-big-num tabular">{fmtWeight(weightB)}</span>
                           {weightA?.rawNumber &&
@@ -1373,72 +1431,125 @@ export function ResultView({
                               </span>
                             )}
                         </div>
-                      ) : (
-                        <span className="ac-empty-dash">—</span>
-                      )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              )}
+                )}
 
-              {!hasBatteryRow && (hasValidSpec(powerA) || hasValidSpec(powerB)) && (
-                <div className="ac-row">
-                  <div className="ac-row-head">
-                    <span className="ac-row-label">
-                      <TermTooltip term="TDP">소비 전력 (부하 실측)</TermTooltip>
-                    </span>
-                  </div>
-                  <div className="ac-col-2">
-                    <div className="ac-cell">
-                      <span className="ac-big-num tabular">
-                        {powerA?.rawNumber ? `${Math.round(powerA.rawNumber)} W` : powerA?.value ?? "—"}
+                {!hasBatteryRow && (hasValidSpec(powerA) || hasValidSpec(powerB)) && (
+                  <div className="ac-row">
+                    <div className="ac-row-head">
+                      <span className="ac-row-label">
+                        <TermTooltip term="TDP">소비 전력 (부하 실측)</TermTooltip>
                       </span>
                     </div>
-                    <div className="ac-cell">
-                      {isCompare ? (
+                    <div className="ac-col-2">
+                      <div className="ac-cell">
+                        <span className="ac-big-num tabular">
+                          {powerA?.rawNumber ? `${Math.round(powerA.rawNumber)} W` : powerA?.value ?? "—"}
+                        </span>
+                      </div>
+                      <div className="ac-cell">
                         <span className="ac-big-num tabular">
                           {powerB?.rawNumber ? `${Math.round(powerB.rawNumber)} W` : powerB?.value ?? "—"}
                         </span>
-                      ) : (
-                        <span className="ac-empty-dash">—</span>
-                      )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              )}
-            </div>
+                )}
+              </div>
+            ) : (
+              /* Single Mode: Balanced 2-Column Metric Row (Battery + Weight side-by-side, ZERO blank dashes) */
+              <div className="ac-single-grid-2">
+                {hasBatteryRow && (
+                  <div className="ac-single-metric-cell" data-testid="mobility-row-battery">
+                    <div className="ac-row-head">
+                      <span className="ac-row-label">배터리 용량 · 충전</span>
+                    </div>
+                    <div className="ac-big-num tabular" data-testid="battery-main-a">
+                      {hasValidSpec(batHoursA) ? fmtHours(batHoursA) : batCapA ?? "—"}
+                    </div>
+                    <div className="ac-sub-line tabular" data-testid="battery-sub-a">
+                      {[
+                        hasValidSpec(batHoursA) ? batCapA : null,
+                        chargeA?.rawNumber ? `최대 ${chargeA.rawNumber}W 충전` : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ") || (hasValidSpec(batHoursA) ? "실사용 측정 기준" : "제조사 표기 배터리 용량")}
+                    </div>
+                  </div>
+                )}
+
+                {hasValidSpec(weightA) && (
+                  <div className="ac-single-metric-cell">
+                    <div className="ac-row-head">
+                      <span className="ac-row-label">무게</span>
+                    </div>
+                    <div className="ac-big-num tabular">{fmtWeight(weightA)}</div>
+                    <div className="ac-sub-line">본체 기준 무게</div>
+                  </div>
+                )}
+
+                {!hasBatteryRow && hasValidSpec(powerA) && (
+                  <div className="ac-single-metric-cell">
+                    <div className="ac-row-head">
+                      <span className="ac-row-label">
+                        <TermTooltip term="TDP">소비 전력 (부하 실측)</TermTooltip>
+                      </span>
+                    </div>
+                    <div className="ac-big-num tabular">
+                      {powerA?.rawNumber ? `${Math.round(powerA.rawNumber)} W` : powerA?.value ?? "—"}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </section>
         )}
 
-        {/* Section E: 시세 · 매물 확인 */}
-        <section className="ac-section" aria-label="시세 및 매물 확인" data-testid="market-links-section">
-          <h2 className="ac-section-title">시세 · 매물 확인</h2>
+        {/* Section E: 리퍼 · 중고 구매 기준 (Live-Recalculated Grade Prices, Checkpoints, Trade-in Delta) */}
+        <section className="ac-section" aria-label="리퍼 및 중고 구매 기준" data-testid="sheet-refurbished">
+          <h2 className="ac-section-title">리퍼 · 중고 구매 기준</h2>
 
-          <div className="ac-col-2 ac-market-grid">
-            <div className="ac-market-col">
-              <div className="ac-market-head">
-                <span className="ac-market-name">{shortA}</span>
-                {activeMarketBadgeA && <span className="ac-market-opt tabular">{activeMarketBadgeA}</span>}
-              </div>
-              <div className="ac-pill-group">
-                {marketsA.map((link) => (
-                  <a
-                    key={link.url}
-                    href={link.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="ac-market-pill"
-                  >
-                    <span>{link.platform}</span>
-                    <span className="ac-mp-kind">{MARKET_KIND_LABEL[link.kind] ?? link.kind}</span>
-                  </a>
-                ))}
-              </div>
+          {isCompare && refurbB ? (
+            <div className="ac-col-2 ac-refurb-compare">
+              <RefurbishedColumn guide={refurbA} slotTag="a" compact />
+              <RefurbishedColumn guide={refurbB} slotTag="b" compact />
             </div>
+          ) : (
+            <RefurbishedColumn guide={refurbA} slotTag="single" />
+          )}
+        </section>
 
-            <div className="ac-market-col">
-              {isCompare && profileB ? (
-                <>
+        {/* Section F: 시세 · 매물 확인 (Hidden in /embed PDP widget mode) */}
+        {!embedMode && (
+          <section className="ac-section" aria-label="시세 및 매물 확인" data-testid="market-links-section">
+            <h2 className="ac-section-title">시세 · 매물 확인</h2>
+
+            <div className={isCompare ? "ac-col-2 ac-market-grid" : "ac-single-col ac-market-grid"}>
+              <div className="ac-market-col">
+                <div className="ac-market-head">
+                  <span className="ac-market-name">{shortA}</span>
+                  {activeMarketBadgeA && <span className="ac-market-opt tabular">{activeMarketBadgeA}</span>}
+                </div>
+                <div className="ac-pill-group">
+                  {marketsA.map((link) => (
+                    <a
+                      key={link.url}
+                      href={link.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="ac-market-pill"
+                    >
+                      <span>{link.platform}</span>
+                      <span className="ac-mp-kind">{MARKET_KIND_LABEL[link.kind] ?? link.kind}</span>
+                    </a>
+                  ))}
+                </div>
+              </div>
+
+              {isCompare && profileB && (
+                <div className="ac-market-col">
                   <div className="ac-market-head">
                     <span className="ac-market-name">{shortB}</span>
                     {activeMarketBadgeB && <span className="ac-market-opt tabular">{activeMarketBadgeB}</span>}
@@ -1457,16 +1568,14 @@ export function ResultView({
                       </a>
                     ))}
                   </div>
-                </>
-              ) : (
-                <span className="ac-empty-dash">—</span>
+                </div>
               )}
             </div>
-          </div>
-        </section>
+          </section>
+        )}
 
         {/* ====================================================================
-            5. BOTTOM SINGLE TOGGLE: [전체 세부 제원 펼쳐보기 +]
+            5. BOTTOM SINGLE TOGGLE: [전체 세부 제원 펼쳐보기 +] (ZERO DUPLICATION)
            ==================================================================== */}
         <section className="ac-details-section" data-testid="full-specs-accordion">
           <button
@@ -1484,7 +1593,7 @@ export function ResultView({
 
           {specsOpen && (
             <div className="ac-details-body" data-testid="full-specs-body">
-              {showRegionSwitch && (
+              {showRegionSwitch && !embedMode && (
                 <div className="ac-region-bar" data-testid="region-switch">
                   <span className="ac-region-label">유통 기준</span>
                   <div className="ac-pill-group">
@@ -1508,7 +1617,6 @@ export function ResultView({
                 </div>
               )}
 
-              {/* Compact 1-Line Factual Notes (Widevine / Power TCO) — Plain Hairline Rows */}
               {(factualNotes.length > 0 || (effectiveResult.mode === "compare" && effectiveResult.powerTcoNote)) && (
                 <div className="ac-notes-block">
                   <h3 className="ac-sub-heading">유통 · 전력 참고 사항</h3>
@@ -1534,10 +1642,12 @@ export function ResultView({
                 </div>
               )}
 
-              {/* Full Raw Benchmarks Table */}
-              {(effectiveResult.mode === "compare" ? rawCompareBars.length > 0 : rawSingleBars.length > 0) && (
-                <div className="ac-table-block">
-                  <h3 className="ac-sub-heading">전체 벤치마크 측정표</h3>
+              {/* Table 1: 전체 벤치마크 원시 측정표 (Pure Compute/Graphics Benchmarks ONLY) */}
+              {(effectiveResult.mode === "compare"
+                ? (comparePartition?.benchmarkRows.length ?? 0) > 0
+                : (singlePartition?.benchmarkRows.length ?? 0) > 0) && (
+                <div className="ac-table-block" data-testid="accordion-benchmarks-table">
+                  <h3 className="ac-sub-heading">전체 벤치마크 원시 측정표</h3>
                   <div className="ac-table-scroll">
                     <table className="ac-table tabular">
                       <thead>
@@ -1558,9 +1668,9 @@ export function ResultView({
                         </tr>
                       </thead>
                       <tbody>
-                        {effectiveResult.mode === "compare"
-                          ? rawCompareBars.map((bar) => (
-                              <tr key={bar.key}>
+                        {effectiveResult.mode === "compare" && comparePartition
+                          ? comparePartition.benchmarkRows.map((bar) => (
+                              <tr key={bar.key} data-spec-key={bar.key}>
                                 <td className="ac-td-label">
                                   <RichGlossaryText text={bar.label.replace(/\s*\(APL\s*100%\)/gi, "")} maxTooltips={1} />
                                 </td>
@@ -1569,8 +1679,8 @@ export function ResultView({
                                 <td className="ac-td-delta">{bar.deltaBadge ?? "—"}</td>
                               </tr>
                             ))
-                          : rawSingleBars.map((bar) => (
-                              <tr key={bar.key}>
+                          : singlePartition?.benchmarkRows.map((bar) => (
+                              <tr key={bar.key} data-spec-key={bar.key}>
                                 <td className="ac-td-label">
                                   <RichGlossaryText text={bar.label.replace(/\s*\(APL\s*100%\)/gi, "")} maxTooltips={1} />
                                 </td>
@@ -1584,10 +1694,10 @@ export function ResultView({
                 </div>
               )}
 
-              {/* Full Hardware Spec Sheet */}
-              <div className="ac-table-block">
-                <h3 className="ac-sub-heading">전체 세부 제원</h3>
-                {effectiveResult.mode === "compare" ? (
+              {/* Table 2: 물리 확장 · 연결 세부 제원표 (Strictly Disjoint — ZERO Benchmark Overlap) */}
+              <div className="ac-table-block" data-testid="accordion-hardware-table">
+                <h3 className="ac-sub-heading">물리 확장 · 연결 세부 제원표</h3>
+                {effectiveResult.mode === "compare" && comparePartition ? (
                   <div className="ac-table-scroll">
                     <table className="ac-table tabular">
                       <thead>
@@ -1598,8 +1708,8 @@ export function ResultView({
                         </tr>
                       </thead>
                       <tbody>
-                        {effectiveResult.comparisonRows.map((row) => (
-                          <tr key={row.key}>
+                        {comparePartition.hardwareRows.map((row) => (
+                          <tr key={row.key} data-spec-key={row.key}>
                             <td className="ac-td-label">
                               <RichGlossaryText text={row.label} maxTooltips={1} />
                             </td>
@@ -1616,12 +1726,12 @@ export function ResultView({
                   </div>
                 ) : (
                   <div className="ac-spec-groups">
-                    {effectiveResult.specGroups.map((group) => (
+                    {singlePartition?.hardwareGroups.map((group) => (
                       <div key={group.group} className="ac-spec-group">
                         <h4 className="ac-spec-group-title">{group.group}</h4>
                         <dl className="ac-spec-dl">
                           {group.items.map((item) => (
-                            <div key={item.key} className="ac-spec-dl-row">
+                            <div key={item.key} className="ac-spec-dl-row" data-spec-key={item.key}>
                               <dt>
                                 <RichGlossaryText text={item.label} maxTooltips={1} />
                               </dt>

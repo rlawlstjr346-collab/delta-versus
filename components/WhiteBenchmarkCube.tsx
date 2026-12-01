@@ -232,8 +232,10 @@ export function WhiteBenchmarkCube({
   }, []);
 
   const scheduleLoopRef = useRef<() => void>(() => {});
+  const inViewportRef = useRef<boolean>(typeof IntersectionObserver === "undefined");
+  const pendingSweepRef = useRef<boolean>(false);
 
-  // 0.95s smooth landing sweep -> full rAF sleep
+  // 0.95s smooth landing sweep (deferred until viewport entry) -> full rAF sleep (0 idle rAF)
   const lastIdRef = useRef("");
   useEffect(() => {
     if (lastIdRef.current !== identityKey) {
@@ -247,6 +249,7 @@ export function WhiteBenchmarkCube({
       if (prefersReducedMotion()) {
         camRef.current = { ...INITIAL_CAMERA };
         camAnimRef.current = null;
+        pendingSweepRef.current = false;
       } else {
         const startYaw = target.yaw - 0.24;
         const startPitch = clampPitch(target.pitch + 0.06);
@@ -270,6 +273,7 @@ export function WhiteBenchmarkCube({
           toPitch: target.pitch,
           toZoom: 1,
         };
+        pendingSweepRef.current = !inViewportRef.current;
       }
       isAngleModifiedRef.current = false;
       setIsAngleModified(false);
@@ -818,9 +822,14 @@ export function WhiteBenchmarkCube({
   );
 
   const scheduleLoop = useCallback(() => {
+    if (!inViewportRef.current) return;
     if (rafRef.current) return;
     const step = (now: number) => {
       rafRef.current = 0;
+      if (!inViewportRef.current) {
+        lastFrameTimeRef.current = 0;
+        return;
+      }
       const more = drawFrame(now);
       if (more) {
         rafRef.current = requestAnimationFrame(step);
@@ -841,14 +850,47 @@ export function WhiteBenchmarkCube({
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0) {
         sizeRef.current = { w: rect.width, h: rect.height };
-        drawFrame(performance.now());
-        scheduleLoop();
+        if (inViewportRef.current) {
+          drawFrame(performance.now());
+          scheduleLoop();
+        }
       }
     };
+
+    let io: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== "undefined") {
+      io = new IntersectionObserver(
+        (entries) => {
+          const visible = entries.some((entry) => entry.isIntersecting);
+          inViewportRef.current = visible;
+          if (visible) {
+            if (pendingSweepRef.current && camAnimRef.current?.active) {
+              camAnimRef.current.startTime = performance.now();
+              pendingSweepRef.current = false;
+            }
+            const rect = el.getBoundingClientRect();
+            if (rect.width > 0 && rect.height > 0) {
+              sizeRef.current = { w: rect.width, h: rect.height };
+            }
+            scheduleLoop();
+          } else if (rafRef.current) {
+            cancelAnimationFrame(rafRef.current);
+            rafRef.current = 0;
+            lastFrameTimeRef.current = 0;
+          }
+        },
+        { threshold: 0.05 }
+      );
+      io.observe(el);
+    } else {
+      inViewportRef.current = true;
+    }
+
     updateSize();
     const ro = new ResizeObserver(updateSize);
     ro.observe(el);
     return () => {
+      io?.disconnect();
       ro.disconnect();
       if (rafRef.current) {
         cancelAnimationFrame(rafRef.current);
