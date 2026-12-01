@@ -1,5 +1,8 @@
+import { applySiliconOverrideToProfile, detectSiliconEntries, detectStandaloneSiliconKind } from "./benchmarks/siliconDb";
+import { parsePriceManwon } from "./constellation";
 import { buildMarketLinks, PLATFORMS } from "./markets";
-import type { CategoryKey, DeviceProfile, MarketLink, RegionSku } from "./types";
+import { buildMemoryDiagnostic, inferRamMetadata } from "./specPinning";
+import type { CategoryKey, DeviceProfile, MarketLink, RegionSku, SpecItem } from "./types";
 
 export interface ModelTrimOption {
   label: string;
@@ -1174,4 +1177,520 @@ export function buildOptionMarketLinks(
   }
 
   return links;
+}
+
+// ============================================================================
+// UNIVERSAL OPEN-WORLD SKU SELECTOR (CPU · GPU · RAM · Storage for ANY Device)
+// ============================================================================
+
+export interface UniversalCpuOption {
+  id: string;
+  label: string;
+  fullName: string;
+}
+
+export interface UniversalGpuOption {
+  id: string;
+  label: string;
+  fullName: string;
+  isIntegrated: boolean;
+}
+
+export interface UniversalVariantConfig {
+  familyLabel: string;
+  isSeeded: boolean;
+  modelTrims: ModelTrimOption[];
+  cpuOptions: UniversalCpuOption[];
+  gpuOptions: UniversalGpuOption[];
+  skuOptions: SkuOption[];
+  defaultCpuId: string | null;
+  defaultGpuId: string | null;
+  defaultSkuId: string | null;
+}
+
+export interface UniversalSelection {
+  cpu: UniversalCpuOption | null;
+  gpu: UniversalGpuOption | null;
+  sku: SkuOption | null;
+}
+
+function slugifyOpt(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[^a-z0-9가-힣]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40) || "opt";
+}
+
+function shortCpuLabel(fullName: string): string {
+  return fullName
+    .replace(/^Intel\s+Core\s+/i, "")
+    .replace(/^AMD\s+Ryzen\s+/i, "Ryzen ")
+    .replace(/^Apple\s+/i, "")
+    .replace(/\s*\([^)]*\)/g, "")
+    .trim();
+}
+
+function shortGpuLabel(fullName: string): string {
+  if (/내장|igpu/i.test(fullName)) {
+    if (/arc\s*140v/i.test(fullName)) return "Arc 140V 내장";
+    if (/arc/i.test(fullName)) return "Intel Arc 내장";
+    if (/780m/i.test(fullName)) return "Radeon 780M 내장";
+    if (/890m/i.test(fullName)) return "Radeon 890M 내장";
+    return "내장 그래픽";
+  }
+  return fullName
+    .replace(/^NVIDIA\s+(?:GeForce\s+)?/i, "")
+    .replace(/^AMD\s+Radeon\s+/i, "RX ")
+    .replace(/\s*Generation\s*/gi, " ")
+    .replace(/\s*Laptop\s*GPU/gi, "")
+    .replace(/\s*\([^)]*\)/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function isIntegratedGpuName(name: string): boolean {
+  return /내장|igpu|arc\s*(?:내장|graphics|140v|8-?core)|radeon\s*(?:780m|880m|890m|680m)/i.test(name);
+}
+
+/**
+ * Formats a concise 1-line price string (never verbose prose paragraphs from LLMs).
+ */
+export function formatCompactPriceLine(priceBands: Array<{ label: string; text: string }>): string | null {
+  if (!priceBands || priceBands.length === 0) return null;
+  const parts: string[] = [];
+  for (const pb of priceBands.slice(0, 2)) {
+    const raw = pb.text.trim();
+    if (!raw) continue;
+    // Extract concise numeric price range if text is a verbose paragraph (> 36 chars)
+    if (raw.length > 36) {
+      const rangeM = raw.match(/(\d+(?:\.\d+)?)\s*만\s*원대?(?:\s*(?:초반|중반|후반))?\s*(?:에서|~|-|–)\s*(\d+(?:\.\d+)?)\s*만\s*원대?(?:\s*이상)?/);
+      if (rangeM) {
+        parts.push(`${pb.label} 약 ${rangeM[1]}~${rangeM[2]}만원`);
+        continue;
+      }
+      const singleM = raw.match(/(\d+(?:\.\d+)?)\s*만\s*원/);
+      if (singleM) {
+        parts.push(`${pb.label} 약 ${singleM[1]}만원`);
+        continue;
+      }
+      const usdM = raw.match(/\$\s*(\d{1,3}(?:,\d{3})*|\d+)/);
+      if (usdM) {
+        parts.push(`${pb.label} $${usdM[1]}`);
+        continue;
+      }
+      // Skip non-numeric verbose prose entirely
+      continue;
+    }
+    parts.push(raw.startsWith(pb.label) ? raw : `${pb.label} ${raw}`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+function findSpecInProfile(profile: DeviceProfile, key: string): SpecItem | null {
+  for (const g of profile.specGroups) {
+    for (const item of g.items) {
+      if (item.key === key) return item;
+    }
+  }
+  return null;
+}
+
+function inferOpenWorldRamOptions(profile: DeviceProfile, currentRamGb: number | null): number[] {
+  const cat = profile.device.category;
+  const catalog = profile.device.optionCatalog;
+  const pinRam = profile.device.specPin?.ramGb;
+  const set = new Set<number>(catalog?.ramOptionsGb ?? []);
+
+  if (currentRamGb && currentRamGb >= 4 && currentRamGb <= 512) {
+    set.add(Math.round(currentRamGb));
+  }
+  if (pinRam && pinRam >= 4 && pinRam <= 512) {
+    set.add(Math.round(pinRam));
+  }
+
+  const { slotType, maxRamGb } = inferRamMetadata(profile);
+  if (cat === "laptop") {
+    if (slotType === "sodimm_upgradeable" && (maxRamGb ?? 0) >= 64) {
+      for (const n of [16, 32, 64]) set.add(n);
+      if ((maxRamGb ?? 0) >= 96) set.add(96);
+    } else {
+      for (const n of [16, 32]) set.add(n);
+      if (maxRamGb && maxRamGb >= 64) set.add(64);
+    }
+  } else if (cat === "desktop_pc" || cat === "mini_pc") {
+    for (const n of [16, 32, 64]) set.add(n);
+  } else if (cat === "umpc") {
+    for (const n of [16, 32]) set.add(n);
+  } else if (cat === "tablet" || cat === "phone") {
+    if (set.size === 0) {
+      set.add(8);
+      set.add(12);
+    } else if (set.size === 1) {
+      const only = Array.from(set)[0];
+      if (only <= 8) set.add(12);
+      else if (only <= 12) set.add(16);
+    }
+  }
+
+  return Array.from(set).sort((a, b) => a - b);
+}
+
+/**
+ * Builds a universal option tree (Model Trims + CPU + GPU + RAM/Storage SKUs) for EVERY device,
+ * seamlessly bridging hardcoded seeded configs (`DEVICE_VARIANT_MAP`) and dynamic open-world devices.
+ */
+export function buildUniversalVariantConfig(profile: DeviceProfile): UniversalVariantConfig {
+  const name = profile.device.name;
+  const cat = profile.device.category;
+  const seeded = getVariantConfig(name);
+  const catalog = profile.device.optionCatalog;
+  const pin = profile.device.specPin;
+  const standaloneKind = detectStandaloneSiliconKind(profile);
+
+  // 1. Seeded device path — preserve exact seeded trims/SKUs and sync default SKU with specPin
+  if (seeded) {
+    const skuOptions = [...seeded.skuOptions];
+    let defaultSkuId = skuOptions[0]?.id ?? null;
+
+    if (pin?.ramGb !== undefined || pin?.storageGb !== undefined) {
+      const exactMatch = skuOptions.find(
+        (s) =>
+          (pin.ramGb === undefined || s.ramGb === pin.ramGb) &&
+          (pin.storageGb === undefined || s.storageGb === pin.storageGb)
+      );
+      const ramMatch =
+        exactMatch ??
+        (pin.ramGb !== undefined ? skuOptions.find((s) => s.ramGb === pin.ramGb) : undefined) ??
+        (pin.storageGb !== undefined ? skuOptions.find((s) => s.storageGb === pin.storageGb) : undefined);
+
+      if (ramMatch) {
+        defaultSkuId = ramMatch.id;
+      } else if (pin.ramGb !== undefined) {
+        const customId = `pin-${pin.ramGb}g${pin.storageGb ? `-${pin.storageGb}g` : ""}`;
+        const stLabel =
+          pin.storageGb !== undefined
+            ? ` · ${pin.storageGb >= 1024 ? `${pin.storageGb / 1024}TB` : `${pin.storageGb}GB`}`
+            : "";
+        skuOptions.unshift({
+          id: customId,
+          label: `${pin.ramGb}GB${stLabel}`,
+          ramGb: pin.ramGb,
+          storageGb: pin.storageGb,
+          priceNew: skuOptions[0]?.priceNew ?? "시세 조회",
+          priceUsed: skuOptions[0]?.priceUsed ?? "중고 시세 조회",
+          workloadNote: `${pin.ramGb}GB 지정 사양 기준`,
+          identSummary: `${pin.ramGb}GB${stLabel} 지정 사양`,
+          marketQuery: `${name} ${pin.ramGb}GB${pin.storageGb ? ` ${pin.storageGb >= 1024 ? `${pin.storageGb / 1024}TB` : `${pin.storageGb}GB`}` : ""}`,
+        });
+        defaultSkuId = customId;
+      }
+    }
+
+    return {
+      familyLabel: seeded.familyLabel,
+      isSeeded: true,
+      modelTrims: seeded.modelTrims,
+      cpuOptions: [],
+      gpuOptions: [],
+      skuOptions,
+      defaultCpuId: null,
+      defaultGpuId: null,
+      defaultSkuId,
+    };
+  }
+
+  // Standalone CPU / GPU parts do not need synthetic system RAM options
+  if (standaloneKind !== null) {
+    return {
+      familyLabel: profile.device.categoryLabel,
+      isSeeded: false,
+      modelTrims: profile.device.generations ?? [],
+      cpuOptions: [],
+      gpuOptions: [],
+      skuOptions: [],
+      defaultCpuId: null,
+      defaultGpuId: null,
+      defaultSkuId: null,
+    };
+  }
+
+  // 2. Open-world dynamic device path (Windows laptops, workstations, desktops, mini PCs, tablets, phones, UMPCs)
+  const chipItem = findSpecInProfile(profile, "chipset");
+  const gpuItem = findSpecInProfile(profile, "gpu");
+  const ramItem = findSpecInProfile(profile, "ram_gb");
+  const currentRamGb = ramItem?.rawNumber ?? pin?.ramGb ?? null;
+
+  // CPU options
+  const rawCpus: string[] = [];
+  if (catalog?.cpuOptions && catalog.cpuOptions.length > 0) {
+    rawCpus.push(...catalog.cpuOptions);
+  }
+  if (chipItem?.value && !rawCpus.some((c) => chipItem.value!.toLowerCase().includes(shortCpuLabel(c).toLowerCase()))) {
+    rawCpus.unshift(chipItem.value.replace(/\s*\([^)]*\)/g, "").trim());
+  }
+  const cpuSeen = new Set<string>();
+  const cpuOptions: UniversalCpuOption[] = rawCpus
+    .map((full) => {
+      const clean = full.trim();
+      const label = shortCpuLabel(clean);
+      return { id: `cpu-${slugifyOpt(label)}`, label, fullName: clean };
+    })
+    .filter((o) => {
+      if (!o.label || cpuSeen.has(o.id)) return false;
+      cpuSeen.add(o.id);
+      return true;
+    })
+    .slice(0, 5);
+
+  // GPU options
+  const rawGpus: string[] = [];
+  if (catalog?.gpuOptions && catalog.gpuOptions.length > 0) {
+    rawGpus.push(...catalog.gpuOptions);
+  }
+  if (gpuItem?.value) {
+    const cleanGpu = gpuItem.value.replace(/\s*\([^)]*\)/g, "").trim();
+    if (cleanGpu && !rawGpus.some((g) => g.toLowerCase().includes(shortGpuLabel(cleanGpu).toLowerCase()))) {
+      rawGpus.push(cleanGpu);
+    }
+  }
+  // For laptops with a discrete GPU (RTX/Radeon) and Intel Core Ultra / Ryzen H/HS CPU, ensure iGPU option exists
+  if (cat === "laptop" && rawGpus.length > 0 && !rawGpus.some(isIntegratedGpuName)) {
+    const cpuTxt = `${chipItem?.value ?? ""} ${rawCpus.join(" ")}`;
+    if (/ultra\s*[579]\s*1\d{2}h|155h|165h|185h|125h|135h|255h|285h/i.test(cpuTxt)) {
+      rawGpus.unshift("Intel Arc 내장 그래픽");
+    } else if (/ryzen.*(?:7840|8845|hx\s*370)/i.test(cpuTxt)) {
+      rawGpus.unshift("AMD Radeon 780M 내장 그래픽");
+    }
+  }
+  // For workstation / pro laptops whose GPU only had 1 entry (e.g. only iGPU or only RTX 1000 Ada), expose realistic Ada step-up/down if Ada series
+  if (cat === "laptop" && rawGpus.some((g) => /rtx\s*\d{3,4}\s*ada/i.test(g)) && rawGpus.length < 3) {
+    for (const candidate of [
+      "Intel Arc 내장 그래픽",
+      "NVIDIA RTX 1000 Ada Generation Laptop GPU",
+      "NVIDIA RTX 2000 Ada Generation Laptop GPU",
+    ]) {
+      if (!rawGpus.some((g) => shortGpuLabel(g).toLowerCase() === shortGpuLabel(candidate).toLowerCase())) {
+        rawGpus.push(candidate);
+      }
+    }
+  }
+
+  const gpuSeen = new Set<string>();
+  const gpuOptions: UniversalGpuOption[] = rawGpus
+    .map((full) => {
+      const clean = full.trim();
+      const label = shortGpuLabel(clean);
+      return {
+        id: `gpu-${slugifyOpt(label)}`,
+        label,
+        fullName: clean,
+        isIntegrated: isIntegratedGpuName(clean),
+      };
+    })
+    .filter((o) => {
+      if (!o.label || gpuSeen.has(o.id)) return false;
+      gpuSeen.add(o.id);
+      return true;
+    })
+    .sort((a, b) => Number(b.isIntegrated) - Number(a.isIntegrated))
+    .slice(0, 5);
+
+  // RAM SKU options
+  const ramValues = inferOpenWorldRamOptions(profile, currentRamGb);
+  const basePriceManwon = parsePriceManwon(profile.device.priceBands);
+  const baseRamForPrice = ramValues[0] ?? 16;
+
+  const skuOptions: SkuOption[] = ramValues.map((ramGb) => {
+    const diag = buildMemoryDiagnostic(profile, ramGb, gpuItem?.value ?? null);
+    let priceNew = "신품 시세 확인";
+    let priceUsed = "중고 시세 확인";
+    if (basePriceManwon !== null && basePriceManwon > 0) {
+      const extraSteps = Math.max(0, Math.round((ramGb - baseRamForPrice) / 16));
+      const estNew = basePriceManwon + extraSteps * 15;
+      const estUsedLow = Math.round(estNew * 0.68);
+      const estUsedHigh = Math.round(estNew * 0.82);
+      priceNew = `신품 약 ${estNew.toLocaleString("ko-KR")}만원`;
+      priceUsed = `중고 약 ${estUsedLow.toLocaleString("ko-KR")}~${estUsedHigh.toLocaleString("ko-KR")}만원`;
+    }
+    return {
+      id: `ram-${ramGb}g`,
+      label: `${ramGb}GB`,
+      ramGb,
+      priceNew,
+      priceUsed,
+      workloadNote: diag.fullLine,
+      identSummary: `${ramGb}GB ${diag.ramStandard}`,
+      marketQuery: `${name} ${ramGb}GB`,
+    };
+  });
+
+  // Resolve defaults from specPin or current profile specs
+  let defaultCpuId: string | null = cpuOptions[0]?.id ?? null;
+  if (pin?.cpuHint && cpuOptions.length > 0) {
+    const needle = shortCpuLabel(pin.cpuHint).toLowerCase();
+    const match = cpuOptions.find(
+      (c) => c.label.toLowerCase().includes(needle) || c.fullName.toLowerCase().includes(needle)
+    );
+    if (match) defaultCpuId = match.id;
+  } else if (chipItem?.value && cpuOptions.length > 0) {
+    const match = cpuOptions.find((c) => chipItem.value!.toLowerCase().includes(c.label.toLowerCase()));
+    if (match) defaultCpuId = match.id;
+  }
+
+  let defaultGpuId: string | null = gpuOptions[0]?.id ?? null;
+  if (pin?.gpuHint && gpuOptions.length > 0) {
+    const needle = shortGpuLabel(pin.gpuHint).toLowerCase();
+    const match = gpuOptions.find(
+      (g) => g.label.toLowerCase().includes(needle) || g.fullName.toLowerCase().includes(needle)
+    );
+    if (match) defaultGpuId = match.id;
+  } else if (gpuItem?.value && gpuOptions.length > 0) {
+    const match = gpuOptions.find((g) => gpuItem.value!.toLowerCase().includes(g.label.toLowerCase()));
+    if (match) defaultGpuId = match.id;
+  }
+
+  let defaultSkuId: string | null = skuOptions[0]?.id ?? null;
+  const targetRam = pin?.ramGb ?? (currentRamGb ? Math.round(currentRamGb) : null);
+  if (targetRam !== null) {
+    const match = skuOptions.find((s) => s.ramGb === targetRam);
+    if (match) defaultSkuId = match.id;
+  }
+
+  return {
+    familyLabel: profile.device.categoryLabel,
+    isSeeded: false,
+    modelTrims: profile.device.generations ?? [],
+    cpuOptions,
+    gpuOptions,
+    skuOptions,
+    defaultCpuId,
+    defaultGpuId,
+    defaultSkuId,
+  };
+}
+
+/**
+ * Applies selected CPU, GPU, and RAM/Storage SKU options onto a cloned DeviceProfile,
+ * recalculating silicon benchmarks (Geekbench 6, Cinebench R23, 3DMark Time Spy) and memory diagnostics.
+ */
+export function applyUniversalSelectionToProfile(
+  profile: DeviceProfile,
+  selection: UniversalSelection
+): DeviceProfile {
+  let next = selection.sku ? applySkuToProfile(profile, selection.sku) : structuredClone(profile);
+
+  // Apply CPU / GPU silicon recalculation if selected
+  if (selection.cpu || selection.gpu) {
+    next = applySiliconOverrideToProfile(next, {
+      cpuName: selection.cpu?.fullName ?? null,
+      gpuName: selection.gpu?.fullName ?? null,
+    });
+  }
+
+  // Guarantee ram_gb item exists & carries accurate memory diagnostics for the selected RAM
+  const chosenRamGb = selection.sku?.ramGb;
+  if (chosenRamGb !== undefined) {
+    const gpuVal =
+      selection.gpu?.fullName ??
+      findSpecInProfile(next, "gpu")?.value ??
+      null;
+    const diag = buildMemoryDiagnostic(next, chosenRamGb, gpuVal);
+    let updated = false;
+    for (const g of next.specGroups) {
+      for (const item of g.items) {
+        if (item.key === "ram_gb") {
+          item.rawNumber = chosenRamGb;
+          item.unit = "GB";
+          item.value = `${chosenRamGb}GB ${diag.ramStandard} (선택 옵션)`;
+          item.lifeTip = diag.fullLine;
+          updated = true;
+          break;
+        }
+      }
+      if (updated) break;
+    }
+    if (!updated) {
+      const memGroup = next.specGroups.find((g) => /메모리|스토리지/i.test(g.group));
+      const newRamItem: SpecItem = {
+        key: "ram_gb",
+        label: "메모리 (RAM)",
+        category: "메모리 · 스토리지",
+        value: `${chosenRamGb}GB ${diag.ramStandard} (선택 옵션)`,
+        rawNumber: chosenRamGb,
+        unit: "GB",
+        dataKind: "fact",
+        lifeTip: diag.fullLine,
+        sourceName: "선택 옵션",
+        sourceUrl: null,
+      };
+      if (memGroup) {
+        memGroup.items.unshift(newRamItem);
+      } else {
+        next.specGroups.push({ group: "메모리 · 스토리지", items: [newRamItem] });
+      }
+    }
+  }
+
+  // Adjust estimated price when discrete GPU option is selected on open-world devices
+  if (selection.gpu && !selection.gpu.isIntegrated && selection.sku) {
+    const baseManwon = parsePriceManwon(next.device.priceBands);
+    const gpuEntry = detectSiliconEntries(selection.gpu.fullName).gpu;
+    if (baseManwon && gpuEntry?.vramGb) {
+      const gpuDelta =
+        gpuEntry.vramGb >= 16 ? 120 : gpuEntry.vramGb >= 12 ? 85 : gpuEntry.vramGb >= 8 ? 45 : 25;
+      const adj = baseManwon + gpuDelta;
+      next.device.priceBands = [
+        {
+          label: "신품",
+          text: `신품 약 ${adj.toLocaleString("ko-KR")}만원`,
+          sourceName: profile.device.priceBands[0]?.sourceName ?? null,
+          sourceUrl: profile.device.priceBands[0]?.sourceUrl ?? null,
+        },
+        {
+          label: "중고",
+          text: `중고 약 ${Math.round(adj * 0.68).toLocaleString("ko-KR")}~${Math.round(adj * 0.82).toLocaleString("ko-KR")}만원`,
+          sourceName: profile.device.priceBands[1]?.sourceName ?? null,
+          sourceUrl: profile.device.priceBands[1]?.sourceUrl ?? null,
+        },
+      ];
+    }
+  }
+
+  return next;
+}
+
+/**
+ * Rebuilds marketplace search links using the active RAM/Storage + discrete GPU selection.
+ */
+export function buildUniversalMarketLinks(
+  fallbackLinks: MarketLink[],
+  deviceName: string,
+  category: CategoryKey,
+  regionSku: RegionSku,
+  selection: UniversalSelection
+): MarketLink[] {
+  const { sku, gpu } = selection;
+  if (!sku && !gpu) return fallbackLinks;
+
+  const baseQuery = sku ? sku.marketQuery : deviceName;
+  const gpuSuffix =
+    gpu && !gpu.isIntegrated && !baseQuery.toLowerCase().includes(gpu.label.toLowerCase())
+      ? ` ${gpu.label}`
+      : "";
+  const fullQuery = `${baseQuery}${gpuSuffix}`.trim();
+
+  const syntheticSku: SkuOption = sku
+    ? { ...sku, marketQuery: fullQuery }
+    : {
+        id: "gpu-opt",
+        label: gpu?.label ?? "",
+        priceNew: "",
+        priceUsed: "",
+        workloadNote: "",
+        identSummary: "",
+        marketQuery: fullQuery,
+      };
+
+  return buildOptionMarketLinks(fallbackLinks, deviceName, category, regionSku, syntheticSku);
 }

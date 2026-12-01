@@ -2,18 +2,24 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { extractBenchmarkMetrics, extractCompareBarMetrics } from "@/lib/benchmarks/metrics";
+import { detectSiliconEntries } from "@/lib/benchmarks/siliconDb";
 import { isChinaDomestic } from "@/lib/category";
 import { compareDevices } from "@/lib/compare";
 import { makeShortDeviceLabel } from "@/lib/constellation";
+import { buildMemoryDiagnostic } from "@/lib/specPinning";
 import {
-  applySkuToProfile,
-  buildOptionMarketLinks,
-  getVariantConfig,
-  type DeviceVariantConfig,
+  applyUniversalSelectionToProfile,
+  buildUniversalMarketLinks,
+  buildUniversalVariantConfig,
+  formatCompactPriceLine,
   type SkuOption,
+  type UniversalCpuOption,
+  type UniversalGpuOption,
+  type UniversalVariantConfig,
 } from "@/lib/variants";
 import type {
   AnalyzeResult,
+  CategoryKey,
   Checkpoint,
   DataKind,
   DeviceProfile,
@@ -48,6 +54,8 @@ const MARKET_KIND_LABEL: Record<MarketLink["kind"], string> = {
   global: "직구",
 };
 
+const WH_CAPABLE_CATS = new Set<CategoryKey>(["laptop", "umpc", "tablet", "desktop_pc", "mini_pc"]);
+
 function findSpec(profile: DeviceProfile | null, key: string): SpecItem | null {
   if (!profile) return null;
   for (const g of profile.specGroups) {
@@ -58,11 +66,41 @@ function findSpec(profile: DeviceProfile | null, key: string): SpecItem | null {
   return null;
 }
 
-function findFirstSpec(profile: DeviceProfile | null, keys: string[]): SpecItem | null {
+function hasValidNumeric(item: SpecItem | null): boolean {
+  return Boolean(item && item.rawNumber !== null && Number.isFinite(item.rawNumber));
+}
+
+function hasValidSpec(item: SpecItem | null): boolean {
+  if (!item) return false;
+  if (item.rawNumber !== null && Number.isFinite(item.rawNumber)) return true;
+  return Boolean(item.value && item.value.trim() !== "" && item.value !== "확인 불가");
+}
+
+function findFirstValidSpec(profile: DeviceProfile | null, keys: string[]): SpecItem | null {
   for (const k of keys) {
     const found = findSpec(profile, k);
-    if (found && (found.rawNumber !== null || (found.value && found.value !== "확인 불가"))) {
-      return found;
+    if (hasValidSpec(found)) return found;
+  }
+  return null;
+}
+
+function pickAlignedMetricKey(
+  profileA: DeviceProfile,
+  profileB: DeviceProfile | null,
+  keys: string[]
+): string | null {
+  if (profileB) {
+    // 1. Prefer a metric both devices have with numeric values (apples-to-apples)
+    for (const k of keys) {
+      if (hasValidNumeric(findSpec(profileA, k)) && hasValidNumeric(findSpec(profileB, k))) {
+        return k;
+      }
+    }
+  }
+  // 2. Otherwise pick the first key with a valid numeric value on either device
+  for (const k of keys) {
+    if (hasValidNumeric(findSpec(profileA, k)) || hasValidNumeric(findSpec(profileB, k))) {
+      return k;
     }
   }
   return null;
@@ -104,7 +142,36 @@ function fmtHours(item: SpecItem | null): string {
   const h = Number.isInteger(item.rawNumber)
     ? String(item.rawNumber)
     : item.rawNumber.toFixed(1).replace(/\.0$/, "");
-  return `${h}시간`;
+  return `약 ${h}시간`;
+}
+
+/**
+ * Strictly separates Wh vs mAh battery capacity so laptops/UMPCs/tablets NEVER render `90 mAh`.
+ */
+function formatBatteryCapacity(
+  batWh: SpecItem | null,
+  batMah: SpecItem | null,
+  category: CategoryKey
+): string | null {
+  if (batWh && batWh.rawNumber !== null && Number.isFinite(batWh.rawNumber)) {
+    const v = Number.isInteger(batWh.rawNumber)
+      ? String(batWh.rawNumber)
+      : batWh.rawNumber.toFixed(1).replace(/\.0$/, "");
+    return `${v} Wh`;
+  }
+  if (batMah && batMah.rawNumber !== null && Number.isFinite(batMah.rawNumber)) {
+    const isWhUnit = Boolean(batMah.unit && /^wh$/i.test(batMah.unit));
+    const isWhText = Boolean(batMah.value && /\bwh\b/i.test(batMah.value));
+    const sub500WhGuard = batMah.rawNumber < 500 && WH_CAPABLE_CATS.has(category);
+    if (isWhUnit || isWhText || sub500WhGuard) {
+      const v = Number.isInteger(batMah.rawNumber)
+        ? String(batMah.rawNumber)
+        : batMah.rawNumber.toFixed(1).replace(/\.0$/, "");
+      return `${v} Wh`;
+    }
+    return `${Math.round(batMah.rawNumber).toLocaleString("ko-KR")} mAh`;
+  }
+  return null;
 }
 
 function formatRatioBadge(
@@ -124,112 +191,283 @@ function formatRatioBadge(
   return { winner, badge: label };
 }
 
-interface SlimOptionColumnProps {
+function resolveGpuDisplay(profile: DeviceProfile | null): { title: string; sub: string } | null {
+  if (!profile) return null;
+  const gpuItem = findSpec(profile, "gpu");
+  const chipItem = findSpec(profile, "chipset");
+  const vramItem = findSpec(profile, "vram_gb");
+
+  if (gpuItem?.value) {
+    const { gpu } = detectSiliconEntries(gpuItem.value);
+    const title = gpuItem.value.replace(/\s*\([^)]*\)/g, "").trim();
+    const vramPart = vramItem?.rawNumber
+      ? `전용 VRAM ${vramItem.rawNumber}GB`
+      : gpu?.vramGb
+      ? `전용 VRAM ${gpu.vramGb}GB`
+      : /내장|igpu|arc\s*(?:내장|graphics|140v)|radeon\s*(?:780m|890m|680m)/i.test(gpuItem.value)
+      ? "시스템 메모리 공유 (내장 그래픽)"
+      : gpuItem.lifeTip ?? "그래픽 프로세서 탑재";
+    return { title, sub: vramPart };
+  }
+
+  if (chipItem?.value) {
+    const { cpuOrSoc, gpu } = detectSiliconEntries(chipItem.value);
+    if (gpu) {
+      return {
+        title: gpu.name,
+        sub: gpu.vramGb ? `전용 VRAM ${gpu.vramGb}GB · ${gpu.arch}` : gpu.arch,
+      };
+    }
+    if (cpuOrSoc) {
+      if (cpuOrSoc.kind === "apple_soc") {
+        const gpuCores = cpuOrSoc.cores?.match(/(\d+(?:~\d+)?코어\s*GPU)/i)?.[1];
+        return {
+          title: `${cpuOrSoc.name} 통합 GPU${gpuCores ? ` (${gpuCores})` : ""}`,
+          sub: "통합 메모리 공유 (Unified Memory)",
+        };
+      }
+      if (/arc/i.test(cpuOrSoc.arch)) {
+        return {
+          title: "Intel Arc 내장 그래픽",
+          sub: `${cpuOrSoc.arch} · 시스템 메모리 공유`,
+        };
+      }
+      if (/radeon\s*\d+m/i.test(cpuOrSoc.arch)) {
+        const m = cpuOrSoc.arch.match(/Radeon\s*\d+M/i)?.[0] ?? "AMD Radeon 내장 그래픽";
+        return {
+          title: `AMD ${m} 내장 그래픽`,
+          sub: `${cpuOrSoc.arch} · 시스템 메모리 공유`,
+        };
+      }
+      const mobGpu = cpuOrSoc.arch.match(/(Adreno\s*\d+|Mali-[A-Za-z0-9]+|Immortalis-[A-Za-z0-9]+|RDNA\s*[\d.]+)/i)?.[0];
+      if (mobGpu) {
+        return {
+          title: `${mobGpu} 내장 그래픽`,
+          sub: `${cpuOrSoc.name} 통합 GPU · 시스템 메모리 공유`,
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+function buildConfirmedSpecSummary(
+  profile: DeviceProfile,
+  activeCpu: UniversalCpuOption | null,
+  activeGpu: UniversalGpuOption | null,
+  activeSku: SkuOption | null
+): string {
+  const chipItem = findSpec(profile, "chipset");
+  const ramItem = findSpec(profile, "ram_gb");
+  const gpuResolved = resolveGpuDisplay(profile);
+
+  const cpuPart = activeCpu
+    ? activeCpu.label
+    : chipItem?.value
+    ? chipItem.value.replace(/\s*\([^)]*\)/g, "").replace(/^Intel\s+Core\s+/i, "").trim().slice(0, 34)
+    : null;
+
+  const gpuPart = activeGpu
+    ? activeGpu.label
+    : gpuResolved
+    ? gpuResolved.title
+        .replace(/^NVIDIA\s+(?:GeForce\s+)?/i, "")
+        .replace(/\s*Generation\s*/gi, " ")
+        .replace(/\s*Laptop\s*GPU/gi, "")
+        .trim()
+        .slice(0, 28)
+    : null;
+
+  const ramNum = activeSku?.ramGb ?? ramItem?.rawNumber ?? null;
+  const ramStd = profile.device.optionCatalog?.ramStandard;
+  const ramPart = ramNum ? `${ramNum}GB${ramStd ? ` ${ramStd}` : " RAM"}` : null;
+
+  // Avoid duplicate GPU text on Apple Silicon where CPU already implies GPU
+  const showGpu =
+    gpuPart &&
+    (!cpuPart || !gpuPart.toLowerCase().includes(cpuPart.toLowerCase()));
+
+  return [cpuPart, showGpu ? gpuPart : null, ramPart].filter(Boolean).join(" · ");
+}
+
+interface UniversalOptionColumnProps {
   slotTone: "a" | "b" | "single";
-  deviceName: string;
-  config: DeviceVariantConfig | null;
+  profile: DeviceProfile;
+  config: UniversalVariantConfig;
+  selectedCpuId: string | null;
+  selectedGpuId: string | null;
   selectedSkuId: string | null;
-  fallbackGenerations?: Array<{ label: string; query: string }>;
-  fallbackPriceBands: Array<{ label: string; text: string }>;
+  isHeadingPrimary?: boolean;
   onSelectModelTrim: (query: string) => void;
+  onSelectCpu: (cpuId: string) => void;
+  onSelectGpu: (gpuId: string) => void;
   onSelectSku: (skuId: string) => void;
 }
 
-function SlimOptionColumn({
+function UniversalOptionColumn({
   slotTone,
-  deviceName,
+  profile,
   config,
+  selectedCpuId,
+  selectedGpuId,
   selectedSkuId,
-  fallbackGenerations = [],
-  fallbackPriceBands,
+  isHeadingPrimary = false,
   onSelectModelTrim,
+  onSelectCpu,
+  onSelectGpu,
   onSelectSku,
-}: SlimOptionColumnProps) {
-  const activeSku: SkuOption | null =
-    config?.skuOptions.find((o) => o.id === selectedSkuId) ?? config?.skuOptions[0] ?? null;
+}: UniversalOptionColumnProps) {
+  const deviceName = profile.device.name;
+  const activeCpu = config.cpuOptions.find((o) => o.id === selectedCpuId) ?? config.cpuOptions[0] ?? null;
+  const activeGpu = config.gpuOptions.find((o) => o.id === selectedGpuId) ?? config.gpuOptions[0] ?? null;
+  const activeSku = config.skuOptions.find((o) => o.id === selectedSkuId) ?? config.skuOptions[0] ?? null;
 
-  const hasTrims = Boolean(config && config.modelTrims.length > 1);
-  const hasSkus = Boolean(config && config.skuOptions.length > 0);
-  const hasFallbackGen = !hasTrims && fallbackGenerations.length > 1;
-  const priceLine = activeSku
-    ? `${activeSku.priceNew} · ${activeSku.priceUsed}`
-    : fallbackPriceBands.length > 0
-    ? fallbackPriceBands
-        .slice(0, 2)
-        .map((pb) => `${pb.label} ${pb.text}`)
+  const summaryLine = buildConfirmedSpecSummary(profile, activeCpu, activeGpu, activeSku);
+  const pin = profile.device.specPin;
+  const pinStillMatches = Boolean(
+    pin &&
+      (pin.ramGb === undefined || !activeSku?.ramGb || activeSku.ramGb === pin.ramGb) &&
+      (pin.storageGb === undefined || !activeSku?.storageGb || activeSku.storageGb === pin.storageGb)
+  );
+  const pinLabel = pinStillMatches && pin
+    ? [
+        pin.ramGb ? `${pin.ramGb}GB` : null,
+        pin.storageGb ? fmtStorage(pin.storageGb) : null,
+        pin.gpuHint ? pin.gpuHint.replace(/NVIDIA\s+|GeForce\s+|Generation\s+|Laptop\s+GPU/gi, "").trim() : null,
+      ]
+        .filter(Boolean)
         .join(" · ")
-    : null;
+    : "";
 
-  if (!hasTrims && !hasSkus && !hasFallbackGen && !priceLine) {
-    return <div className="ac-opt-col is-empty" />;
-  }
+  const hasTrims = config.modelTrims.length > 1;
+  const hasCpus = config.cpuOptions.length > 1;
+  const hasGpus = config.gpuOptions.length > 1;
+  const hasSkus = config.skuOptions.length > 0;
+
+  const priceLine =
+    activeSku && !activeSku.priceNew.includes("시세 확인")
+      ? `${activeSku.priceNew} · ${activeSku.priceUsed}`
+      : formatCompactPriceLine(profile.device.priceBands);
+
+  const HeadingTag = isHeadingPrimary ? "h1" : "h2";
 
   return (
     <div className="ac-opt-col" data-testid={`variant-bar-${slotTone}`}>
-      {/* Tier 1: Model / Chip Trim Slim Pills */}
-      {hasTrims && config && (
-        <div className="ac-pill-group" role="group" aria-label="칩 및 모델 등급 선택">
-          {config.modelTrims.map((trim) => {
-            const isCurrent = trim.query.toLowerCase() === deviceName.toLowerCase();
-            return (
-              <button
-                key={trim.query}
-                type="button"
-                className={`ac-pill ${isCurrent ? "is-active" : ""}`}
-                onClick={() => {
-                  if (!isCurrent) onSelectModelTrim(trim.query);
-                }}
-                data-testid={`trim-pill-${trim.label}`}
-              >
-                {trim.label}
-              </button>
-            );
-          })}
+      {/* Confirmed Formal Model Title + Pinned Badge + 1-Line Spec Summary */}
+      <div className="ac-device-heading">
+        <div className="ac-device-title-row">
+          <HeadingTag className="ac-device-title" data-testid={`device-title-${slotTone}`}>
+            {deviceName}
+          </HeadingTag>
+          {pinLabel && (
+            <span className="ac-pin-badge tabular" data-testid={`spec-pin-badge-${slotTone}`}>
+              {pinLabel} 고정
+            </span>
+          )}
+        </div>
+        {summaryLine && (
+          <p className="ac-device-spec-summary tabular" data-testid={`device-summary-${slotTone}`}>
+            {summaryLine}
+          </p>
+        )}
+      </div>
+
+      {/* Tier 1: Model / Generation Trim Pills */}
+      {hasTrims && (
+        <div className="ac-opt-row">
+          <span className="ac-opt-kicker">모델</span>
+          <div className="ac-pill-group" role="group" aria-label="모델 등급 선택">
+            {config.modelTrims.map((trim) => {
+              const isCurrent = trim.query.toLowerCase() === deviceName.toLowerCase();
+              return (
+                <button
+                  key={trim.query}
+                  type="button"
+                  className={`ac-pill ${isCurrent ? "is-active" : ""}`}
+                  onClick={() => {
+                    if (!isCurrent) onSelectModelTrim(trim.query);
+                  }}
+                  data-testid={`trim-pill-${trim.label}`}
+                >
+                  {trim.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
-      {/* Fallback Generation Pills */}
-      {hasFallbackGen && (
-        <div className="ac-pill-group" role="group" aria-label="세대 전환">
-          {fallbackGenerations.map((gen) => {
-            const isCurrent = gen.query.toLowerCase() === deviceName.toLowerCase();
-            return (
-              <button
-                key={gen.query}
-                type="button"
-                className={`ac-pill ${isCurrent ? "is-active" : ""}`}
-                onClick={() => {
-                  if (!isCurrent) onSelectModelTrim(gen.query);
-                }}
-              >
-                {gen.label}
-              </button>
-            );
-          })}
+      {/* Tier 2a: Dynamic Open-World CPU Pills */}
+      {hasCpus && (
+        <div className="ac-opt-row">
+          <span className="ac-opt-kicker">CPU</span>
+          <div className="ac-pill-group" role="group" aria-label="CPU 선택">
+            {config.cpuOptions.map((opt) => {
+              const isSelected = activeCpu?.id === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`ac-pill tabular ${isSelected ? "is-active" : ""}`}
+                  onClick={() => onSelectCpu(opt.id)}
+                  data-testid={`cpu-pill-${slotTone}-${opt.id}`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
-      {/* Tier 2: RAM / Storage SKU Slim Pills */}
-      {hasSkus && config && (
-        <div className="ac-pill-group" role="group" aria-label="RAM 및 용량 옵션 선택">
-          {config.skuOptions.map((opt) => {
-            const isSelected = activeSku?.id === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                className={`ac-pill tabular ${isSelected ? "is-active" : ""}`}
-                onClick={() => onSelectSku(opt.id)}
-                data-testid={`sku-pill-${slotTone}-${opt.id}`}
-              >
-                {opt.label}
-              </button>
-            );
-          })}
+      {/* Tier 2b: Dynamic Open-World GPU Pills */}
+      {hasGpus && (
+        <div className="ac-opt-row">
+          <span className="ac-opt-kicker">GPU</span>
+          <div className="ac-pill-group" role="group" aria-label="GPU 선택">
+            {config.gpuOptions.map((opt) => {
+              const isSelected = activeGpu?.id === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`ac-pill tabular ${isSelected ? "is-active" : ""}`}
+                  onClick={() => onSelectGpu(opt.id)}
+                  data-testid={`gpu-pill-${slotTone}-${opt.id}`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
-      {/* 1-Line Estimated Price ONLY */}
+      {/* Tier 3: RAM / Storage SKU Pills */}
+      {hasSkus && (
+        <div className="ac-opt-row">
+          <span className="ac-opt-kicker">{config.isSeeded ? "용량" : "RAM"}</span>
+          <div className="ac-pill-group" role="group" aria-label="RAM 및 용량 옵션 선택">
+            {config.skuOptions.map((opt) => {
+              const isSelected = activeSku?.id === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  className={`ac-pill tabular ${isSelected ? "is-active" : ""}`}
+                  onClick={() => onSelectSku(opt.id)}
+                  data-testid={`sku-pill-${slotTone}-${opt.id}`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 1-Line Concise Estimated Price ONLY (Never verbose prose) */}
       {priceLine && (
         <div className="ac-price-line tabular" data-testid={`sku-summary-${slotTone}`}>
           {priceLine}
@@ -259,10 +497,12 @@ export function ResultView({
   const [specsOpen, setSpecsOpen] = useState(false);
 
   const isCompare = result.mode === "compare";
-  const baseNameA = isCompare ? result.a.device.name : result.device.name;
-  const baseNameB = isCompare ? result.b.device.name : null;
+  const rawProfileA = isCompare ? result.a : result;
+  const rawProfileB = isCompare ? result.b : null;
+  const baseNameA = rawProfileA.device.name;
+  const baseNameB = rawProfileB ? rawProfileB.device.name : null;
 
-  // Sticky inline selector drafts synced with active devices
+  // Inline selector drafts synced with active devices
   const [draftA, setDraftA] = useState(baseNameA);
   const [draftB, setDraftB] = useState(baseNameB ?? "");
 
@@ -274,40 +514,73 @@ export function ResultView({
     setDraftB(baseNameB ?? "");
   }, [baseNameB]);
 
-  const variantA = useMemo(() => getVariantConfig(baseNameA), [baseNameA]);
-  const variantB = useMemo(() => (baseNameB ? getVariantConfig(baseNameB) : null), [baseNameB]);
+  // Universal option configs (works for BOTH seeded and open-world devices)
+  const variantA = useMemo(() => buildUniversalVariantConfig(rawProfileA), [rawProfileA]);
+  const variantB = useMemo(
+    () => (rawProfileB ? buildUniversalVariantConfig(rawProfileB) : null),
+    [rawProfileB]
+  );
 
-  const [skuIdA, setSkuIdA] = useState<string | null>(variantA?.skuOptions[0]?.id ?? null);
-  const [skuIdB, setSkuIdB] = useState<string | null>(variantB?.skuOptions[0]?.id ?? null);
+  const [cpuIdA, setCpuIdA] = useState<string | null>(variantA.defaultCpuId);
+  const [gpuIdA, setGpuIdA] = useState<string | null>(variantA.defaultGpuId);
+  const [skuIdA, setSkuIdA] = useState<string | null>(variantA.defaultSkuId);
+
+  const [cpuIdB, setCpuIdB] = useState<string | null>(variantB?.defaultCpuId ?? null);
+  const [gpuIdB, setGpuIdB] = useState<string | null>(variantB?.defaultGpuId ?? null);
+  const [skuIdB, setSkuIdB] = useState<string | null>(variantB?.defaultSkuId ?? null);
 
   useEffect(() => {
-    setSkuIdA(variantA?.skuOptions[0]?.id ?? null);
+    setCpuIdA(variantA.defaultCpuId);
+    setGpuIdA(variantA.defaultGpuId);
+    setSkuIdA(variantA.defaultSkuId);
   }, [baseNameA, variantA]);
 
   useEffect(() => {
-    setSkuIdB(variantB?.skuOptions[0]?.id ?? null);
+    setCpuIdB(variantB?.defaultCpuId ?? null);
+    setGpuIdB(variantB?.defaultGpuId ?? null);
+    setSkuIdB(variantB?.defaultSkuId ?? null);
   }, [baseNameB, variantB]);
 
+  const activeCpuA = useMemo(
+    () => variantA.cpuOptions.find((o) => o.id === cpuIdA) ?? variantA.cpuOptions[0] ?? null,
+    [variantA, cpuIdA]
+  );
+  const activeGpuA = useMemo(
+    () => variantA.gpuOptions.find((o) => o.id === gpuIdA) ?? variantA.gpuOptions[0] ?? null,
+    [variantA, gpuIdA]
+  );
   const activeSkuA = useMemo(
-    () => variantA?.skuOptions.find((o) => o.id === skuIdA) ?? variantA?.skuOptions[0] ?? null,
+    () => variantA.skuOptions.find((o) => o.id === skuIdA) ?? variantA.skuOptions[0] ?? null,
     [variantA, skuIdA]
+  );
+
+  const activeCpuB = useMemo(
+    () => variantB?.cpuOptions.find((o) => o.id === cpuIdB) ?? variantB?.cpuOptions[0] ?? null,
+    [variantB, cpuIdB]
+  );
+  const activeGpuB = useMemo(
+    () => variantB?.gpuOptions.find((o) => o.id === gpuIdB) ?? variantB?.gpuOptions[0] ?? null,
+    [variantB, gpuIdB]
   );
   const activeSkuB = useMemo(
     () => variantB?.skuOptions.find((o) => o.id === skuIdB) ?? variantB?.skuOptions[0] ?? null,
     [variantB, skuIdB]
   );
 
-  // Live effective result reflecting chosen RAM/storage options
+  // Live effective result reflecting chosen CPU / GPU / RAM options
   const effectiveResult = useMemo<AnalyzeResult>(() => {
+    const selA = { cpu: activeCpuA, gpu: activeGpuA, sku: activeSkuA };
+    const selB = { cpu: activeCpuB, gpu: activeGpuB, sku: activeSkuB };
+
     if (result.mode === "single") {
-      if (!activeSkuA) return result;
-      const nextProfile = applySkuToProfile(result, activeSkuA);
-      const nextMarkets = buildOptionMarketLinks(
+      if (!selA.cpu && !selA.gpu && !selA.sku) return result;
+      const nextProfile = applyUniversalSelectionToProfile(result, selA);
+      const nextMarkets = buildUniversalMarketLinks(
         result.marketLinks,
         result.device.name,
         result.device.category,
         regionSku,
-        activeSkuA
+        selA
       );
       return {
         ...result,
@@ -316,9 +589,10 @@ export function ResultView({
       };
     }
 
-    if (!activeSkuA && !activeSkuB) return result;
-    const nextA = applySkuToProfile(result.a, activeSkuA);
-    const nextB = applySkuToProfile(result.b, activeSkuB);
+    const nextA =
+      selA.cpu || selA.gpu || selA.sku ? applyUniversalSelectionToProfile(result.a, selA) : result.a;
+    const nextB =
+      selB.cpu || selB.gpu || selB.sku ? applyUniversalSelectionToProfile(result.b, selB) : result.b;
     const recomputed = compareDevices(nextA, nextB, regionSku);
     return {
       ...result,
@@ -328,23 +602,23 @@ export function ResultView({
       comparisonRows: recomputed.comparisonRows,
       powerTcoNote: recomputed.powerTcoNote,
       marketLinks: {
-        a: buildOptionMarketLinks(
+        a: buildUniversalMarketLinks(
           result.marketLinks.a,
           result.a.device.name,
           result.a.device.category,
           regionSku,
-          activeSkuA
+          selA
         ),
-        b: buildOptionMarketLinks(
+        b: buildUniversalMarketLinks(
           result.marketLinks.b,
           result.b.device.name,
           result.b.device.category,
           regionSku,
-          activeSkuB
+          selB
         ),
       },
     };
-  }, [result, activeSkuA, activeSkuB, regionSku]);
+  }, [result, activeCpuA, activeGpuA, activeSkuA, activeCpuB, activeGpuB, activeSkuB, regionSku]);
 
   const profileA = effectiveResult.mode === "compare" ? effectiveResult.a : effectiveResult;
   const profileB = effectiveResult.mode === "compare" ? effectiveResult.b : null;
@@ -352,70 +626,67 @@ export function ResultView({
   const shortA = makeShortDeviceLabel(profileA.device.name);
   const shortB = profileB ? makeShortDeviceLabel(profileB.device.name) : null;
 
-  // 1. Core Benchmark Rows (Single / Multi / Graphics)
+  // 1. Core Benchmark Rows (100% aligned with 3D Cube 3 axes: Single / Multi / Graphics)
   const benchmarkRows = useMemo<BenchmarkRowSpec[]>(() => {
     const rows: BenchmarkRowSpec[] = [];
+    const cat = profileA.device.category;
 
-    const singleA = findFirstSpec(profileA, ["geekbench6_single", "cinebench_r23_single"]);
-    const singleB = findFirstSpec(profileB, ["geekbench6_single", "cinebench_r23_single"]);
-    if (singleA || singleB) {
-      const isCb = (singleA?.key ?? singleB?.key) === "cinebench_r23_single";
+    const singleKey = pickAlignedMetricKey(profileA, profileB, [
+      "geekbench6_single",
+      "cinebench_r23_single",
+    ]);
+    if (singleKey) {
+      const isCb = singleKey === "cinebench_r23_single";
       rows.push({
         id: "single",
         label: isCb ? "싱글코어 (Cinebench R23)" : "싱글코어 (Geekbench 6)",
         tooltipTerm: isCb ? "Cinebench" : "Geekbench",
-        itemA: singleA,
-        itemB: singleB,
+        itemA: findSpec(profileA, singleKey),
+        itemB: findSpec(profileB, singleKey),
         unitLabel: "pts",
       });
     }
 
-    const multiKeys =
-      findSpec(profileA, "cinebench_r23_multi") || findSpec(profileB, "cinebench_r23_multi")
-        ? ["cinebench_r23_multi", "geekbench6_multi", "cinebench_2024_multi"]
-        : ["geekbench6_multi", "cinebench_r23_multi", "cinebench_2024_multi"];
-    const multiA = findFirstSpec(profileA, multiKeys);
-    const multiB = findFirstSpec(profileB, multiKeys);
-    if (multiA || multiB) {
-      const k = multiA?.key ?? multiB?.key ?? "cinebench_r23_multi";
+    const multiCandidates =
+      cat === "phone" || cat === "tablet"
+        ? ["geekbench6_multi", "cinebench_r23_multi", "cinebench_2024_multi"]
+        : ["cinebench_r23_multi", "geekbench6_multi", "cinebench_2024_multi"];
+    const multiKey = pickAlignedMetricKey(profileA, profileB, multiCandidates);
+    if (multiKey) {
       const label =
-        k === "cinebench_r23_multi"
+        multiKey === "cinebench_r23_multi"
           ? "멀티코어 (Cinebench R23)"
-          : k === "cinebench_2024_multi"
+          : multiKey === "cinebench_2024_multi"
           ? "멀티코어 (Cinebench 2024)"
           : "멀티코어 (Geekbench 6)";
       rows.push({
         id: "multi",
         label,
-        tooltipTerm: k.startsWith("cinebench") ? "Cinebench" : "Geekbench",
-        itemA: multiA,
-        itemB: multiB,
+        tooltipTerm: multiKey.startsWith("cinebench") ? "Cinebench" : "Geekbench",
+        itemA: findSpec(profileA, multiKey),
+        itemB: findSpec(profileB, multiKey),
         unitLabel: "pts",
       });
     }
 
-    const gpuKeys =
-      findSpec(profileA, "threemark_timespy") || findSpec(profileB, "threemark_timespy")
-        ? ["threemark_timespy", "threemark_wle", "geekbench6_gpu"]
-        : findSpec(profileA, "threemark_wle") || findSpec(profileB, "threemark_wle")
-        ? ["threemark_wle", "threemark_timespy", "geekbench6_gpu"]
-        : ["geekbench6_gpu", "threemark_timespy", "threemark_wle"];
-    const gpuA = findFirstSpec(profileA, gpuKeys);
-    const gpuB = findFirstSpec(profileB, gpuKeys);
-    if (gpuA || gpuB) {
-      const k = gpuA?.key ?? gpuB?.key ?? "threemark_timespy";
+    const gpuCandidates =
+      cat === "phone" || cat === "tablet"
+        ? ["geekbench6_gpu", "threemark_wle", "threemark_timespy"]
+        : ["threemark_timespy", "geekbench6_gpu", "threemark_wle"];
+    const gpuKey = pickAlignedMetricKey(profileA, profileB, gpuCandidates);
+    if (gpuKey) {
       const label =
-        k === "threemark_timespy"
+        gpuKey === "threemark_timespy"
           ? "그래픽 (3DMark Time Spy)"
-          : k === "threemark_wle"
+          : gpuKey === "threemark_wle"
           ? "그래픽 (3DMark Wild Life)"
           : "그래픽 (Geekbench GPU)";
       rows.push({
         id: "graphics",
         label,
-        tooltipTerm: k.startsWith("threemark") ? "3DMark" : "Geekbench",
-        itemA: gpuA,
-        itemB: gpuB,
+        tooltipTerm: gpuKey.startsWith("threemark") ? "3DMark" : "Geekbench",
+        itemA: findSpec(profileA, gpuKey),
+        itemB: findSpec(profileB, gpuKey),
         unitLabel: "pts",
       });
     }
@@ -423,15 +694,31 @@ export function ResultView({
     return rows;
   }, [profileA, profileB]);
 
-  // 2. Chip & Memory specs
+  // 2. Chip & Memory specs (Guaranteed 3 rows: CPU, GPU, RAM + expandability diagnostics)
   const chipA = findSpec(profileA, "chipset");
   const chipB = findSpec(profileB, "chipset");
-  const ramA = findFirstSpec(profileA, ["ram_gb", "vram_gb"]);
-  const ramB = findFirstSpec(profileB, ["ram_gb", "vram_gb"]);
+  const gpuDispA = useMemo(() => resolveGpuDisplay(profileA), [profileA]);
+  const gpuDispB = useMemo(() => resolveGpuDisplay(profileB), [profileB]);
+  const ramA = findFirstValidSpec(profileA, ["ram_gb", "vram_gb"]);
+  const ramB = findFirstValidSpec(profileB, ["ram_gb", "vram_gb"]);
   const bwA = findSpec(profileA, "mem_bandwidth_gbs");
   const bwB = findSpec(profileB, "mem_bandwidth_gbs");
   const storageA = findSpec(profileA, "storage_gb");
   const storageB = findSpec(profileB, "storage_gb");
+
+  const effectiveRamGbA =
+    ramA?.key === "ram_gb" ? ramA.rawNumber : activeSkuA?.ramGb ?? profileA.device.specPin?.ramGb ?? null;
+  const effectiveRamGbB =
+    ramB?.key === "ram_gb" ? ramB.rawNumber : activeSkuB?.ramGb ?? profileB?.device.specPin?.ramGb ?? null;
+
+  const memDiagA = useMemo(
+    () => buildMemoryDiagnostic(profileA, effectiveRamGbA, gpuDispA?.title ?? null),
+    [profileA, effectiveRamGbA, gpuDispA]
+  );
+  const memDiagB = useMemo(
+    () => (profileB ? buildMemoryDiagnostic(profileB, effectiveRamGbB, gpuDispB?.title ?? null) : null),
+    [profileB, effectiveRamGbB, gpuDispB]
+  );
 
   // 3. Display specs
   const dispSizeA = findSpec(profileA, "display_size");
@@ -442,21 +729,28 @@ export function ResultView({
   const nitsB = findSpec(profileB, "brightness_nits");
   const pwmA = findSpec(profileA, "display_pwm_hz");
   const pwmB = findSpec(profileB, "display_pwm_hz");
-  const hasDisplaySection = Boolean(dispSizeA || dispSizeB || hzA || hzB || nitsA || nitsB);
+  const hasDisplaySection = Boolean(
+    hasValidSpec(dispSizeA) || hasValidSpec(dispSizeB) || hasValidSpec(hzA) || hasValidSpec(hzB) || hasValidSpec(nitsA) || hasValidSpec(nitsB)
+  );
 
-  // 4. Battery / Portability / Power specs
+  // 4. Battery / Portability / Power specs (Strict Wh vs mAh separation)
   const batHoursA = findSpec(profileA, "battery_hours");
   const batHoursB = findSpec(profileB, "battery_hours");
+  const batWhA = findSpec(profileA, "battery_wh");
+  const batWhB = findSpec(profileB, "battery_wh");
   const batMahA = findSpec(profileA, "battery_mah");
   const batMahB = findSpec(profileB, "battery_mah");
+  const batCapA = formatBatteryCapacity(batWhA, batMahA, profileA.device.category);
+  const batCapB = profileB ? formatBatteryCapacity(batWhB, batMahB, profileB.device.category) : null;
   const chargeA = findSpec(profileA, "charging_w");
   const chargeB = findSpec(profileB, "charging_w");
   const weightA = findSpec(profileA, "weight_g");
   const weightB = findSpec(profileB, "weight_g");
   const powerA = findSpec(profileA, "power_load_w");
   const powerB = findSpec(profileB, "power_load_w");
+  const hasBatteryRow = Boolean(hasValidSpec(batHoursA) || hasValidSpec(batHoursB) || batCapA || batCapB);
   const hasMobilitySection = Boolean(
-    batHoursA || batHoursB || batMahA || batMahB || weightA || weightB || powerA || powerB
+    hasBatteryRow || hasValidSpec(weightA) || hasValidSpec(weightB) || hasValidSpec(powerA) || hasValidSpec(powerB)
   );
 
   // Raw tables for collapsible bottom full-spec drawer
@@ -472,7 +766,6 @@ export function ResultView({
     [effectiveResult]
   );
 
-  // Factual notes (Widevine / CN ROM / Power TCO) tucked cleanly inside the bottom details drawer
   const factualNotes = useMemo<Array<{ owner?: string; cp: Checkpoint }>>(() => {
     const filterByRegion = (list: Checkpoint[]) =>
       list.filter((cp) => !cp.regions || cp.regions.includes(regionSku));
@@ -524,17 +817,31 @@ export function ResultView({
     onCompareWith(profileA.device.name, clean);
   }
 
+  const activeMarketBadgeA = [
+    activeSkuA?.label,
+    activeGpuA && !activeGpuA.isIntegrated ? activeGpuA.label : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const activeMarketBadgeB = [
+    activeSkuB?.label,
+    activeGpuB && !activeGpuB.isIntegrated ? activeGpuB.label : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
   return (
     <div
       className="ac-result-root"
       data-testid={isCompare ? "compare-result" : "single-result"}
     >
       {/* ====================================================================
-          1. STICKY 2-COLUMN APPLE COMPARE HEADER (#FFFFFF + 1px #E5E5EA)
+          1. TOP IN-FLOW DEVICE SELECTOR BAR (Single Fixed Header Only at top-0)
          ==================================================================== */}
-      <div className="ac-sticky-bar" data-testid="sticky-compare-header">
-        <div className={`site-wrap ac-sticky-inner ${isCompare ? "is-compare" : ""}`}>
-          <div className="ac-sticky-slot">
+      <div className="ac-selector-bar" data-testid="sticky-compare-header">
+        <div className={`site-wrap ac-selector-inner ${isCompare ? "is-compare" : ""}`}>
+          <div className="ac-selector-slot">
             <DeviceSearchInput
               variant="sticky"
               dotTone="a"
@@ -542,7 +849,7 @@ export function ResultView({
               onChange={setDraftA}
               onSelectOption={(opt) => handleCommitA(opt.name)}
               onSubmitEnter={() => handleCommitA(draftA)}
-              placeholder="기준 기기 선택"
+              placeholder="기준 기기 검색 (예: ThinkPad P16v Gen 2 16GB)"
               label="기준 기기"
               testId="sticky-input-a"
             />
@@ -563,7 +870,7 @@ export function ResultView({
             </button>
           )}
 
-          <div className="ac-sticky-slot">
+          <div className="ac-selector-slot">
             <DeviceSearchInput
               variant="sticky"
               dotTone={isCompare ? "b" : "none"}
@@ -571,7 +878,7 @@ export function ResultView({
               onChange={setDraftB}
               onSelectOption={(opt) => handleCommitB(opt.name)}
               onSubmitEnter={() => handleCommitB(draftB)}
-              placeholder="+ 비교 기기 선택"
+              placeholder="+ 비교 기기 추가 (예: 맥북프로 M4 16GB)"
               label="비교할 기기"
               testId="sticky-input-b"
             />
@@ -582,33 +889,38 @@ export function ResultView({
       {/* Main Single-Sheet Container */}
       <div className="site-wrap ac-sheet-wrap">
         {/* ====================================================================
-            2. KREAM SLIM OPTION PILLS (Chip Trim + RAM/Storage + 1-Line Price)
+            2. FORMAL DEVICE TITLE + CONFIRMED SPEC SUMMARY + UNIVERSAL SKU PILLS
            ==================================================================== */}
-        <section className="ac-options-strip" aria-label="세부 모델 및 용량 옵션">
+        <section className="ac-options-strip" aria-label="기기 요약 및 세부 옵션">
           <div className="ac-col-2">
-            <SlimOptionColumn
+            <UniversalOptionColumn
               slotTone={isCompare ? "a" : "single"}
-              deviceName={baseNameA}
+              profile={profileA}
               config={variantA}
+              selectedCpuId={cpuIdA}
+              selectedGpuId={gpuIdA}
               selectedSkuId={skuIdA}
-              fallbackGenerations={profileA.device.generations ?? []}
-              fallbackPriceBands={profileA.device.priceBands}
+              isHeadingPrimary
               onSelectModelTrim={(q) => {
                 if (profileB) onCompareWith(q, profileB.device.name);
                 else onSelectSingle(q);
               }}
+              onSelectCpu={setCpuIdA}
+              onSelectGpu={setGpuIdA}
               onSelectSku={setSkuIdA}
             />
 
-            {isCompare && profileB ? (
-              <SlimOptionColumn
+            {isCompare && profileB && variantB ? (
+              <UniversalOptionColumn
                 slotTone="b"
-                deviceName={baseNameB ?? ""}
+                profile={profileB}
                 config={variantB}
+                selectedCpuId={cpuIdB}
+                selectedGpuId={gpuIdB}
                 selectedSkuId={skuIdB}
-                fallbackGenerations={profileB.device.generations ?? []}
-                fallbackPriceBands={profileB.device.priceBands}
                 onSelectModelTrim={(q) => onCompareWith(profileA.device.name, q)}
+                onSelectCpu={setCpuIdB}
+                onSelectGpu={setGpuIdB}
                 onSelectSku={setSkuIdB}
               />
             ) : (
@@ -744,81 +1056,132 @@ export function ResultView({
           </section>
         )}
 
-        {/* Section B: 칩 · 메모리 */}
-        {(chipA || chipB || ramA || ramB) && (
+        {/* Section B: 칩 · 메모리 (Guaranteed 3 Rows: CPU / GPU / RAM + Expandability) */}
+        {(chipA || chipB || gpuDispA || gpuDispB || ramA || ramB || effectiveRamGbA || effectiveRamGbB) && (
           <section className="ac-section" aria-label="칩 · 메모리" data-testid="sheet-silicon">
             <h2 className="ac-section-title">칩 · 메모리</h2>
 
             <div className="ac-rows">
-              {(chipA || chipB) && (
-                <div className="ac-row">
-                  <div className="ac-row-head">
-                    <span className="ac-row-label">프로세서 · 코어 구성</span>
-                  </div>
-                  <div className="ac-col-2">
-                    <div className="ac-cell">
-                      <div className="ac-val-strong">
-                        {chipA?.value ? <RichGlossaryText text={chipA.value} maxTooltips={2} /> : "—"}
-                      </div>
+              {/* Row 1: 프로세서 · 코어 구성 */}
+              <div className="ac-row" data-testid="silicon-row-cpu">
+                <div className="ac-row-head">
+                  <span className="ac-row-label">프로세서 · 코어 구성</span>
+                </div>
+                <div className="ac-col-2">
+                  <div className="ac-cell">
+                    <div className="ac-val-strong">
+                      {chipA?.value ? <RichGlossaryText text={chipA.value} maxTooltips={2} /> : "—"}
                     </div>
-                    <div className="ac-cell">
-                      {isCompare ? (
+                    {chipA?.lifeTip && <div className="ac-sub-line">{chipA.lifeTip}</div>}
+                  </div>
+                  <div className="ac-cell">
+                    {isCompare ? (
+                      <>
                         <div className="ac-val-strong">
                           {chipB?.value ? <RichGlossaryText text={chipB.value} maxTooltips={2} /> : "—"}
                         </div>
-                      ) : (
-                        <span className="ac-empty-dash">—</span>
-                      )}
-                    </div>
+                        {chipB?.lifeTip && <div className="ac-sub-line">{chipB.lifeTip}</div>}
+                      </>
+                    ) : (
+                      <span className="ac-empty-dash">—</span>
+                    )}
                   </div>
                 </div>
-              )}
+              </div>
 
-              {(ramA || ramB || bwA || bwB) && (
-                <div className="ac-row">
-                  <div className="ac-row-head">
-                    <span className="ac-row-label">
-                      {ramA?.key === "vram_gb" || ramB?.key === "vram_gb"
-                        ? "그래픽 메모리 (VRAM) · 대역폭"
-                        : "메모리 용량 · 대역폭"}
-                    </span>
+              {/* Row 2: 그래픽 (GPU · VRAM) */}
+              <div className="ac-row" data-testid="silicon-row-gpu">
+                <div className="ac-row-head">
+                  <span className="ac-row-label">
+                    그래픽 (GPU · <TermTooltip term="VRAM">VRAM</TermTooltip>)
+                  </span>
+                </div>
+                <div className="ac-col-2">
+                  <div className="ac-cell">
+                    <div className="ac-val-strong">{gpuDispA ? gpuDispA.title : "—"}</div>
+                    {gpuDispA?.sub && <div className="ac-sub-line tabular">{gpuDispA.sub}</div>}
                   </div>
-                  <div className="ac-col-2">
-                    <div className="ac-cell">
-                      <div className="ac-big-num tabular">
-                        {ramA?.rawNumber ? `${ramA.rawNumber} GB` : ramA?.value ?? "—"}
-                      </div>
-                      <div className="ac-sub-line tabular">
-                        {[
-                          bwA?.rawNumber ? `대역폭 ${bwA.rawNumber} GB/s` : null,
-                          storageA?.rawNumber ? `저장장치 ${fmtStorage(storageA.rawNumber)}` : null,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ") || "공식 제원 기준"}
-                      </div>
-                    </div>
-                    <div className="ac-cell">
-                      {isCompare ? (
-                        <>
-                          <div className="ac-big-num tabular">
-                            {ramB?.rawNumber ? `${ramB.rawNumber} GB` : ramB?.value ?? "—"}
-                          </div>
-                          <div className="ac-sub-line tabular">
-                            {[
-                              bwB?.rawNumber ? `대역폭 ${bwB.rawNumber} GB/s` : null,
-                              storageB?.rawNumber ? `저장장치 ${fmtStorage(storageB.rawNumber)}` : null,
-                            ]
-                              .filter(Boolean)
-                              .join(" · ") || "공식 제원 기준"}
-                          </div>
-                        </>
-                      ) : (
-                        <span className="ac-empty-dash">—</span>
-                      )}
-                    </div>
+                  <div className="ac-cell">
+                    {isCompare ? (
+                      <>
+                        <div className="ac-val-strong">{gpuDispB ? gpuDispB.title : "—"}</div>
+                        {gpuDispB?.sub && <div className="ac-sub-line tabular">{gpuDispB.sub}</div>}
+                      </>
+                    ) : (
+                      <span className="ac-empty-dash">—</span>
+                    )}
                   </div>
                 </div>
-              )}
+              </div>
+
+              {/* Row 3: 메모리 (RAM) · 확장성 */}
+              <div className="ac-row" data-testid="silicon-row-ram">
+                <div className="ac-row-head">
+                  <span className="ac-row-label">
+                    {ramA?.key === "vram_gb" && !effectiveRamGbA
+                      ? "그래픽 메모리 (VRAM) · 대역폭"
+                      : "메모리 (RAM) · 확장성"}
+                  </span>
+                </div>
+                <div className="ac-col-2">
+                  <div className="ac-cell">
+                    <div className="ac-big-num tabular" data-testid="ram-callout-a">
+                      {effectiveRamGbA
+                        ? `${effectiveRamGbA} GB`
+                        : ramA?.rawNumber
+                        ? `${ramA.rawNumber} GB`
+                        : ramA?.value ?? "—"}
+                    </div>
+                    <div className="ac-sub-line tabular" data-testid="ram-diag-a">
+                      {effectiveRamGbA
+                        ? [
+                            memDiagA.fullLine,
+                            bwA?.rawNumber ? `대역폭 ${bwA.rawNumber} GB/s` : null,
+                            storageA?.rawNumber ? `저장장치 ${fmtStorage(storageA.rawNumber)}` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")
+                        : [
+                            bwA?.rawNumber ? `대역폭 ${bwA.rawNumber} GB/s` : null,
+                            storageA?.rawNumber ? `저장장치 ${fmtStorage(storageA.rawNumber)}` : null,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ") || "공식 제원 기준"}
+                    </div>
+                  </div>
+                  <div className="ac-cell">
+                    {isCompare ? (
+                      <>
+                        <div className="ac-big-num tabular" data-testid="ram-callout-b">
+                          {effectiveRamGbB
+                            ? `${effectiveRamGbB} GB`
+                            : ramB?.rawNumber
+                            ? `${ramB.rawNumber} GB`
+                            : ramB?.value ?? "—"}
+                        </div>
+                        <div className="ac-sub-line tabular" data-testid="ram-diag-b">
+                          {effectiveRamGbB && memDiagB
+                            ? [
+                                memDiagB.fullLine,
+                                bwB?.rawNumber ? `대역폭 ${bwB.rawNumber} GB/s` : null,
+                                storageB?.rawNumber ? `저장장치 ${fmtStorage(storageB.rawNumber)}` : null,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")
+                            : [
+                                bwB?.rawNumber ? `대역폭 ${bwB.rawNumber} GB/s` : null,
+                                storageB?.rawNumber ? `저장장치 ${fmtStorage(storageB.rawNumber)}` : null,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ") || "공식 제원 기준"}
+                        </div>
+                      </>
+                    ) : (
+                      <span className="ac-empty-dash">—</span>
+                    )}
+                  </div>
+                </div>
+              </div>
             </div>
           </section>
         )}
@@ -909,24 +1272,22 @@ export function ResultView({
         {hasMobilitySection && (
           <section className="ac-section" aria-label="배터리 및 휴대성" data-testid="sheet-mobility">
             <h2 className="ac-section-title">
-              {batHoursA || batHoursB || weightA || weightB ? "배터리 · 휴대성" : "전력 · 효율"}
+              {hasBatteryRow || hasValidSpec(weightA) || hasValidSpec(weightB) ? "배터리 · 휴대성" : "전력 · 효율"}
             </h2>
 
             <div className="ac-rows">
-              {(batHoursA || batHoursB || batMahA || batMahB) && (
-                <div className="ac-row">
+              {hasBatteryRow && (
+                <div className="ac-row" data-testid="mobility-row-battery">
                   <div className="ac-row-head">
-                    <span className="ac-row-label">배터리 사용시간 · 충전</span>
+                    <span className="ac-row-label">배터리 용량 · 충전</span>
                   </div>
                   <div className="ac-col-2">
                     <div className="ac-cell">
                       <div className="ac-stat-line">
-                        <span className="ac-big-num tabular">
-                          {batHoursA
+                        <span className="ac-big-num tabular" data-testid="battery-main-a">
+                          {hasValidSpec(batHoursA)
                             ? fmtHours(batHoursA)
-                            : batMahA?.rawNumber
-                            ? `${Math.round(batMahA.rawNumber).toLocaleString("ko-KR")} mAh`
-                            : "—"}
+                            : batCapA ?? "—"}
                         </span>
                         {isCompare &&
                           batHoursA?.rawNumber &&
@@ -937,13 +1298,13 @@ export function ResultView({
                             </span>
                           )}
                       </div>
-                      <div className="ac-sub-line tabular">
+                      <div className="ac-sub-line tabular" data-testid="battery-sub-a">
                         {[
-                          batMahA?.rawNumber ? `${Math.round(batMahA.rawNumber).toLocaleString("ko-KR")} mAh` : null,
+                          hasValidSpec(batHoursA) ? batCapA : null,
                           chargeA?.rawNumber ? `최대 ${chargeA.rawNumber}W 충전` : null,
                         ]
                           .filter(Boolean)
-                          .join(" · ") || "실사용 측정 기준"}
+                          .join(" · ") || (hasValidSpec(batHoursA) ? "실사용 측정 기준" : "제조사 표기 배터리 용량")}
                       </div>
                     </div>
 
@@ -951,12 +1312,10 @@ export function ResultView({
                       {isCompare ? (
                         <>
                           <div className="ac-stat-line">
-                            <span className="ac-big-num tabular">
-                              {batHoursB
+                            <span className="ac-big-num tabular" data-testid="battery-main-b">
+                              {hasValidSpec(batHoursB)
                                 ? fmtHours(batHoursB)
-                                : batMahB?.rawNumber
-                                ? `${Math.round(batMahB.rawNumber).toLocaleString("ko-KR")} mAh`
-                                : "—"}
+                                : batCapB ?? "—"}
                             </span>
                             {batHoursA?.rawNumber &&
                               batHoursB?.rawNumber &&
@@ -966,13 +1325,13 @@ export function ResultView({
                                 </span>
                               )}
                           </div>
-                          <div className="ac-sub-line tabular">
+                          <div className="ac-sub-line tabular" data-testid="battery-sub-b">
                             {[
-                              batMahB?.rawNumber ? `${Math.round(batMahB.rawNumber).toLocaleString("ko-KR")} mAh` : null,
+                              hasValidSpec(batHoursB) ? batCapB : null,
                               chargeB?.rawNumber ? `최대 ${chargeB.rawNumber}W 충전` : null,
                             ]
                               .filter(Boolean)
-                              .join(" · ") || "실사용 측정 기준"}
+                              .join(" · ") || (hasValidSpec(batHoursB) ? "실사용 측정 기준" : "제조사 표기 배터리 용량")}
                           </div>
                         </>
                       ) : (
@@ -983,7 +1342,7 @@ export function ResultView({
                 </div>
               )}
 
-              {(weightA || weightB) && (
+              {(hasValidSpec(weightA) || hasValidSpec(weightB)) && (
                 <div className="ac-row">
                   <div className="ac-row-head">
                     <span className="ac-row-label">무게</span>
@@ -1022,7 +1381,7 @@ export function ResultView({
                 </div>
               )}
 
-              {!batHoursA && !batHoursB && (powerA || powerB) && (
+              {!hasBatteryRow && (hasValidSpec(powerA) || hasValidSpec(powerB)) && (
                 <div className="ac-row">
                   <div className="ac-row-head">
                     <span className="ac-row-label">
@@ -1059,7 +1418,7 @@ export function ResultView({
             <div className="ac-market-col">
               <div className="ac-market-head">
                 <span className="ac-market-name">{shortA}</span>
-                {activeSkuA && <span className="ac-market-opt tabular">{activeSkuA.label}</span>}
+                {activeMarketBadgeA && <span className="ac-market-opt tabular">{activeMarketBadgeA}</span>}
               </div>
               <div className="ac-pill-group">
                 {marketsA.map((link) => (
@@ -1082,7 +1441,7 @@ export function ResultView({
                 <>
                   <div className="ac-market-head">
                     <span className="ac-market-name">{shortB}</span>
-                    {activeSkuB && <span className="ac-market-opt tabular">{activeSkuB.label}</span>}
+                    {activeMarketBadgeB && <span className="ac-market-opt tabular">{activeMarketBadgeB}</span>}
                   </div>
                   <div className="ac-pill-group">
                     {marketsB.map((link) => (
@@ -1225,7 +1584,7 @@ export function ResultView({
                 </div>
               )}
 
-              {/* Full Hardware Spec Sheet (Ports, Wireless, Dimensions, etc.) */}
+              {/* Full Hardware Spec Sheet */}
               <div className="ac-table-block">
                 <h3 className="ac-sub-heading">전체 세부 제원</h3>
                 {effectiveResult.mode === "compare" ? (

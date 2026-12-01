@@ -53,6 +53,27 @@ export interface GenerationOption {
   query: string;
 }
 
+export interface SpecPin {
+  rawQuery: string;
+  baseQuery: string;
+  ramGb?: number;
+  storageGb?: number;
+  cpuHint?: string;
+  gpuHint?: string;
+}
+
+export type RamSlotType = "sodimm_upgradeable" | "soldered_fixed" | "dimm_upgradeable" | "unknown";
+
+export interface DeviceOptionCatalog {
+  cpuOptions?: string[];
+  gpuOptions?: string[];
+  ramOptionsGb?: number[];
+  storageOptionsGb?: number[];
+  ramSlotType?: RamSlotType;
+  ramStandard?: string;
+  maxRamGb?: number;
+}
+
 export interface DeviceSummary {
   name: string; // 정규화 모델명
   brand: string | null;
@@ -63,6 +84,8 @@ export interface DeviceSummary {
   oneLiner: string | null;
   aliases?: string[];
   generations?: GenerationOption[];
+  specPin?: SpecPin;
+  optionCatalog?: DeviceOptionCatalog;
 }
 
 export interface Checkpoint {

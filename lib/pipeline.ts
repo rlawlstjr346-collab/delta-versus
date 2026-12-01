@@ -18,6 +18,7 @@ import { callGeminiFromOpenWeb, callGeminiGrounded, hasGeminiKey } from "./gemin
 import { fetchOpenWebDevice } from "./openweb";
 import { isCacheableProfile, sanitizeDeviceProfile } from "./sanitize";
 import { findSeedProfile } from "./seeds";
+import { applySpecPinToProfile, hasSpecPin, parseQueryWithSpecPin } from "./specPinning";
 import type { Checkpoint, DeviceProfile, GenerationOption, PipelineKind, RegionSku } from "./types";
 
 export interface ResolveOptions {
@@ -143,14 +144,32 @@ function cacheIfQualified(cacheKey: string, envelope: CachedProfileEnvelope): vo
 export async function resolveDeviceProfile(query: string, options: ResolveOptions = {}): Promise<ResolvedDevice> {
   const regionSku: RegionSku = options.regionSku ?? "kr_official";
   const cleaned = query.trim();
-  const alias = resolveDeviceAlias(cleaned);
+  const pin = parseQueryWithSpecPin(cleaned);
+  const pinned = hasSpecPin(pin);
+  const lookupQuery = pinned ? pin.baseQuery : cleaned;
+  const alias = resolveDeviceAlias(lookupQuery);
   const canonicalName = alias.canonicalName;
   const cacheKey = `profile:${CACHE_VERSION}:${normalizeCacheKey(canonicalName)}`;
   const notes: string[] = [];
 
-  if (alias.matchedAlias && canonicalName.toLowerCase() !== cleaned.toLowerCase()) {
-    notes.push(`별칭 정규화: "${cleaned}" → "${canonicalName}"`);
+  if (pinned) {
+    const parts = [
+      pin.cpuHint ? `CPU ${pin.cpuHint}` : null,
+      pin.gpuHint ? `GPU ${pin.gpuHint}` : null,
+      pin.ramGb !== undefined ? `RAM ${pin.ramGb}GB` : null,
+      pin.storageGb !== undefined ? `스토리지 ${pin.storageGb >= 1024 ? `${pin.storageGb / 1024}TB` : `${pin.storageGb}GB`}` : null,
+    ].filter(Boolean);
+    notes.push(`사양 고정 파싱: "${cleaned}" → 모델 "${lookupQuery}" (${parts.join(" · ")})`);
   }
+
+  if (alias.matchedAlias && canonicalName.toLowerCase() !== lookupQuery.toLowerCase()) {
+    notes.push(`별칭 정규화: "${lookupQuery}" → "${canonicalName}"`);
+  }
+
+  const finalizeProfile = (baseProfile: DeviceProfile): DeviceProfile => {
+    const withRegion = addRegionDefaultCheckpoints(structuredClone(baseProfile), regionSku);
+    return pinned ? applySpecPinToProfile(withRegion, pin) : withRegion;
+  };
 
   // 1. Check Worker LRU / local dev cache + Cloudflare Edge Cache API (0 KV)
   if (!options.forceRefresh) {
@@ -158,17 +177,17 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
     if (hit && isCacheableProfile(hit.profile)) {
       const cloned = attachGenerations(structuredClone(hit.profile), alias.generations);
       return {
-        profile: addRegionDefaultCheckpoints(cloned, regionSku),
+        profile: finalizeProfile(cloned),
         pipeline: hit.pipeline,
         model: hit.model,
         cached: true,
-        notes: [...hit.notes, "워커 LRU · Edge 캐시에서 즉시 응답"],
+        notes: [...notes, ...hit.notes, "워커 LRU · Edge 캐시에서 즉시 응답"],
       };
     }
   }
 
   // 2. Layer 1 — Verified Master Device Index & Silicon Benchmark DB
-  const seed = findSeedProfile(canonicalName) ?? findSeedProfile(cleaned);
+  const seed = findSeedProfile(canonicalName) ?? findSeedProfile(lookupQuery) ?? findSeedProfile(cleaned);
   if (seed) {
     let sanitized = sanitizeDeviceProfile(seed, canonicalName);
     if (seed.device.aliases) sanitized.device.aliases = seed.device.aliases;
@@ -183,7 +202,7 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
     };
     cacheIfQualified(cacheKey, envelope);
     return {
-      profile: addRegionDefaultCheckpoints(structuredClone(sanitized), regionSku),
+      profile: finalizeProfile(sanitized),
       pipeline: "seed",
       model: null,
       cached: false,
@@ -192,7 +211,7 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
   }
 
   // 2b. Layer 1b — Standalone GPU / CPU / SoC 1st-Class Promotion (e.g., RTX 4070 Super, 9800X3D, M4 Pro)
-  const standaloneSilicon = findStandaloneSiliconEntry(canonicalName) ?? findStandaloneSiliconEntry(cleaned);
+  const standaloneSilicon = findStandaloneSiliconEntry(canonicalName) ?? findStandaloneSiliconEntry(lookupQuery);
   if (standaloneSilicon) {
     const built = buildStandaloneSiliconProfile(standaloneSilicon);
     const sanitized = attachGenerations(sanitizeDeviceProfile(built, standaloneSilicon.name), alias.generations);
@@ -204,7 +223,7 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
     };
     cacheIfQualified(cacheKey, envelope);
     return {
-      profile: addRegionDefaultCheckpoints(structuredClone(sanitized), regionSku),
+      profile: finalizeProfile(sanitized),
       pipeline: "seed",
       model: null,
       cached: false,
@@ -213,7 +232,7 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
   }
 
   // 2c. Layer 1c — Custom PC CPU + GPU Combo Promotion (e.g., "Ryzen 7 7800X3D + RTX 4060")
-  const comboProfile = findAndBuildSiliconComboProfile(canonicalName) ?? findAndBuildSiliconComboProfile(cleaned);
+  const comboProfile = findAndBuildSiliconComboProfile(canonicalName) ?? findAndBuildSiliconComboProfile(lookupQuery);
   if (comboProfile) {
     const sanitized = attachGenerations(sanitizeDeviceProfile(comboProfile, comboProfile.device.name), alias.generations);
     const envelope: CachedProfileEnvelope = {
@@ -224,7 +243,7 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
     };
     cacheIfQualified(cacheKey, envelope);
     return {
-      profile: addRegionDefaultCheckpoints(structuredClone(sanitized), regionSku),
+      profile: finalizeProfile(sanitized),
       pipeline: "seed",
       model: null,
       cached: false,
@@ -232,7 +251,7 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
     };
   }
 
-  const categoryHint = detectCategory(`${cleaned} ${canonicalName}`);
+  const categoryHint = detectCategory(`${lookupQuery} ${canonicalName}`);
 
   if (!options.skipNetwork) {
     // 3. Layer 2a — Gemini with Google Search grounding + Silicon DB enrichment
@@ -251,7 +270,7 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
         };
         cacheIfQualified(cacheKey, envelope);
         return {
-          profile: addRegionDefaultCheckpoints(structuredClone(enriched), regionSku),
+          profile: finalizeProfile(enriched),
           pipeline: "gemini-grounded",
           model: grounded.model,
           cached: false,
@@ -264,7 +283,7 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
     }
 
     // 4. Layer 2b — Keyless OpenWeb (Geekbench 6 live + EN Wikipedia Infobox + Wikidata + Silicon DB)
-    const openweb = await fetchOpenWebDevice(cleaned, {
+    const openweb = await fetchOpenWebDevice(lookupQuery, {
       canonicalName,
       wikiQuery: alias.wikiQuery,
       geekbenchQuery: alias.geekbenchQuery,
@@ -294,7 +313,7 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
           };
           cacheIfQualified(cacheKey, envelope);
           return {
-            profile: addRegionDefaultCheckpoints(structuredClone(enriched), regionSku),
+            profile: finalizeProfile(enriched),
             pipeline: "gemini-openweb",
             model: extracted.model,
             cached: false,
@@ -314,7 +333,7 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
         };
         cacheIfQualified(cacheKey, envelope);
         return {
-          profile: addRegionDefaultCheckpoints(structuredClone(enriched), regionSku),
+          profile: finalizeProfile(enriched),
           pipeline: "openweb-parser",
           model: null,
           cached: false,
@@ -327,7 +346,7 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
   // 5. Honest unresolved fallback — never cache, never hallucinate values or fake scores
   const unresolved = attachGenerations(buildUnresolvedProfile(canonicalName), alias.generations);
   return {
-    profile: addRegionDefaultCheckpoints(unresolved, regionSku),
+    profile: finalizeProfile(unresolved),
     pipeline: "unresolved",
     model: null,
     cached: false,

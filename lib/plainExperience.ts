@@ -251,7 +251,15 @@ function buildSingleBigCards(result: SingleResult): BigNumberCard[] {
   pushIf("brightness_nits", "화면 밝기", (i) => `${Math.round(i.value)} 니트`, () => "최대 밝기 기준", "nits");
   pushIf("battery_hours", "배터리 시간", (i) => `약 ${i.value}시간`, () => "1회 충전 실사용 기준");
   if (!byKey.has("battery_hours")) {
-    pushIf("battery_mah", "배터리 용량", (i) => `${formatCompactNumber(i.value)}mAh`, () => "대용량 배터리");
+    pushIf("battery_wh", "배터리 용량", (i) => `${formatCompactNumber(i.value)} Wh`, () => "배터리 전력량");
+    if (!byKey.has("battery_wh")) {
+      pushIf(
+        "battery_mah",
+        "배터리 용량",
+        (i) => (i.unit && /wh/i.test(i.unit) ? `${formatCompactNumber(i.value)} Wh` : `${formatCompactNumber(i.value)}mAh`),
+        () => "대용량 배터리"
+      );
+    }
   }
   pushIf("ram_gb", "기본 메모리", (i) => `${i.value}GB`, () => "동시 작업 여유 공간", "RAM");
   pushIf("storage_gb", "내장 저장공간", (i) => `${i.value}GB`, () => "기본 탑재 용량");
@@ -792,7 +800,7 @@ export function buildExperienceItems(result: AnalyzeResult): ExperienceItem[] {
       } else if (matched.key === "charging_w") {
         title = "충전 속도";
         tierLabels = ["기본 충전", "고속 충전", "초고속"];
-      } else if (matched.key === "battery_mah") {
+      } else if (matched.key === "battery_wh" || matched.key === "battery_mah") {
         title = "배터리 용량";
         tierLabels = ["소형", "표준", "대용량"];
       }

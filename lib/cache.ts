@@ -8,7 +8,7 @@ interface CacheEntry<T = unknown> {
 }
 
 const DEFAULT_CACHE_PATH = ".cache/device-intel.json";
-export const CACHE_VERSION = "v2";
+export const CACHE_VERSION = "v3";
 export const MAX_LRU_ENTRIES = 250;
 
 const lruStore = new Map<string, CacheEntry>();

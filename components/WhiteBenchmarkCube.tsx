@@ -71,6 +71,7 @@ const AXIS_SITE_LABELS: Record<string, string> = {
   threemark_wle: "3DMark WLE",
   brightness_nits: "화면 밝기 (nits)",
   battery_hours: "배터리 (시간)",
+  battery_wh: "배터리 용량 (Wh)",
   weight_g: "무게 (g)",
   ram_gb: "메모리 (RAM)",
   storage_gb: "저장공간",

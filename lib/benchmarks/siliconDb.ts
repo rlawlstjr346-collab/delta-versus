@@ -13,6 +13,8 @@ export interface SiliconEntry {
   tdpW?: number;
   vramGb?: number;
   memBandwidthGbs?: number;
+  isMobile?: boolean;
+  isIntegrated?: boolean;
   // Benchmarks (verified public medians from Geekbench 6 DB / Notebookcheck / Cinebench / UL 3DMark)
   cinebenchR23Single?: number;
   cinebenchR23Multi?: number;
@@ -786,6 +788,7 @@ export const SILICON_DB: SiliconEntry[] = [
     process: "Intel 4",
     cores: "16코어 22스레드 (6P+8E+2LPE)",
     tdpW: 28,
+    isMobile: true,
     cinebenchR23Single: 1760,
     cinebenchR23Multi: 15800,
     cinebench2024Single: 106,
@@ -796,6 +799,190 @@ export const SILICON_DB: SiliconEntry[] = [
     geekbench6GpuApi: "OpenCL",
     threemarkTimeSpy: 3420,
     stabilityPct: 84,
+    sourceName: "Notebookcheck / Geekbench 6 DB",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "intel-ultra-7-165h",
+    name: "Intel Core Ultra 7 165H",
+    kind: "x86_cpu",
+    aliases: ["core ultra 7 165h", "ultra 7 165h", "165h"],
+    arch: "Meteor Lake (16C + Intel Arc 8Xe)",
+    process: "Intel 4",
+    cores: "16코어 22스레드 (6P+8E+2LPE)",
+    tdpW: 28,
+    isMobile: true,
+    cinebenchR23Single: 1830,
+    cinebenchR23Multi: 16450,
+    cinebench2024Single: 110,
+    cinebench2024Multi: 940,
+    geekbench6Single: 2430,
+    geekbench6Multi: 13150,
+    geekbench6Gpu: 32100,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 3520,
+    stabilityPct: 85,
+    sourceName: "Notebookcheck / Geekbench 6 DB",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "intel-ultra-9-185h",
+    name: "Intel Core Ultra 9 185H",
+    kind: "x86_cpu",
+    aliases: ["core ultra 9 185h", "ultra 9 185h", "185h"],
+    arch: "Meteor Lake (16C + Intel Arc 8Xe)",
+    process: "Intel 4",
+    cores: "16코어 22스레드 (6P+8E+2LPE)",
+    tdpW: 45,
+    isMobile: true,
+    cinebenchR23Single: 1875,
+    cinebenchR23Multi: 17400,
+    cinebench2024Single: 114,
+    cinebench2024Multi: 1010,
+    geekbench6Single: 2490,
+    geekbench6Multi: 13750,
+    geekbench6Gpu: 33500,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 3650,
+    stabilityPct: 86,
+    sourceName: "Notebookcheck / Geekbench 6 DB",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "intel-ultra-5-125h",
+    name: "Intel Core Ultra 5 125H",
+    kind: "x86_cpu",
+    aliases: ["core ultra 5 125h", "ultra 5 125h", "125h"],
+    arch: "Meteor Lake (14C + Intel Arc 7Xe)",
+    process: "Intel 4",
+    cores: "14코어 18스레드 (4P+8E+2LPE)",
+    tdpW: 28,
+    isMobile: true,
+    cinebenchR23Single: 1710,
+    cinebenchR23Multi: 13200,
+    cinebench2024Single: 101,
+    cinebench2024Multi: 775,
+    geekbench6Single: 2240,
+    geekbench6Multi: 11400,
+    geekbench6Gpu: 27800,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 3100,
+    stabilityPct: 84,
+    sourceName: "Notebookcheck / Geekbench 6 DB",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "intel-ultra-5-135h",
+    name: "Intel Core Ultra 5 135H",
+    kind: "x86_cpu",
+    aliases: ["core ultra 5 135h", "ultra 5 135h", "135h"],
+    arch: "Meteor Lake (14C + Intel Arc 7Xe)",
+    process: "Intel 4",
+    cores: "14코어 18스레드 (4P+8E+2LPE)",
+    tdpW: 28,
+    isMobile: true,
+    cinebenchR23Single: 1740,
+    cinebenchR23Multi: 13650,
+    cinebench2024Single: 103,
+    cinebench2024Multi: 805,
+    geekbench6Single: 2290,
+    geekbench6Multi: 11750,
+    geekbench6Gpu: 28400,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 3180,
+    stabilityPct: 84,
+    sourceName: "Notebookcheck / Geekbench 6 DB",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "intel-ultra-7-255h",
+    name: "Intel Core Ultra 7 255H",
+    kind: "x86_cpu",
+    aliases: ["core ultra 7 255h", "ultra 7 255h", "255h"],
+    arch: "Arrow Lake-H (16C + Intel Arc 140T)",
+    process: "TSMC 3nm (N3B)",
+    cores: "16코어 16스레드 (6P+8E+2LPE)",
+    tdpW: 28,
+    isMobile: true,
+    cinebenchR23Single: 2110,
+    cinebenchR23Multi: 19200,
+    cinebench2024Single: 126,
+    cinebench2024Multi: 1120,
+    geekbench6Single: 2790,
+    geekbench6Multi: 15800,
+    geekbench6Gpu: 38200,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 4100,
+    stabilityPct: 88,
+    sourceName: "Notebookcheck / Geekbench 6 DB",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "intel-ultra-9-285h",
+    name: "Intel Core Ultra 9 285H",
+    kind: "x86_cpu",
+    aliases: ["core ultra 9 285h", "ultra 9 285h", "285h"],
+    arch: "Arrow Lake-H (16C + Intel Arc 140T)",
+    process: "TSMC 3nm (N3B)",
+    cores: "16코어 16스레드 (6P+8E+2LPE)",
+    tdpW: 45,
+    isMobile: true,
+    cinebenchR23Single: 2180,
+    cinebenchR23Multi: 20400,
+    cinebench2024Single: 132,
+    cinebench2024Multi: 1210,
+    geekbench6Single: 2890,
+    geekbench6Multi: 16700,
+    geekbench6Gpu: 40500,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 4350,
+    stabilityPct: 89,
+    sourceName: "Notebookcheck / Geekbench 6 DB",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "ryzen-7-8845hs",
+    name: "AMD Ryzen 7 8845HS",
+    kind: "x86_cpu",
+    aliases: ["ryzen 7 8845hs", "8845hs", "라이젠 7 8845hs"],
+    arch: "Zen 4 Hawk Point (8C/16T + Radeon 780M)",
+    process: "TSMC 4nm",
+    cores: "8코어 16스레드",
+    tdpW: 45,
+    isMobile: true,
+    cinebenchR23Single: 1780,
+    cinebenchR23Multi: 16400,
+    cinebench2024Single: 107,
+    cinebench2024Multi: 945,
+    geekbench6Single: 2580,
+    geekbench6Multi: 12650,
+    geekbench6Gpu: 29500,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 3150,
+    stabilityPct: 89,
+    sourceName: "Notebookcheck / Geekbench 6 DB",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "ryzen-7-7840hs",
+    name: "AMD Ryzen 7 7840HS",
+    kind: "x86_cpu",
+    aliases: ["ryzen 7 7840hs", "7840hs", "라이젠 7 7840hs"],
+    arch: "Zen 4 Phoenix (8C/16T + Radeon 780M)",
+    process: "TSMC 4nm",
+    cores: "8코어 16스레드",
+    tdpW: 45,
+    isMobile: true,
+    cinebenchR23Single: 1760,
+    cinebenchR23Multi: 16100,
+    cinebench2024Single: 105,
+    cinebench2024Multi: 920,
+    geekbench6Single: 2540,
+    geekbench6Multi: 12450,
+    geekbench6Gpu: 28800,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 3080,
+    stabilityPct: 88,
     sourceName: "Notebookcheck / Geekbench 6 DB",
     sourceUrl: "https://www.notebookcheck.net/",
   },
@@ -1311,6 +1498,284 @@ export const SILICON_DB: SiliconEntry[] = [
     sourceName: "3DMark / Geekbench 6 DB / TechPowerUp",
     sourceUrl: "https://browser.geekbench.com/vulkan-benchmarks",
   },
+  // ===================== WORKSTATION / LAPTOP GPUs & iGPUs =====================
+  {
+    id: "intel-arc-igpu-8xe",
+    name: "Intel Arc 내장 그래픽 (8-Core iGPU)",
+    kind: "gpu",
+    aliases: [
+      "intel arc 내장 그래픽",
+      "intel arc 내장",
+      "intel arc graphics",
+      "intel arc igpu",
+      "intel arc 8-core",
+      "arc 내장",
+      "내장 arc",
+      "내장 그래픽",
+    ],
+    arch: "Xe-LPG (8 Xe-Cores / 시스템 메모리 공유)",
+    process: "TSMC N5",
+    tdpW: 28,
+    isMobile: true,
+    isIntegrated: true,
+    geekbench6Gpu: 31200,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 3420,
+    sourceName: "UL 3DMark / Notebookcheck",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "intel-arc-140v-igpu",
+    name: "Intel Arc 140V 내장 그래픽",
+    kind: "gpu",
+    aliases: ["intel arc 140v", "arc 140v", "intel arc 140v 내장"],
+    arch: "Xe2-LPG (8 Xe2-Cores / 온패키지 메모리 공유)",
+    process: "TSMC 3nm",
+    tdpW: 17,
+    isMobile: true,
+    isIntegrated: true,
+    geekbench6Gpu: 35800,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 4120,
+    sourceName: "UL 3DMark / Notebookcheck",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "amd-radeon-780m-igpu",
+    name: "AMD Radeon 780M 내장 그래픽",
+    kind: "gpu",
+    aliases: ["radeon 780m", "amd radeon 780m", "780m"],
+    arch: "RDNA 3 (12 CU / 시스템 메모리 공유)",
+    process: "TSMC 4nm",
+    tdpW: 35,
+    isMobile: true,
+    isIntegrated: true,
+    geekbench6Gpu: 29500,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 3150,
+    sourceName: "UL 3DMark / Notebookcheck",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "amd-radeon-890m-igpu",
+    name: "AMD Radeon 890M 내장 그래픽",
+    kind: "gpu",
+    aliases: ["radeon 890m", "amd radeon 890m", "890m"],
+    arch: "RDNA 3.5 (16 CU / 시스템 메모리 공유)",
+    process: "TSMC 4nm",
+    tdpW: 35,
+    isMobile: true,
+    isIntegrated: true,
+    geekbench6Gpu: 38400,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 3850,
+    sourceName: "UL 3DMark / Notebookcheck",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "rtx-500-ada-laptop",
+    name: "NVIDIA RTX 500 Ada Generation Laptop GPU",
+    kind: "gpu",
+    aliases: ["rtx 500 ada", "rtx 500 ada laptop", "nvidia rtx 500 ada"],
+    arch: "Ada Lovelace (AD107 · 2048 CUDA)",
+    process: "TSMC 4N",
+    vramGb: 4,
+    tdpW: 35,
+    memBandwidthGbs: 128,
+    isMobile: true,
+    geekbench6Gpu: 48500,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 4650,
+    sourceName: "UL 3DMark / Notebookcheck",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "rtx-1000-ada-laptop",
+    name: "NVIDIA RTX 1000 Ada Generation Laptop GPU",
+    kind: "gpu",
+    aliases: ["rtx 1000 ada", "rtx 1000 ada laptop", "nvidia rtx 1000 ada"],
+    arch: "Ada Lovelace (AD107 · 2560 CUDA)",
+    process: "TSMC 4N",
+    vramGb: 6,
+    tdpW: 55,
+    memBandwidthGbs: 192,
+    isMobile: true,
+    geekbench6Gpu: 68400,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 6850,
+    sourceName: "UL 3DMark / Notebookcheck",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "rtx-2000-ada-laptop",
+    name: "NVIDIA RTX 2000 Ada Generation Laptop GPU",
+    kind: "gpu",
+    aliases: ["rtx 2000 ada", "rtx 2000 ada laptop", "nvidia rtx 2000 ada"],
+    arch: "Ada Lovelace (AD107 · 3072 CUDA)",
+    process: "TSMC 4N",
+    vramGb: 8,
+    tdpW: 65,
+    memBandwidthGbs: 256,
+    isMobile: true,
+    geekbench6Gpu: 94200,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 9350,
+    sourceName: "UL 3DMark / Notebookcheck",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "rtx-3000-ada-laptop",
+    name: "NVIDIA RTX 3000 Ada Generation Laptop GPU",
+    kind: "gpu",
+    aliases: ["rtx 3000 ada", "rtx 3000 ada laptop", "nvidia rtx 3000 ada"],
+    arch: "Ada Lovelace (AD106 · 4608 CUDA)",
+    process: "TSMC 4N",
+    vramGb: 8,
+    tdpW: 80,
+    memBandwidthGbs: 256,
+    isMobile: true,
+    geekbench6Gpu: 118500,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 11900,
+    sourceName: "UL 3DMark / Notebookcheck",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "rtx-3500-ada-laptop",
+    name: "NVIDIA RTX 3500 Ada Generation Laptop GPU",
+    kind: "gpu",
+    aliases: ["rtx 3500 ada", "rtx 3500 ada laptop", "nvidia rtx 3500 ada"],
+    arch: "Ada Lovelace (AD104 · 5120 CUDA)",
+    process: "TSMC 4N",
+    vramGb: 12,
+    tdpW: 115,
+    memBandwidthGbs: 432,
+    isMobile: true,
+    geekbench6Gpu: 142000,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 14400,
+    sourceName: "UL 3DMark / Notebookcheck",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "rtx-4000-ada-laptop",
+    name: "NVIDIA RTX 4000 Ada Generation Laptop GPU",
+    kind: "gpu",
+    aliases: ["rtx 4000 ada", "rtx 4000 ada laptop", "nvidia rtx 4000 ada"],
+    arch: "Ada Lovelace (AD104 · 7424 CUDA)",
+    process: "TSMC 4N",
+    vramGb: 12,
+    tdpW: 115,
+    memBandwidthGbs: 432,
+    isMobile: true,
+    geekbench6Gpu: 162000,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 16900,
+    sourceName: "UL 3DMark / Notebookcheck",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "rtx-5000-ada-laptop",
+    name: "NVIDIA RTX 5000 Ada Generation Laptop GPU",
+    kind: "gpu",
+    aliases: ["rtx 5000 ada", "rtx 5000 ada laptop", "nvidia rtx 5000 ada"],
+    arch: "Ada Lovelace (AD103 · 9728 CUDA)",
+    process: "TSMC 4N",
+    vramGb: 16,
+    tdpW: 140,
+    memBandwidthGbs: 576,
+    isMobile: true,
+    geekbench6Gpu: 186000,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 19200,
+    sourceName: "UL 3DMark / Notebookcheck",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "rtx-4050-laptop",
+    name: "NVIDIA GeForce RTX 4050 Laptop GPU",
+    kind: "gpu",
+    aliases: ["rtx 4050 laptop", "rtx 4050 mobile", "rtx 4050"],
+    arch: "Ada Lovelace (AD107 · 2560 CUDA)",
+    process: "TSMC 4N",
+    vramGb: 6,
+    tdpW: 75,
+    memBandwidthGbs: 192,
+    isMobile: true,
+    geekbench6Gpu: 79500,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 8250,
+    sourceName: "UL 3DMark / Notebookcheck",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "rtx-4060-laptop",
+    name: "NVIDIA GeForce RTX 4060 Laptop GPU",
+    kind: "gpu",
+    aliases: ["rtx 4060 laptop", "rtx 4060 mobile"],
+    arch: "Ada Lovelace (AD107 · 3072 CUDA)",
+    process: "TSMC 4N",
+    vramGb: 8,
+    tdpW: 100,
+    memBandwidthGbs: 256,
+    isMobile: true,
+    geekbench6Gpu: 98000,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 10450,
+    sourceName: "UL 3DMark / Notebookcheck",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "rtx-4070-laptop",
+    name: "NVIDIA GeForce RTX 4070 Laptop GPU",
+    kind: "gpu",
+    aliases: ["rtx 4070 laptop", "rtx 4070 mobile"],
+    arch: "Ada Lovelace (AD106 · 4608 CUDA)",
+    process: "TSMC 4N",
+    vramGb: 8,
+    tdpW: 105,
+    memBandwidthGbs: 256,
+    isMobile: true,
+    geekbench6Gpu: 116000,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 12350,
+    sourceName: "UL 3DMark / Notebookcheck",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "rtx-4080-laptop",
+    name: "NVIDIA GeForce RTX 4080 Laptop GPU",
+    kind: "gpu",
+    aliases: ["rtx 4080 laptop", "rtx 4080 mobile"],
+    arch: "Ada Lovelace (AD104 · 7424 CUDA)",
+    process: "TSMC 4N",
+    vramGb: 12,
+    tdpW: 150,
+    memBandwidthGbs: 432,
+    isMobile: true,
+    geekbench6Gpu: 168000,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 18200,
+    sourceName: "UL 3DMark / Notebookcheck",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
+  {
+    id: "rtx-4090-laptop",
+    name: "NVIDIA GeForce RTX 4090 Laptop GPU",
+    kind: "gpu",
+    aliases: ["rtx 4090 laptop", "rtx 4090 mobile"],
+    arch: "Ada Lovelace (AD103 · 9728 CUDA)",
+    process: "TSMC 4N",
+    vramGb: 16,
+    tdpW: 150,
+    memBandwidthGbs: 576,
+    isMobile: true,
+    geekbench6Gpu: 196000,
+    geekbench6GpuApi: "OpenCL",
+    threemarkTimeSpy: 21100,
+    sourceName: "UL 3DMark / Notebookcheck",
+    sourceUrl: "https://www.notebookcheck.net/",
+  },
 
   // ===================== MOBILE / TABLET AP =====================
   {
@@ -1598,10 +2063,47 @@ function makeBenchItem(
   };
 }
 
+function upsertSpecItemInProfile(profile: DeviceProfile, newItem: SpecItem, defaultGroupName = "벤치마크 실측 (CPU · GPU · 유지율)"): void {
+  for (const g of profile.specGroups) {
+    const idx = g.items.findIndex((it) => it.key === newItem.key);
+    if (idx !== -1) {
+      g.items[idx] = newItem;
+      return;
+    }
+  }
+  const existingGroup = profile.specGroups.find((g) => /벤치마크|연산\s*·\s*아키텍처/i.test(g.group));
+  if (existingGroup) {
+    existingGroup.items.push(newItem);
+  } else {
+    profile.specGroups.unshift({ group: defaultGroupName, items: [newItem] });
+  }
+}
+
+function removeSpecItemFromProfile(profile: DeviceProfile, key: string): void {
+  for (const g of profile.specGroups) {
+    g.items = g.items.filter((it) => it.key !== key);
+  }
+}
+
+const NUMERIC_SILICON_KEYS = new Set([
+  "cinebench_r23_single",
+  "cinebench_r23_multi",
+  "cinebench_2024_single",
+  "cinebench_2024_multi",
+  "geekbench6_single",
+  "geekbench6_multi",
+  "geekbench6_gpu",
+  "threemark_wle",
+  "threemark_timespy",
+  "stability_pct",
+  "mem_bandwidth_gbs",
+  "vram_gb",
+]);
+
 /**
  * Enriches any DeviceProfile with verified Layer-1 Silicon DB benchmark rows
  * (Cinebench R23, Cinebench 2024, Geekbench 6, 3DMark, Stability %, Memory Bandwidth)
- * without overwriting already-measured keys.
+ * without overwriting already-measured non-null keys.
  */
 export function enrichProfileWithSilicon(profile: DeviceProfile, extraHint?: string | null): DeviceProfile {
   if (NON_COMPUTE_CATEGORIES.has(profile.device.category)) {
@@ -1612,7 +2114,12 @@ export function enrichProfileWithSilicon(profile: DeviceProfile, extraHint?: str
   const textParts: string[] = [profile.device.name, extraHint ?? ""];
   for (const g of profile.specGroups) {
     for (const it of g.items) {
-      existingKeys.add(it.key);
+      const hasValidValue = NUMERIC_SILICON_KEYS.has(it.key)
+        ? it.rawNumber !== null && Number.isFinite(it.rawNumber)
+        : it.value !== null && it.value.trim().length > 0;
+      if (hasValidValue) {
+        existingKeys.add(it.key);
+      }
       if (it.key === "chipset" || it.key === "gpu" || it.key === "cpu") {
         if (it.value) textParts.push(it.value);
       }
@@ -1809,7 +2316,7 @@ export function enrichProfileWithSilicon(profile: DeviceProfile, extraHint?: str
           "3DMark Time Spy Graphics",
           gpu.threemarkTimeSpy,
           "pts",
-          `${gpu.name} (${gpu.vramGb ?? ""}GB VRAM) DX12 QHD 게이밍 실측`,
+          `${gpu.name}${gpu.vramGb ? ` (${gpu.vramGb}GB VRAM)` : ""} DX12 QHD 3D 그래픽 실측`,
           gpu.sourceName,
           gpu.sourceUrl
         )
@@ -1854,7 +2361,7 @@ export function enrichProfileWithSilicon(profile: DeviceProfile, extraHint?: str
         rawNumber: gpu.vramGb,
         unit: "GB",
         dataKind: "fact",
-        lifeTip: `${gpu.vramGb >= 16 ? "QHD~4K 고해상도 텍스처 및 로컬 AI 모델 로딩 여유" : gpu.vramGb >= 12 ? "QHD 게이밍 표준 VRAM 용량" : "FHD 게이밍 권장 (고해상도 텍스처 옵션 조절 필요)"}`,
+        lifeTip: `${gpu.vramGb >= 16 ? "QHD~4K 고해상도 텍스처 및 로컬 AI 모델 로딩 여유" : gpu.vramGb >= 12 ? "QHD 게이밍 표준 VRAM 용량" : "FHD~QHD 작업·게이밍 권장"}`,
         sourceName: gpu.sourceName,
         sourceUrl: gpu.sourceUrl,
       });
@@ -1862,20 +2369,183 @@ export function enrichProfileWithSilicon(profile: DeviceProfile, extraHint?: str
     }
   }
 
-  if (benchItems.length === 0) return profile;
-
-  const existingGroup = profile.specGroups.find((g) => /벤치마크|연산\s*·\s*아키텍처/i.test(g.group));
-  if (existingGroup) {
-    existingGroup.items.push(...benchItems);
-  } else {
-    const newGroup: SpecGroup = {
-      group: "벤치마크 실측 (CPU · GPU · 유지율)",
-      items: benchItems,
-    };
-    profile.specGroups.unshift(newGroup);
+  for (const item of benchItems) {
+    upsertSpecItemInProfile(profile, item);
   }
 
   return profile;
+}
+
+/**
+ * Recomputes CPU / GPU spec rows and benchmark scores on a cloned DeviceProfile
+ * when the user switches CPU or GPU options (or pins them via search query).
+ */
+export function applySiliconOverrideToProfile(
+  profile: DeviceProfile,
+  override: { cpuName?: string | null; gpuName?: string | null }
+): DeviceProfile {
+  const { cpuName, gpuName } = override;
+  if (!cpuName && !gpuName) return profile;
+
+  const cloned = structuredClone(profile);
+
+  if (cpuName) {
+    const { cpuOrSoc } = detectSiliconEntries(cpuName);
+    const chipVal = cpuOrSoc
+      ? `${cpuOrSoc.name}${cpuOrSoc.cores ? ` (${cpuOrSoc.cores})` : ""}`
+      : cpuName;
+
+    upsertSpecItemInProfile(
+      cloned,
+      {
+        key: "chipset",
+        label: "프로세서 / 칩셋",
+        category: "연산 · 아키텍처",
+        value: chipVal,
+        rawNumber: null,
+        unit: null,
+        dataKind: "fact",
+        lifeTip: cpuOrSoc ? `${cpuOrSoc.arch} (${cpuOrSoc.process})` : null,
+        sourceName: cpuOrSoc?.sourceName ?? "선택 옵션",
+        sourceUrl: cpuOrSoc?.sourceUrl ?? null,
+      },
+      "연산 · 아키텍처"
+    );
+
+    if (cpuOrSoc) {
+      if (cpuOrSoc.geekbench6Single) {
+        upsertSpecItemInProfile(
+          cloned,
+          makeBenchItem("geekbench6_single", "Geekbench 6 싱글코어", cpuOrSoc.geekbench6Single, "pts", "단일 코어 반응성 실측", "Geekbench 6 DB", cpuOrSoc.sourceUrl)
+        );
+      }
+      if (cpuOrSoc.geekbench6Multi) {
+        upsertSpecItemInProfile(
+          cloned,
+          makeBenchItem("geekbench6_multi", "Geekbench 6 멀티코어", cpuOrSoc.geekbench6Multi, "pts", "멀티태스킹·빌드 성능 실측", "Geekbench 6 DB", cpuOrSoc.sourceUrl)
+        );
+      }
+      if (cpuOrSoc.cinebenchR23Single) {
+        upsertSpecItemInProfile(
+          cloned,
+          makeBenchItem("cinebench_r23_single", "Cinebench R23 싱글코어", cpuOrSoc.cinebenchR23Single, "pts", "단일 스레드 연산 실측", cpuOrSoc.sourceName, cpuOrSoc.sourceUrl)
+        );
+      }
+      if (cpuOrSoc.cinebenchR23Multi) {
+        upsertSpecItemInProfile(
+          cloned,
+          makeBenchItem("cinebench_r23_multi", "Cinebench R23 멀티코어", cpuOrSoc.cinebenchR23Multi, "pts", "장시간 멀티코어 렌더링 실측", cpuOrSoc.sourceName, cpuOrSoc.sourceUrl)
+        );
+      }
+      if (cpuOrSoc.cinebench2024Single) {
+        upsertSpecItemInProfile(
+          cloned,
+          makeBenchItem("cinebench_2024_single", "Cinebench 2024 싱글코어", cpuOrSoc.cinebench2024Single, "pts", "Redshift 단일 코어 실측", cpuOrSoc.sourceName, cpuOrSoc.sourceUrl)
+        );
+      }
+      if (cpuOrSoc.cinebench2024Multi) {
+        upsertSpecItemInProfile(
+          cloned,
+          makeBenchItem("cinebench_2024_multi", "Cinebench 2024 멀티코어", cpuOrSoc.cinebench2024Multi, "pts", "Redshift 멀티코어 실측", cpuOrSoc.sourceName, cpuOrSoc.sourceUrl)
+        );
+      }
+      // If no explicit GPU override and existing GPU is integrated, also refresh iGPU scores
+      if (!gpuName) {
+        const existingGpuItem = cloned.specGroups.flatMap((g) => g.items).find((i) => i.key === "gpu");
+        const existingGpuMatch = existingGpuItem?.value ? detectSiliconEntries(existingGpuItem.value).gpu : null;
+        if (!existingGpuMatch || existingGpuMatch.isIntegrated) {
+          if (cpuOrSoc.threemarkTimeSpy) {
+            upsertSpecItemInProfile(
+              cloned,
+              makeBenchItem("threemark_timespy", "3DMark Time Spy Graphics", cpuOrSoc.threemarkTimeSpy, "pts", `${cpuOrSoc.name} 내장 그래픽 DX12 실측`, "UL 3DMark / Notebookcheck", cpuOrSoc.sourceUrl)
+            );
+          }
+          if (cpuOrSoc.geekbench6Gpu) {
+            upsertSpecItemInProfile(
+              cloned,
+              makeBenchItem("geekbench6_gpu", `Geekbench 6 GPU (${cpuOrSoc.geekbench6GpuApi ?? "OpenCL"})`, cpuOrSoc.geekbench6Gpu, "pts", `${cpuOrSoc.name} 내장 그래픽 연산 실측`, "Geekbench 6 DB", cpuOrSoc.sourceUrl)
+            );
+          }
+        }
+      }
+    }
+  }
+
+  if (gpuName) {
+    const { gpu } = detectSiliconEntries(gpuName);
+    const gpuVal = gpu
+      ? gpu.vramGb
+        ? `${gpu.name} (${gpu.vramGb}GB VRAM)`
+        : `${gpu.name} (시스템 메모리 공유)`
+      : gpuName;
+
+    upsertSpecItemInProfile(
+      cloned,
+      {
+        key: "gpu",
+        label: "그래픽 (GPU)",
+        category: "연산 · 아키텍처",
+        value: gpuVal,
+        rawNumber: null,
+        unit: null,
+        dataKind: "fact",
+        lifeTip: gpu ? `${gpu.arch}${gpu.tdpW ? ` · TGP ${gpu.tdpW}W` : ""}` : null,
+        sourceName: gpu?.sourceName ?? "선택 옵션",
+        sourceUrl: gpu?.sourceUrl ?? null,
+      },
+      "연산 · 아키텍처"
+    );
+
+    if (gpu) {
+      if (gpu.threemarkTimeSpy) {
+        upsertSpecItemInProfile(
+          cloned,
+          makeBenchItem(
+            "threemark_timespy",
+            "3DMark Time Spy Graphics",
+            gpu.threemarkTimeSpy,
+            "pts",
+            `${gpu.name}${gpu.vramGb ? ` (${gpu.vramGb}GB VRAM)` : " (내장 그래픽)"} DX12 실측`,
+            gpu.sourceName,
+            gpu.sourceUrl
+          )
+        );
+      }
+      if (gpu.geekbench6Gpu) {
+        const api = gpu.geekbench6GpuApi ?? "OpenCL";
+        upsertSpecItemInProfile(
+          cloned,
+          makeBenchItem(
+            "geekbench6_gpu",
+            `Geekbench 6 GPU (${api})`,
+            gpu.geekbench6Gpu,
+            "pts",
+            `${gpu.name} GPGPU·3D/영상 연산 실측`,
+            "Geekbench 6 DB",
+            gpu.sourceUrl
+          )
+        );
+      }
+      if (gpu.vramGb) {
+        upsertSpecItemInProfile(cloned, {
+          key: "vram_gb",
+          label: "그래픽 메모리 (VRAM)",
+          category: "GPU · 그래픽",
+          value: `${gpu.vramGb}GB GDDR6 VRAM`,
+          rawNumber: gpu.vramGb,
+          unit: "GB",
+          dataKind: "fact",
+          lifeTip: `${gpu.name} 전용 그래픽 메모리`,
+          sourceName: gpu.sourceName,
+          sourceUrl: gpu.sourceUrl,
+        });
+      } else if (gpu.isIntegrated) {
+        removeSpecItemFromProfile(cloned, "vram_gb");
+      }
+    }
+  }
+
+  return cloned;
 }
 
 // =========================================================================
@@ -2219,7 +2889,9 @@ export function getAllStandaloneSiliconProfiles(kinds: SiliconKind[]): DevicePro
   if (hit) return hit;
 
   const set = new Set(kinds);
-  const profiles = SILICON_DB.filter((e) => set.has(e.kind)).map((e) => buildStandaloneSiliconProfile(e));
+  const profiles = SILICON_DB.filter((e) => set.has(e.kind) && !e.isIntegrated && !(e.kind === "gpu" && e.isMobile)).map((e) =>
+    buildStandaloneSiliconProfile(e)
+  );
   cachedSiliconProfiles.set(key, profiles);
   return profiles;
 }

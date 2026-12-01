@@ -279,7 +279,9 @@ const INFOBOX_MAP: Array<{
     unit: "mAh",
     extractNum: (v) => {
       const m = v.replace(/,/g, "").match(/(\d{3,5})\s*mAh/i);
-      return m ? Number(m[1]) : null;
+      if (m) return Number(m[1]);
+      const wh = v.replace(/,/g, "").match(/(\d+(?:\.\d+)?)\s*Wh\b/i);
+      return wh ? Number(wh[1]) : null;
     },
   },
   {

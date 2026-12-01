@@ -124,11 +124,17 @@ ${extraRule}
 4. 확인 불가능한 수치·계측값은 절대 추측하지 말고 value: null, rawNumber: null 로 두세요.
 5. 표준 비교·막대그래프 키를 적극 사용하세요:
    - 연산/벤치: chipset, gpu, cinebench_r23_single, cinebench_r23_multi, cinebench_2024_single, cinebench_2024_multi, geekbench6_single, geekbench6_multi, geekbench6_gpu, threemark_wle, threemark_timespy, stability_pct, mem_bandwidth_gbs
-   - 메모리/화면/전력: ram_gb, storage_gb, display_size, brightness_nits, refresh_hz, display_pwm_hz, display_delta_e, battery_hours, battery_mah, charging_w, power_idle_w, power_load_w, noise_dba, weight_g, price_krw, ports
+   - 메모리/화면/전력: ram_gb, storage_gb, display_size, brightness_nits, refresh_hz, display_pwm_hz, display_delta_e, battery_hours, battery_wh, battery_mah, charging_w, power_idle_w, power_load_w, noise_dba, weight_g, price_krw, ports
+   - 배터리 단위 엄격 분리: 노트북·UMPC·태블릿의 전력량(Wh, 예: 90Wh, 99.9Wh)은 반드시 key="battery_wh", unit="Wh"로 기록하고 절대 battery_mah나 mAh 단위를 쓰지 마세요. battery_mah는 스마트폰·태블릿의 500 이상 mAh 수치에만 사용하세요.
    - 음향/카메라/악기 도메인: driver_mm, impedance_ohm, mic_count, sensor_area_mm2, sensor_mp, aperture_f, burst_fps, battery_shots, lens, audio_io, step_sequencer, pad_tech
-6. checkpoints는 실제로 이 기기를 한국 사용자가 구매/사용할 때 마찰이 생기는 항목만(예: 중국 내수 순정롬 Widevine L1/반글화, 110V/220V 전압, AS/보증, 금융/HWP 호환성, 고질병) 작성하세요.
-7. suggestedRivals는 실제 존재하는 전작/상위기/경쟁기/대안폼팩터 3~4종을 제시하세요.
-8. 응답은 순수 JSON 객체 하나만 출력하세요.
+6. 단일 확정 스펙 + optionCatalog 분리 원칙(매우 중요):
+   - chipset, gpu, ram_gb, storage_gb 값에 "155H / 165H 또는 185H"나 "최대 64GB"처럼 복수 옵션을 섞어 적지 마세요!
+   - 본문 specGroups에는 이 모델의 **대표 기본 트림 1개**만 단일 확정 스펙으로 적고(예: chipset="Intel Core Ultra 7 155H (16코어)", gpu="Intel Arc 내장 그래픽", ram_gb="16GB DDR5-5600", rawNumber=16),
+   - 실제 존재하는 모든 CPU·GPU·RAM·스토리지 선택지는 반드시 device.optionCatalog 배열(cpuOptions, gpuOptions, ramOptionsGb, storageOptionsGb, ramSlotType, ramStandard, maxRamGb)에 구조화해 반환하세요.
+   - priceBands[].text는 줄글 금지, "약 240~320만원"처럼 25자 이내 숫자 시세만 짧게 적으세요.
+7. checkpoints는 실제로 이 기기를 한국 사용자가 구매/사용할 때 마찰이 생기는 항목만 작성하세요.
+8. suggestedRivals는 실제 존재하는 전작/상위기/경쟁기/대안폼팩터 3~4종을 제시하세요.
+9. 응답은 순수 JSON 객체 하나만 출력하세요.
 
 출력 JSON 스키마:
 {
@@ -137,8 +143,17 @@ ${extraRule}
     "brand": "제조사 또는 null",
     "category": "${categoryHint}",
     "releaseDate": "YYYY-MM 또는 YYYY 또는 null",
-    "priceBands": [{"label":"신품|직구|중고","text":"한국어 가격대 설명","sourceName":"출처명","sourceUrl":"https://... 또는 null"}],
-    "oneLiner": "한 줄 핵심 요약(한국어)"
+    "priceBands": [{"label":"신품|직구|중고","text":"약 240~320만원 (25자 이내)","sourceName":"출처명","sourceUrl":"https://... 또는 null"}],
+    "oneLiner": "한 줄 핵심 요약(한국어)",
+    "optionCatalog": {
+      "cpuOptions": ["Intel Core Ultra 7 155H", "Intel Core Ultra 7 165H", "Intel Core Ultra 9 185H"],
+      "gpuOptions": ["Intel Arc 내장 그래픽", "NVIDIA RTX 1000 Ada Laptop", "NVIDIA RTX 2000 Ada Laptop"],
+      "ramOptionsGb": [16, 32, 64, 96],
+      "storageOptionsGb": [512, 1024, 2048],
+      "ramSlotType": "sodimm_upgradeable|soldered_fixed|dimm_upgradeable|unknown",
+      "ramStandard": "DDR5-5600",
+      "maxRamGb": 96
+    }
   },
   "specGroups": [
     {
@@ -148,9 +163,9 @@ ${extraRule}
           "key": "snake_case_key",
           "label": "항목명",
           "category": "그룹명",
-          "value": "구체적 값 또는 null",
+          "value": "단일 확정 값 또는 null",
           "rawNumber": 123 또는 null,
-          "unit": "g|W|GB|시간|nits|Hz|mAh|원|inch 등 또는 null",
+          "unit": "g|W|GB|시간|nits|Hz|Wh|mAh|원|inch 등 또는 null",
           "dataKind": "measured|claimed|fact",
           "lifeTip": "한국어 일상 체감 번역 1문장 또는 null",
           "sourceName": "출처명 또는 null",

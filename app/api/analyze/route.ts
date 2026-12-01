@@ -8,6 +8,20 @@ import type { AnalyzeRequest, CompareResult, RegionSku, SingleResult } from "@/l
 
 const VALID_REGIONS = new Set<RegionSku>(["kr_official", "cn_import", "global"]);
 
+function buildMarketQueryForProfile(profile: {
+  device: { name: string; specPin?: { ramGb?: number; storageGb?: number; gpuHint?: string } };
+}): string {
+  const pin = profile.device.specPin;
+  if (!pin) return profile.device.name;
+  const parts = [profile.device.name];
+  if (pin.ramGb) parts.push(`${pin.ramGb}GB`);
+  if (pin.storageGb) parts.push(pin.storageGb >= 1024 ? `${pin.storageGb / 1024}TB` : `${pin.storageGb}GB`);
+  if (pin.gpuHint && !/내장|igpu/i.test(pin.gpuHint)) {
+    parts.push(pin.gpuHint.replace(/NVIDIA\s+|GeForce\s+|Generation\s+|Laptop\s+GPU/gi, "").trim());
+  }
+  return parts.join(" ").trim();
+}
+
 export async function POST(request: Request) {
   let body: Partial<AnalyzeRequest>;
   try {
@@ -40,7 +54,11 @@ export async function POST(request: Request) {
       mode: "single",
       regionSku,
       ...resolved.profile,
-      marketLinks: buildMarketLinks(resolved.profile.device.name, resolved.profile.device.category, regionSku),
+      marketLinks: buildMarketLinks(
+        buildMarketQueryForProfile(resolved.profile),
+        resolved.profile.device.category,
+        regionSku
+      ),
       peers: selectEcosystemPeers(resolved.profile, null, 16),
       meta: {
         cached: resolved.cached,
@@ -69,8 +87,8 @@ export async function POST(request: Request) {
     comparisonRows,
     powerTcoNote,
     marketLinks: {
-      a: buildMarketLinks(resA.profile.device.name, resA.profile.device.category, regionSku),
-      b: buildMarketLinks(resB.profile.device.name, resB.profile.device.category, regionSku),
+      a: buildMarketLinks(buildMarketQueryForProfile(resA.profile), resA.profile.device.category, regionSku),
+      b: buildMarketLinks(buildMarketQueryForProfile(resB.profile), resB.profile.device.category, regionSku),
     },
     peers: selectEcosystemPeers(resA.profile, resB.profile, 16),
     meta: {

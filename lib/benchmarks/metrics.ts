@@ -367,6 +367,20 @@ export const METRIC_REGISTRY: Record<string, MetricConfig> = {
             { label: "최상위", value: 18 },
           ], max),
   },
+  battery_wh: {
+    section: "battery_thermal",
+    sectionLabel: "배터리 · 전력 · 휴대성",
+    label: "배터리 용량 (Wh)",
+    unit: "Wh",
+    direction: "higher",
+    priority: 41,
+    getScale: (_cat, max) =>
+      makeScale(100, [
+        { label: "경량", value: 50 },
+        { label: "표준", value: 75 },
+        { label: "대용량(기내 상한)", value: 99 },
+      ], max),
+  },
   battery_mah: {
     section: "battery_thermal",
     sectionLabel: "배터리 · 전력 · 휴대성",
@@ -692,8 +706,8 @@ export function formatMetricValue(val: number, unit: string): string {
       : Number.isInteger(val)
       ? String(val)
       : val.toFixed(1).replace(/\.0$/, "");
-  if (unit === "%" || unit === "W" || unit === "g" || unit === "Hz" || unit === "GB" || unit === "mAh" || unit === "Ω" || unit === "mm") {
-    return `${numStr}${unit}`;
+  if (unit === "%" || unit === "W" || unit === "Wh" || unit === "g" || unit === "Hz" || unit === "GB" || unit === "mAh" || unit === "Ω" || unit === "mm") {
+    return unit === "Wh" ? `${numStr} Wh` : `${numStr}${unit}`;
   }
   return `${numStr} ${unit}`.trim();
 }
@@ -917,7 +931,7 @@ export function extractSummaryTiles(profile: DeviceProfile): SummaryTile[] {
       pick(["ram_gb", "mem_bandwidth_gbs"], "메모리"),
       pick(["geekbench6_multi", "cinebench_r23_multi"], "멀티 벤치마크"),
       pick(["display_size", "brightness_nits"], "디스플레이"),
-      pick(["battery_hours", "battery_mah", "power_load_w"], "배터리 · 전력"),
+      pick(["battery_hours", "battery_wh", "battery_mah", "power_load_w"], "배터리 · 전력"),
       pick(["weight_g"], "무게"),
     ];
     for (const t of candidates) if (t) tiles.push(t);

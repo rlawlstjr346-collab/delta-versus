@@ -243,7 +243,15 @@ export const AXIS_METRICS: Record<string, AxisMetricDef> = {
     shortLabel: "배터리",
     code: "BATT",
     unit: "시간",
-    relatedKeys: ["battery_hours", "battery_mah", "charging_w"],
+    relatedKeys: ["battery_hours", "battery_wh", "battery_mah", "charging_w"],
+  },
+  battery_wh: {
+    key: "battery_wh",
+    label: "배터리 용량 (Wh)",
+    shortLabel: "배터리 Wh",
+    code: "WH",
+    unit: "Wh",
+    relatedKeys: ["battery_wh", "battery_hours", "charging_w"],
   },
   battery_mah: {
     key: "battery_mah",
@@ -251,7 +259,7 @@ export const AXIS_METRICS: Record<string, AxisMetricDef> = {
     shortLabel: "배터리 mAh",
     code: "MAH",
     unit: "mAh",
-    relatedKeys: ["battery_mah", "battery_hours", "charging_w"],
+    relatedKeys: ["battery_mah", "battery_wh", "battery_hours", "charging_w"],
   },
   weight_g: {
     key: "weight_g",
@@ -809,6 +817,7 @@ export function resolveAxisPresetsForDevices(
     "storage_gb",
     "brightness_nits",
     "battery_hours",
+    "battery_wh",
     "battery_mah",
     "weight_g",
     "power_load_w",
@@ -818,6 +827,7 @@ export function resolveAxisPresetsForDevices(
   const physicalPool = [
     "brightness_nits",
     "battery_hours",
+    "battery_wh",
     "battery_mah",
     "weight_g",
     "refresh_hz",
@@ -842,9 +852,9 @@ export function resolveAxisPresetsForDevices(
       "geekbench6_multi"
     ),
     z: pickFirst(
-      category === "desktop_pc"
-        ? ["geekbench6_gpu", "threemark_timespy", "threemark_wle"]
-        : ["geekbench6_gpu", "threemark_wle", "threemark_timespy"],
+      category === "phone" || category === "tablet"
+        ? ["geekbench6_gpu", "threemark_wle", "threemark_timespy"]
+        : ["threemark_timespy", "geekbench6_gpu", "threemark_wle"],
       "geekbench6_gpu"
     ),
   };
@@ -859,7 +869,7 @@ export function resolveAxisPresetsForDevices(
     y: pickFirst(
       category === "desktop_pc" || category === "mini_pc"
         ? ["mem_bandwidth_gbs", "power_idle_w", "ram_gb"]
-        : ["battery_hours", "battery_mah", "stability_pct"],
+        : ["battery_hours", "battery_wh", "battery_mah", "stability_pct"],
       "battery_hours"
     ),
     z: pickFirst(["weight_g", "price_krw", "noise_dba"], "weight_g"),

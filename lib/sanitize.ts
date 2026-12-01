@@ -3,12 +3,15 @@ import type {
   CategoryKey,
   Checkpoint,
   DataKind,
+  DeviceOptionCatalog,
   DeviceProfile,
   PriceBand,
+  RamSlotType,
   RegionSku,
   RivalRelation,
   SpecGroup,
   SpecItem,
+  SpecPin,
   SuggestedRival,
 } from "./types";
 
@@ -152,6 +155,7 @@ const NUMERIC_SPEC_KEYS = new Set([
   "display_delta_e",
   "display_pwm_hz",
   "battery_hours",
+  "battery_wh",
   "battery_mah",
   "charging_w",
   "power_idle_w",
@@ -195,11 +199,21 @@ function inferRawNumber(key: string, value: string | null, rawField: unknown): n
     const f = clean.match(/f\/(\d+(?:\.\d+)?)/i);
     if (f) return Number(f[1]);
   }
+  if (key === "battery_wh") {
+    const wh = clean.match(/(\d+(?:\.\d+)?)\s*Wh\b/i);
+    if (wh) return Number(wh[1]);
+  }
+  if (key === "battery_mah") {
+    const mah = clean.match(/(\d+(?:\.\d+)?)\s*mAh\b/i);
+    if (mah) return Number(mah[1]);
+  }
   const m = clean.match(/(\d+(?:\.\d+)?)/);
   return m ? Number(m[1]) : null;
 }
 
-export function sanitizeSpecGroups(raw: unknown): SpecGroup[] {
+const WH_CAPABLE_CATEGORIES = new Set<CategoryKey>(["laptop", "umpc", "tablet", "desktop_pc", "mini_pc"]);
+
+export function sanitizeSpecGroups(raw: unknown, categoryHint?: CategoryKey): SpecGroup[] {
   if (!Array.isArray(raw)) return [];
   const groups: SpecGroup[] = [];
 
@@ -216,11 +230,11 @@ export function sanitizeSpecGroups(raw: unknown): SpecGroup[] {
     for (const it of rawItems) {
       if (!it || typeof it !== "object") continue;
       const rec = it as Record<string, unknown>;
-      const label = cleanStr(rec.label ?? rec.name, 80);
+      let label = cleanStr(rec.label ?? rec.name, 80);
       if (!label || FORBIDDEN_SCORE_KEY_RE.test(label) || FORBIDDEN_PROSE_RE.test(label)) continue;
 
-      const key = normalizeKey(rec.key, label);
-      if (FORBIDDEN_SCORE_KEY_RE.test(key) || FORBIDDEN_PROSE_RE.test(key) || seenKeys.has(key)) continue;
+      let key = normalizeKey(rec.key, label);
+      if (FORBIDDEN_SCORE_KEY_RE.test(key) || FORBIDDEN_PROSE_RE.test(key)) continue;
 
       const rawVal = rec.value;
       let value: string | null = null;
@@ -231,7 +245,46 @@ export function sanitizeSpecGroups(raw: unknown): SpecGroup[] {
         value = String(rawVal);
       }
 
-      const rawNumber = inferRawNumber(key, value, rec.rawNumber);
+      let unit = value !== null ? cleanStr(rec.unit, 24) : null;
+      let rawNumber = inferRawNumber(key, value, rec.rawNumber);
+
+      // Strict battery unit guard: NEVER tag Wh values or < 500 laptop/UMPC/tablet numbers as mAh
+      if (key === "battery_mah" || key === "battery" || key === "battery_capacity") {
+        const valueHasWh = Boolean(value && /\b\d+(?:\.\d+)?\s*Wh\b/i.test(value));
+        const unitIsWh = Boolean(unit && /^wh$/i.test(unit));
+        const valueHasMah = Boolean(value && /\b\d+(?:,\d+)*\s*mAh\b/i.test(value));
+        const sub500NonPhone =
+          rawNumber !== null &&
+          rawNumber > 0 &&
+          rawNumber < 500 &&
+          !valueHasMah &&
+          (!categoryHint || WH_CAPABLE_CATEGORIES.has(categoryHint));
+
+        if (valueHasWh || unitIsWh || sub500NonPhone) {
+          key = "battery_wh";
+          unit = "Wh";
+          if (valueHasWh && value) {
+            const mWh = value.match(/(\d+(?:\.\d+)?)\s*Wh\b/i);
+            if (mWh) rawNumber = Number(mWh[1]);
+          }
+          if (rawNumber !== null && value && !/Wh/i.test(value)) {
+            value = `${rawNumber}Wh`;
+          }
+          if (value && /mAh/i.test(value) && sub500NonPhone) {
+            value = value.replace(/mAh/gi, "Wh");
+          }
+          if (!label || /mAh/i.test(label)) {
+            label = "배터리 용량";
+          }
+        }
+      } else if (key === "battery_wh") {
+        unit = value !== null ? "Wh" : null;
+        if (value && /mAh/i.test(value) && rawNumber !== null && rawNumber < 500) {
+          value = `${rawNumber}Wh`;
+        }
+      }
+
+      if (seenKeys.has(key)) continue;
 
       const dataKindRaw = typeof rec.dataKind === "string" ? rec.dataKind.toLowerCase().trim() : "fact";
       const dataKind: DataKind = VALID_DATA_KINDS.has(dataKindRaw as DataKind) ? (dataKindRaw as DataKind) : "fact";
@@ -243,7 +296,7 @@ export function sanitizeSpecGroups(raw: unknown): SpecGroup[] {
         category: cleanStr(rec.category, 60) ?? groupName,
         value,
         rawNumber,
-        unit: value !== null ? cleanStr(rec.unit, 24) : null,
+        unit,
         dataKind,
         lifeTip: cleanStr(rec.lifeTip, 260),
         sourceName: cleanStr(rec.sourceName, 80),
@@ -325,6 +378,259 @@ function sanitizeRivals(raw: unknown, selfName: string): SuggestedRival[] {
   return out.slice(0, 4);
 }
 
+const VALID_SLOT_TYPES = new Set<RamSlotType>([
+  "sodimm_upgradeable",
+  "soldered_fixed",
+  "dimm_upgradeable",
+  "unknown",
+]);
+
+function sanitizeOptionCatalog(raw: unknown): DeviceOptionCatalog | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+
+  const cleanList = (arr: unknown, maxItems = 8): string[] | undefined => {
+    if (!Array.isArray(arr)) return undefined;
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const v of arr) {
+      const s = cleanStr(v, 90);
+      if (!s) continue;
+      const key = s.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(s);
+      if (out.length >= maxItems) break;
+    }
+    return out.length > 0 ? out : undefined;
+  };
+
+  const cleanNumList = (arr: unknown, min: number, max: number): number[] | undefined => {
+    if (!Array.isArray(arr)) return undefined;
+    const set = new Set<number>();
+    for (const v of arr) {
+      const n = typeof v === "number" ? v : typeof v === "string" ? Number(v.replace(/[^0-9.]/g, "")) : NaN;
+      if (Number.isFinite(n) && n >= min && n <= max) set.add(Math.round(n));
+    }
+    return set.size > 0 ? Array.from(set).sort((a, b) => a - b) : undefined;
+  };
+
+  const cpuOptions = cleanList(obj.cpuOptions, 8);
+  const gpuOptions = cleanList(obj.gpuOptions, 8);
+  const ramOptionsGb = cleanNumList(obj.ramOptionsGb, 4, 512);
+  const storageOptionsGb = cleanNumList(obj.storageOptionsGb, 64, 16384);
+  const ramSlotType =
+    typeof obj.ramSlotType === "string" && VALID_SLOT_TYPES.has(obj.ramSlotType as RamSlotType)
+      ? (obj.ramSlotType as RamSlotType)
+      : undefined;
+  const ramStandard = cleanStr(obj.ramStandard, 40) ?? undefined;
+  const maxRamRaw = typeof obj.maxRamGb === "number" ? obj.maxRamGb : Number(obj.maxRamGb);
+  const maxRamGb = Number.isFinite(maxRamRaw) && maxRamRaw >= 4 && maxRamRaw <= 1024 ? Math.round(maxRamRaw) : undefined;
+
+  if (!cpuOptions && !gpuOptions && !ramOptionsGb && !storageOptionsGb && !ramSlotType && !ramStandard && !maxRamGb) {
+    return undefined;
+  }
+
+  return {
+    ...(cpuOptions ? { cpuOptions } : {}),
+    ...(gpuOptions ? { gpuOptions } : {}),
+    ...(ramOptionsGb ? { ramOptionsGb } : {}),
+    ...(storageOptionsGb ? { storageOptionsGb } : {}),
+    ...(ramSlotType ? { ramSlotType } : {}),
+    ...(ramStandard ? { ramStandard } : {}),
+    ...(maxRamGb ? { maxRamGb } : {}),
+  };
+}
+
+function sanitizeSpecPin(raw: unknown): SpecPin | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const obj = raw as Record<string, unknown>;
+  const rawQuery = cleanStr(obj.rawQuery, 160);
+  const baseQuery = cleanStr(obj.baseQuery, 160);
+  if (!rawQuery || !baseQuery) return undefined;
+  const ramGb = typeof obj.ramGb === "number" && Number.isFinite(obj.ramGb) ? obj.ramGb : undefined;
+  const storageGb = typeof obj.storageGb === "number" && Number.isFinite(obj.storageGb) ? obj.storageGb : undefined;
+  const cpuHint = cleanStr(obj.cpuHint, 80) ?? undefined;
+  const gpuHint = cleanStr(obj.gpuHint, 80) ?? undefined;
+  return {
+    rawQuery,
+    baseQuery,
+    ...(ramGb !== undefined ? { ramGb } : {}),
+    ...(storageGb !== undefined ? { storageGb } : {}),
+    ...(cpuHint ? { cpuHint } : {}),
+    ...(gpuHint ? { gpuHint } : {}),
+  };
+}
+
+/**
+ * Splits ambiguous catalog strings like "Intel Core Ultra 7 155H / 165H 또는 Intel Core Ultra 9 185H"
+ * into clean individual option candidates while preserving single-chip descriptions like "8코어 CPU / 10코어 GPU".
+ */
+export function splitAmbiguousChipString(raw: string): string[] {
+  const cleaned = raw
+    .replace(/^(?:최대|최고|up\s*to)\s+/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return [];
+
+  // Don't split core-count descriptions like "Apple M4 (10코어 CPU / 10코어 GPU)"
+  const hasOr = /(?:또는|혹은|\bor\b)/i.test(cleaned);
+  const hasModelSlash =
+    /\b(?:125H|135H|155H|165H|185H|225H|255H|258V|265H|285H|7840HS|8845HS|HX\s*370|i[579]-\d+|Ultra\s*[579]|RTX\s*\d{3,4})\b\s*\/\s*(?:\d{3}[A-Z]{1,2}|Intel|AMD|NVIDIA|RTX|Ultra|Core|Ryzen|Radeon|Arc)/i.test(
+      cleaned
+    );
+
+  if (!hasOr && !hasModelSlash) {
+    return [cleaned];
+  }
+
+  const primaryParts = cleaned
+    .split(/\s*(?:또는|혹은|\bor\b)\s*/i)
+    .map((s) => s.replace(/^(?:최대|최고|up\s*to)\s+/i, "").trim())
+    .filter(Boolean);
+
+  const expanded: string[] = [];
+  for (const part of primaryParts) {
+    // Handle shorthand slash like "Intel Core Ultra 7 155H / 165H" -> ["Intel Core Ultra 7 155H", "Intel Core Ultra 7 165H"]
+    const slashMatch = part.match(/^(.+?\s)(\d{3,5}[A-Z]{1,2})\s*\/\s*(\d{3,5}[A-Z]{1,2})(.*)$/i);
+    if (slashMatch) {
+      const prefix = slashMatch[1].trim();
+      const tail = slashMatch[4].trim();
+      expanded.push(`${prefix} ${slashMatch[2]}${tail ? ` ${tail}` : ""}`.trim());
+      expanded.push(`${prefix} ${slashMatch[3]}${tail ? ` ${tail}` : ""}`.trim());
+      continue;
+    }
+
+    // Handle "RTX 1000 Ada / RTX 2000 Ada"
+    if (/\s*\/\s*(?:NVIDIA|AMD|Intel|RTX|Radeon|Arc|Core|Ryzen)/i.test(part)) {
+      const sub = part
+        .split(/\s*\/\s*(?=(?:NVIDIA|AMD|Intel|RTX|Radeon|Arc|Core|Ryzen))/i)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      expanded.push(...sub);
+      continue;
+    }
+
+    expanded.push(part);
+  }
+
+  const seen = new Set<string>();
+  return expanded.filter((item) => {
+    const k = item.toLowerCase();
+    if (!item || seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+function gpuTierRank(name: string): number {
+  const s = name.toLowerCase();
+  if (/내장|igpu|arc\s*(?:내장|graphics|140v|8-?core)|radeon\s*(?:780m|880m|890m|680m)/i.test(s)) return 0;
+  const ada = s.match(/rtx\s*(\d{3,4})\s*ada/i);
+  if (ada) return 100 + Number(ada[1]);
+  const rtx = s.match(/rtx\s*(\d{4})/i);
+  if (rtx) return 1000 + Number(rtx[1]);
+  return 500;
+}
+
+/**
+ * Eliminates ambiguous "A 또는 B" multi-option strings and "최대 XGB" catalog ranges from
+ * rendered spec rows, promoting all discovered options into `device.optionCatalog`.
+ */
+function normalizeAmbiguousSpecs(
+  category: CategoryKey,
+  deviceName: string,
+  specGroups: SpecGroup[],
+  existingCatalog?: DeviceOptionCatalog
+): DeviceOptionCatalog | undefined {
+  const catalog: DeviceOptionCatalog = { ...(existingCatalog ?? {}) };
+  let detectedCpuText = "";
+
+  for (const g of specGroups) {
+    for (const item of g.items) {
+      if (item.key === "chipset" && item.value) {
+        const candidates = splitAmbiguousChipString(item.value);
+        if (candidates.length > 1) {
+          const merged = Array.from(new Set([...(catalog.cpuOptions ?? []), ...candidates]));
+          catalog.cpuOptions = merged.slice(0, 6);
+          item.value = candidates[0];
+        } else if (candidates.length === 1 && item.value !== candidates[0]) {
+          item.value = candidates[0];
+        }
+        detectedCpuText = item.value;
+      }
+
+      if (item.key === "gpu" && item.value) {
+        const candidates = splitAmbiguousChipString(item.value);
+        if (candidates.length > 1) {
+          const merged = Array.from(new Set([...(catalog.gpuOptions ?? []), ...candidates])).sort(
+            (a, b) => gpuTierRank(a) - gpuTierRank(b)
+          );
+          catalog.gpuOptions = merged.slice(0, 6);
+          item.value = merged[0];
+        } else if (candidates.length === 1 && item.value !== candidates[0]) {
+          item.value = candidates[0];
+        }
+      }
+
+      if (item.key === "ram_gb" && item.value) {
+        const val = item.value;
+        const stdMatch = val.match(/\b(LPDDR5X(?:-\d{4})?|LPDDR5(?:-\d{4})?|DDR5(?:-\d{4})?|DDR4(?:-\d{4})?)\b/i);
+        if (stdMatch && !catalog.ramStandard) {
+          catalog.ramStandard = stdMatch[1].toUpperCase();
+        }
+
+        // Extract multiple RAM trims if listed e.g. "16GB / 32GB / 64GB"
+        const multiNums = Array.from(val.matchAll(/\b(8|12|16|18|24|32|36|48|64|96|128)\s*GB\b/gi)).map((m) =>
+          Number(m[1])
+        );
+        const isMaxRange = /(?:최대|up\s*to)\s*(32|48|64|96|128)\s*GB/i.test(val);
+
+        if (isMaxRange) {
+          const maxM = val.match(/(?:최대|up\s*to)\s*(32|48|64|96|128)\s*GB/i);
+          const maxGb = maxM ? Number(maxM[1]) : 64;
+          catalog.maxRamGb = Math.max(catalog.maxRamGb ?? 0, maxGb);
+          const tiers = [16, 32, 64, 96, 128].filter((n) => n <= maxGb);
+          catalog.ramOptionsGb = Array.from(new Set([...(catalog.ramOptionsGb ?? []), ...tiers])).sort((a, b) => a - b);
+          // Replace misleading "최대 64GB" base value with realistic confirmed base trim (16GB)
+          const baseRam = tiers[0] ?? 16;
+          item.rawNumber = baseRam;
+          item.unit = "GB";
+          item.value = `${baseRam}GB${catalog.ramStandard ? ` ${catalog.ramStandard}` : ""} (기본 트림 · 최대 ${maxGb}GB)`;
+        } else if (multiNums.length > 1) {
+          const sorted = Array.from(new Set([...(catalog.ramOptionsGb ?? []), ...multiNums])).sort((a, b) => a - b);
+          catalog.ramOptionsGb = sorted;
+          const baseRam = sorted[0];
+          item.rawNumber = baseRam;
+          item.unit = "GB";
+          item.value = `${baseRam}GB${catalog.ramStandard ? ` ${catalog.ramStandard}` : ""}`;
+        }
+      }
+    }
+  }
+
+  // If a laptop with Intel Core Ultra / Ryzen H/HS has discrete RTX options, also allow toggling to integrated GPU
+  if (category === "laptop" && catalog.gpuOptions && catalog.gpuOptions.length > 0) {
+    const hasIgpu = catalog.gpuOptions.some((g) => gpuTierRank(g) === 0);
+    if (!hasIgpu && /ultra\s*[579]\s*1\d{2}h|155h|165h|185h|125h|135h/i.test(`${detectedCpuText} ${deviceName}`)) {
+      catalog.gpuOptions = ["Intel Arc 내장 그래픽", ...catalog.gpuOptions];
+    } else if (!hasIgpu && /ryzen\s*(?:ai|7|9).*(?:7840|8845|hx\s*370)/i.test(`${detectedCpuText} ${deviceName}`)) {
+      catalog.gpuOptions = ["AMD Radeon 780M 내장 그래픽", ...catalog.gpuOptions];
+    }
+  }
+
+  const hasAny =
+    (catalog.cpuOptions && catalog.cpuOptions.length > 0) ||
+    (catalog.gpuOptions && catalog.gpuOptions.length > 0) ||
+    (catalog.ramOptionsGb && catalog.ramOptionsGb.length > 0) ||
+    (catalog.storageOptionsGb && catalog.storageOptionsGb.length > 0) ||
+    catalog.ramSlotType ||
+    catalog.ramStandard ||
+    catalog.maxRamGb;
+
+  return hasAny ? catalog : undefined;
+}
+
 export function sanitizeDeviceProfile(raw: unknown, fallbackName: string): DeviceProfile {
   const root = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
   const dev = root.device && typeof root.device === "object" ? (root.device as Record<string, unknown>) : {};
@@ -344,6 +650,11 @@ export function sanitizeDeviceProfile(raw: unknown, fallbackName: string): Devic
         .map((g) => ({ label: g.label.trim(), query: g.query.trim() }))
     : undefined;
 
+  const specGroups = sanitizeSpecGroups(root.specGroups, category);
+  const sanitizedCatalog = sanitizeOptionCatalog(dev.optionCatalog);
+  const optionCatalog = normalizeAmbiguousSpecs(category, name, specGroups, sanitizedCatalog);
+  const specPin = sanitizeSpecPin(dev.specPin);
+
   return {
     device: {
       name,
@@ -354,8 +665,10 @@ export function sanitizeDeviceProfile(raw: unknown, fallbackName: string): Devic
       priceBands: sanitizePriceBands(dev.priceBands),
       oneLiner: cleanStr(dev.oneLiner, 220),
       ...(generations && generations.length > 0 ? { generations } : {}),
+      ...(specPin ? { specPin } : {}),
+      ...(optionCatalog ? { optionCatalog } : {}),
     },
-    specGroups: sanitizeSpecGroups(root.specGroups),
+    specGroups,
     checkpoints: sanitizeCheckpoints(root.checkpoints),
     suggestedRivals: sanitizeRivals(root.suggestedRivals, name),
   };
