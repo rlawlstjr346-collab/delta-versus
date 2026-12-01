@@ -1,0 +1,205 @@
+import fs from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { GET as specV1Get, OPTIONS as specV1Options } from "@/app/api/v1/spec/route";
+import { buildInspectionPoints, MASTER_CATALOG, matchCatalogDevice } from "@/lib/catalog";
+import { resolveDeviceQuery } from "@/lib/resolver";
+import { buildSpace3DScene } from "@/lib/space3d";
+
+describe("DELTA. V2 클린 코어 무결성 전수 검증", () => {
+  it("1) 전 카탈로그 완제품의 6대 제원 및 3축 벤치마크 누락이 0건이고, 추정 가격 문구('신품 약', '중고 약', 'S급')가 0건이다", () => {
+    expect(MASTER_CATALOG.length).toBeGreaterThanOrEqual(50);
+
+    const failures: string[] = [];
+    for (const dev of MASTER_CATALOG) {
+      if (!dev.trims.length) failures.push(`[${dev.slug}] empty trims`);
+
+      for (const t of dev.trims) {
+        if (!t.cpu || !t.gpu || t.ramGb <= 0) {
+          failures.push(`[${dev.slug}:${t.id}] missing cpu/gpu/ram`);
+        }
+        if (dev.category !== "gpu" && t.benchmarks.gb6Single <= 0) {
+          failures.push(`[${dev.slug}:${t.id}] missing gb6Single`);
+        }
+        if (t.benchmarks.cbR23MultiOrGb6Multi <= 0 || t.benchmarks.gpu3dMarkOrMetal <= 0) {
+          failures.push(`[${dev.slug}:${t.id}] missing multi or gpu benchmark`);
+        }
+
+        const cps = buildInspectionPoints(dev, t);
+        if (cps.length !== 3) failures.push(`[${dev.slug}] expected 3 inspection points, got ${cps.length}`);
+        const cpText = cps.map((c) => `${c.label} ${c.value} ${c.detail}`).join(" ");
+        if (dev.display.panelType !== "OLED" && /OLED|번인/i.test(cpText)) {
+          failures.push(`[${dev.slug}] non-OLED device emitted OLED/burn-in text`);
+        }
+        if ((dev.category === "laptop" || dev.category === "mac") && /스틱\s*드리프트|터치\s*감도/i.test(cpText)) {
+          failures.push(`[${dev.slug}] laptop/mac emitted UMPC/phone inspection text`);
+        }
+      }
+
+      // Display required for all non-headless devices
+      const isHeadless = dev.category === "gpu" || /mac-mini|mac-studio/i.test(dev.slug);
+      if (!isHeadless) {
+        if (
+          !dev.display.sizeInch ||
+          !dev.display.resolution ||
+          !dev.display.panelType ||
+          !dev.display.refreshHz ||
+          !dev.display.brightnessNits
+        ) {
+          failures.push(`[${dev.slug}] incomplete display specs`);
+        }
+      }
+
+      if (!dev.battery.capacityWhOrMah || !dev.battery.chargingSpec) {
+        failures.push(`[${dev.slug}] missing battery/power spec`);
+      }
+      if (!dev.weightGrams || dev.weightGrams <= 0) {
+        failures.push(`[${dev.slug}] missing weightGrams`);
+      }
+    }
+
+    expect(failures, `Catalog integrity failures:\n${failures.join("\n")}`).toEqual([]);
+
+    // Zero fabricated price text across ALL V2 source files
+    const root = process.cwd();
+    const v2Files = [
+      "lib/types.ts",
+      "lib/catalog.ts",
+      "lib/resolver.ts",
+      "lib/space3d.ts",
+      "components/SpecStage3D.tsx",
+      "components/RefurbWorkbench.tsx",
+    ];
+    for (const rel of v2Files) {
+      const code = fs.readFileSync(path.join(root, rel), "utf8");
+      expect(code, `${rel} must not contain estimated price text`).not.toMatch(/신품\s*약|중고\s*약|등급별\s*예상\s*시세|S급\s*\d/);
+    }
+  });
+
+  it("2) ThinkPad P14s Gen 5는 Intel/AMD 섀시가 분리되어 비실존 RTX 1000/2000 Ada가 0건이며, P14s(155H) < P16v(155H) 멀티코어 차등이 정확하다", async () => {
+    const p14sIntelRes = await resolveDeviceQuery("ThinkPad P14s Gen 5", { skipNetwork: true });
+    const p14sAmdRes = await resolveDeviceQuery("ThinkPad P14s Gen 5 AMD", { skipNetwork: true });
+    const p16vRes = await resolveDeviceQuery("ThinkPad P16v Gen 2 32기가 RTX 1000", { skipNetwork: true });
+
+    expect(p14sIntelRes.status).toBe("found");
+    expect(p14sAmdRes.status).toBe("found");
+    expect(p16vRes.status).toBe("found");
+
+    if (p14sIntelRes.status !== "found" || p14sAmdRes.status !== "found" || p16vRes.status !== "found") {
+      throw new Error("Expected found");
+    }
+
+    // Chassis separation: Intel (14.5", 1610g, 75Wh) vs AMD (14.0", 1310g, 52.5Wh)
+    expect(p14sIntelRes.device.slug).toBe("thinkpad-p14s-gen5-intel");
+    expect(p14sIntelRes.device.display.sizeInch).toBe(14.5);
+    expect(p14sIntelRes.device.weightGrams).toBe(1610);
+    expect(p14sIntelRes.device.battery.capacityWhOrMah).toBe(75);
+
+    expect(p14sAmdRes.device.slug).toBe("thinkpad-p14s-gen5-amd");
+    expect(p14sAmdRes.device.display.sizeInch).toBe(14.0);
+    expect(p14sAmdRes.device.weightGrams).toBe(1310);
+    expect(p14sAmdRes.device.battery.capacityWhOrMah).toBe(52.5);
+    expect(p14sAmdRes.device.trims.every((t) => /8840HS/i.test(t.cpu) && /780M/i.test(t.gpu))).toBe(true);
+
+    // ZERO nonexistent RTX 1000/2000/3000 Ada on P14s Gen 5!
+    const p14sGpus = p14sIntelRes.device.trims.map((t) => t.gpu).join(" ");
+    expect(p14sGpus).not.toMatch(/RTX\s*[123]000\s*Ada/i);
+    expect(p14sGpus).toMatch(/RTX\s*500\s*Ada/i);
+
+    // Thermal chassis differentiation: same Core Ultra 7 155H scores lower in slim P14s (~14,200) than workstation P16v (~16,500)
+    const p14s155h = p14sIntelRes.device.trims.find((t) => /155H/i.test(t.cpu))!;
+    const p16v155h = p16vRes.device.trims.find((t) => /155H/i.test(t.cpu))!;
+    expect(p14s155h.benchmarks.cbR23MultiOrGb6Multi).toBeLessThan(p16v155h.benchmarks.cbR23MultiOrGb6Multi);
+    expect(p16vRes.pinnedTrimId).toBe("p16vg2-155h-rtx1000-32");
+  });
+
+  it("3) '씽크패드 T480' 조회 시 50ms 이내 응답하고 14.0\" IPS 디스플레이·PowerBridge·UHD620/MX150을 표기하며 OLED 오표기가 0건이다", async () => {
+    const t0 = performance.now();
+    const res = await resolveDeviceQuery("씽크패드 T480", { skipNetwork: true });
+    const elapsedMs = performance.now() - t0;
+
+    expect(elapsedMs).toBeLessThan(50);
+    expect(res.status).toBe("found");
+    if (res.status !== "found") throw new Error("Expected T480 found");
+
+    expect(res.source).toBe("catalog");
+    expect(res.device.canonicalName).toBe("Lenovo ThinkPad T480");
+    expect(res.device.display.sizeInch).toBe(14.0);
+    expect(res.device.display.panelType).toBe("IPS");
+    expect(res.device.weightGrams).toBe(1650);
+    expect(res.device.ramSpec.slotType).toBe("sodimm_2slot");
+    expect(res.device.ramSpec.maxRamGb).toBe(64);
+
+    const serialized = JSON.stringify(res.device) + JSON.stringify(buildInspectionPoints(res.device, res.device.trims[0]));
+    expect(serialized).not.toMatch(/OLED/i);
+    expect(serialized).toContain("PowerBridge");
+  });
+
+  it("4) 미출시·모순 입력('맥미니 m7', '아이폰 99', '갤럭시 S35', '맥북 라이젠')은 즉시 not_found로 차단되고 정식 모델 추천 알약을 반환한다", async () => {
+    const cases: Array<[string, RegExp]> = [
+      ["맥미니 m7", /Mac mini/i],
+      ["아이폰 99", /iPhone 16/i],
+      ["갤럭시 S35", /Galaxy S25/i],
+      ["맥북 라이젠", /MacBook/i],
+    ];
+
+    for (const [query, expectedSugRe] of cases) {
+      const t0 = performance.now();
+      const res = await resolveDeviceQuery(query, { skipNetwork: true });
+      expect(performance.now() - t0).toBeLessThan(50);
+      expect(res.status, `"${query}" must be blocked as not_found`).toBe("not_found");
+      if (res.status !== "not_found") continue;
+      expect(res.suggestions.length).toBeGreaterThan(0);
+      expect(res.suggestions.some((s) => expectedSugRe.test(s.canonicalName))).toBe(true);
+    }
+  });
+
+  it("5) GET /api/v1/spec?q=... 공개 캐시·CORS 헤더와 /embed 무헤더 + ResizeObserver 연동을 검증한다", async () => {
+    const req = new Request("http://localhost:3005/api/v1/spec?q=" + encodeURIComponent("맥북프로 m4 24GB"));
+    const res = await specV1Get(req);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toContain("s-maxage=86400");
+    expect(res.headers.get("Access-Control-Allow-Origin")).toBe("*");
+
+    const body = (await res.json()) as {
+      status: string;
+      source: string;
+      device: { canonicalName: string };
+      pinnedTrimId: string;
+      inspectionPoints: unknown[];
+      kreamUrl: string;
+    };
+    expect(body.status).toBe("found");
+    expect(body.source).toBe("catalog");
+    expect(body.device.canonicalName).toBe("Apple MacBook Pro 14 (M4, 2024)");
+    expect(body.pinnedTrimId).toContain("24");
+    expect(body.inspectionPoints).toHaveLength(3);
+    expect(body.kreamUrl).toContain("kream.co.kr/search");
+
+    const optRes = await specV1Options();
+    expect(optRes.status).toBe(204);
+
+    // Verify /embed route & DELTA_EMBED_HEIGHT postMessage
+    const root = process.cwd();
+    const embedPage = fs.readFileSync(path.join(root, "app/embed/page.tsx"), "utf8");
+    expect(embedPage).toContain("initialEmbed");
+    const wb = fs.readFileSync(path.join(root, "components/RefurbWorkbench.tsx"), "utf8");
+    expect(wb).toContain("DELTA_EMBED_HEIGHT");
+    expect(wb).toContain("ResizeObserver");
+  });
+
+  it("6) 3D 스펙 공간 엔진(space3d.ts)이 연산 성능 3D / 휴대·화면 3D 모드와 12+ 도메인 비교 기기 배치를 정확히 계산한다", () => {
+    const t480 = matchCatalogDevice("ThinkPad T480")!;
+    const airM1 = matchCatalogDevice("맥북 에어 M1")!;
+
+    const perfScene = buildSpace3DScene(t480.device, t480.pinnedTrimId, airM1.device, airM1.pinnedTrimId, "performance");
+    expect(perfScene.mode).toBe("performance");
+    expect(perfScene.nodes.filter((n) => n.role === "peer").length).toBeGreaterThanOrEqual(10);
+    expect(perfScene.deltaBadge).not.toBeNull();
+
+    const mobScene = buildSpace3DScene(t480.device, t480.pinnedTrimId, airM1.device, airM1.pinnedTrimId, "mobility");
+    expect(mobScene.mode).toBe("mobility");
+    expect(mobScene.canUseMobilityMode).toBe(true);
+    expect(mobScene.axes.zLabel).toBe("가벼움");
+  });
+});

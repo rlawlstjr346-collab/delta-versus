@@ -1,104 +1,100 @@
 import { NextResponse } from "next/server";
-import { compareDevices } from "@/lib/compare";
-import { parseIntent } from "@/lib/intent";
-import { resolveDeviceProfile } from "@/lib/pipeline";
-import { buildRefurbishedGuide } from "@/lib/refurbished";
-import { buildUniversalVariantConfig } from "@/lib/variants";
-import type { RegionSku } from "@/lib/types";
+import { buildInspectionPoints, buildKreamSearchUrl } from "@/lib/catalog";
+import { resolveDeviceQuery } from "@/lib/resolver";
 
-const VALID_REGIONS = new Set<RegionSku>(["kr_official", "cn_import", "global"]);
-
-const PUBLIC_API_HEADERS: Record<string, string> = {
+const PUBLIC_HEADERS: Record<string, string> = {
   "Cache-Control": "public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800",
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, OPTIONS",
   "Access-Control-Allow-Headers": "Content-Type",
 };
 
+const NO_STORE_HEADERS: Record<string, string> = {
+  ...PUBLIC_HEADERS,
+  "Cache-Control": "private, no-store",
+};
+
 export async function OPTIONS() {
-  return new NextResponse(null, { status: 204, headers: PUBLIC_API_HEADERS });
+  return new NextResponse(null, { status: 204, headers: PUBLIC_HEADERS });
 }
 
 export async function GET(request: Request) {
   const url = new URL(request.url);
   const q = (url.searchParams.get("q") ?? url.searchParams.get("a") ?? "").trim();
-  const bParam = (url.searchParams.get("b") ?? "").trim();
-  const regRaw = url.searchParams.get("region") ?? "kr_official";
-  const regionSku: RegionSku = VALID_REGIONS.has(regRaw as RegionSku) ? (regRaw as RegionSku) : "kr_official";
+  const b = (url.searchParams.get("b") ?? "").trim();
 
   if (!q) {
     return NextResponse.json(
-      { error: "조회할 기기명 쿼리(?q=...)가 필요합니다." },
-      { status: 400, headers: PUBLIC_API_HEADERS }
+      { error: "조회할 기기명(?q=...)이 필요합니다." },
+      { status: 400, headers: NO_STORE_HEADERS }
     );
   }
 
-  const intent = parseIntent(q, bParam);
-
-  if (intent.mode === "single") {
-    const resolved = await resolveDeviceProfile(intent.a, { regionSku });
-    const isUnresolved = resolved.pipeline === "unresolved";
-    const variantConfig = buildUniversalVariantConfig(resolved.profile);
-    const refurbished = isUnresolved ? null : buildRefurbishedGuide(resolved.profile);
-    const headers = isUnresolved
-      ? { ...PUBLIC_API_HEADERS, "Cache-Control": "private, no-store" }
-      : PUBLIC_API_HEADERS;
-
+  if (!b) {
+    const res = await resolveDeviceQuery(q);
+    if (res.status === "not_found") {
+      return NextResponse.json(
+        { mode: "single", status: "not_found", query: res.query, reason: res.reason, suggestions: res.suggestions },
+        { status: 200, headers: NO_STORE_HEADERS }
+      );
+    }
+    const activeTrim = res.device.trims.find((t) => t.id === res.pinnedTrimId) ?? res.device.trims[0];
     return NextResponse.json(
       {
         mode: "single",
-        regionSku,
-        device: resolved.profile.device,
-        ...(resolved.profile.resolution ? { resolution: resolved.profile.resolution } : {}),
-        options: {
-          cpu: variantConfig.cpuOptions,
-          gpu: variantConfig.gpuOptions,
-          sku: variantConfig.skuOptions,
-        },
-        specGroups: resolved.profile.specGroups,
-        refurbished,
-        meta: {
-          cached: resolved.cached,
-          pipeline: [resolved.pipeline],
-          model: resolved.model,
-          generatedAt: new Date().toISOString(),
-        },
+        status: "found",
+        source: res.source,
+        device: res.device,
+        pinnedTrimId: activeTrim.id,
+        inspectionPoints: buildInspectionPoints(res.device, activeTrim),
+        kreamUrl: buildKreamSearchUrl(res.device, activeTrim),
       },
-      { status: 200, headers }
+      { status: 200, headers: PUBLIC_HEADERS }
     );
   }
 
-  const [resA, resB] = await Promise.all([
-    resolveDeviceProfile(intent.a, { regionSku }),
-    resolveDeviceProfile(intent.b, { regionSku }),
-  ]);
-
-  const { verdict, comparisonRows, powerTcoNote } = compareDevices(resA.profile, resB.profile, regionSku);
+  const [resA, resB] = await Promise.all([resolveDeviceQuery(q), resolveDeviceQuery(b)]);
+  const anyMissing = resA.status === "not_found" || resB.status === "not_found";
 
   return NextResponse.json(
     {
       mode: "compare",
-      regionSku,
-      a: {
-        device: resA.profile.device,
-        specGroups: resA.profile.specGroups,
-        refurbished: buildRefurbishedGuide(resA.profile),
-      },
-      b: {
-        device: resB.profile.device,
-        specGroups: resB.profile.specGroups,
-        refurbished: buildRefurbishedGuide(resB.profile),
-      },
-      verdict,
-      comparisonRows,
-      powerTcoNote,
-      meta: {
-        cached: resA.cached && resB.cached,
-        pipeline: [resA.pipeline, resB.pipeline],
-        model: resA.model ?? resB.model,
-        generatedAt: new Date().toISOString(),
-      },
+      status: anyMissing ? "partial_or_not_found" : "found",
+      a:
+        resA.status === "found"
+          ? {
+              status: "found",
+              source: resA.source,
+              device: resA.device,
+              pinnedTrimId: resA.pinnedTrimId,
+              inspectionPoints: buildInspectionPoints(
+                resA.device,
+                resA.device.trims.find((t) => t.id === resA.pinnedTrimId) ?? resA.device.trims[0]
+              ),
+              kreamUrl: buildKreamSearchUrl(
+                resA.device,
+                resA.device.trims.find((t) => t.id === resA.pinnedTrimId) ?? resA.device.trims[0]
+              ),
+            }
+          : resA,
+      b:
+        resB.status === "found"
+          ? {
+              status: "found",
+              source: resB.source,
+              device: resB.device,
+              pinnedTrimId: resB.pinnedTrimId,
+              inspectionPoints: buildInspectionPoints(
+                resB.device,
+                resB.device.trims.find((t) => t.id === resB.pinnedTrimId) ?? resB.device.trims[0]
+              ),
+              kreamUrl: buildKreamSearchUrl(
+                resB.device,
+                resB.device.trims.find((t) => t.id === resB.pinnedTrimId) ?? resB.device.trims[0]
+              ),
+            }
+          : resB,
     },
-    { status: 200, headers: PUBLIC_API_HEADERS }
+    { status: 200, headers: anyMissing ? NO_STORE_HEADERS : PUBLIC_HEADERS }
   );
 }

@@ -1,0 +1,358 @@
+import { MASTER_CATALOG } from "./catalog";
+import type { DeviceCategory, DeviceSpec, DeviceTrim } from "./types";
+
+export type Space3DMode = "performance" | "mobility";
+
+export interface Space3DAxes {
+  xLabel: string;
+  yLabel: string;
+  zLabel: string;
+  xUnit: string;
+  yUnit: string;
+  zUnit: string;
+}
+
+export interface Space3DNode {
+  slug: string;
+  canonicalName: string;
+  shortName: string;
+  category: DeviceCategory;
+  trimLabel: string;
+  role: "primary" | "secondary" | "peer";
+  /** Raw metric values along X, Y, Z */
+  rawX: number;
+  rawY: number;
+  rawZ: number;
+  /** Normalized cube coordinates in [-0.82, +0.82] */
+  nx: number;
+  ny: number;
+  nz: number;
+}
+
+export interface Space3DDeltaBadge {
+  axisLabel: string;
+  ratioText: string;
+  winner: "primary" | "secondary" | "tie";
+}
+
+export interface Space3DSceneData {
+  mode: Space3DMode;
+  axes: Space3DAxes;
+  nodes: Space3DNode[];
+  deltaBadge: Space3DDeltaBadge | null;
+  canUseMobilityMode: boolean;
+}
+
+export interface ProjectedPoint2D {
+  sx: number;
+  sy: number;
+  depth: number;
+}
+
+function getDomainGroup(cat: DeviceCategory): "computing" | "phone" | "tablet" | "umpc" | "gpu" {
+  if (cat === "mac" || cat === "laptop") return "computing";
+  return cat;
+}
+
+/**
+ * Unifies GPU scores into a comparable relative scale when mixing Apple Metal and 3DMark Time Spy
+ * inside the same laptop/Mac 3D space (Metal / 4.8 ≈ equivalent Time Spy Graphics order of magnitude).
+ */
+function normalizeGpuForSpace(trim: DeviceTrim, domain: ReturnType<typeof getDomainGroup>): number {
+  const raw = trim.benchmarks.gpu3dMarkOrMetal;
+  if (domain === "computing" && trim.benchmarks.gpuMetricKind === "metal") {
+    return Math.round(raw / 4.8);
+  }
+  return raw;
+}
+
+function pickDefaultTrim(device: DeviceSpec, trimId?: string | null): DeviceTrim {
+  if (trimId) {
+    const found = device.trims.find((t) => t.id === trimId);
+    if (found) return found;
+  }
+  return device.trims[0];
+}
+
+function canRenderMobility(device: DeviceSpec): boolean {
+  return (
+    device.display.brightnessNits !== null &&
+    device.battery.capacityWhOrMah !== null &&
+    device.battery.unit !== "W" &&
+    device.weightGrams > 0
+  );
+}
+
+function extractRawXYZ(
+  device: DeviceSpec,
+  trim: DeviceTrim,
+  mode: Space3DMode,
+  domain: ReturnType<typeof getDomainGroup>
+): [number, number, number] {
+  if (mode === "mobility") {
+    const nits = device.display.brightnessNits ?? 300;
+    const bat = device.battery.capacityWhOrMah ?? 50;
+    const weightG = device.weightGrams;
+    return [nits, bat, weightG];
+  }
+
+  if (domain === "gpu") {
+    return [trim.ramGb, trim.benchmarks.cbR23MultiOrGb6Multi, trim.benchmarks.gpu3dMarkOrMetal];
+  }
+
+  return [
+    trim.benchmarks.gb6Single,
+    trim.benchmarks.cbR23MultiOrGb6Multi,
+    normalizeGpuForSpace(trim, domain),
+  ];
+}
+
+function getAxesMeta(mode: Space3DMode, domain: ReturnType<typeof getDomainGroup>): Space3DAxes {
+  if (mode === "mobility") {
+    const batUnit = domain === "phone" || domain === "tablet" ? "mAh" : "Wh";
+    return {
+      xLabel: "화면 밝기",
+      yLabel: "배터리 용량",
+      zLabel: "가벼움",
+      xUnit: "nits",
+      yUnit: batUnit,
+      zUnit: "g",
+    };
+  }
+  if (domain === "gpu") {
+    return {
+      xLabel: "VRAM",
+      yLabel: "OpenCL 연산",
+      zLabel: "3DMark Time Spy",
+      xUnit: "GB",
+      yUnit: "pts",
+      zUnit: "pts",
+    };
+  }
+  if (domain === "phone" || domain === "tablet") {
+    return {
+      xLabel: "싱글코어 (GB6)",
+      yLabel: "멀티코어 (GB6)",
+      zLabel: "그래픽 (GPU)",
+      xUnit: "pts",
+      yUnit: "pts",
+      zUnit: "pts",
+    };
+  }
+  return {
+    xLabel: "싱글코어 (GB6)",
+    yLabel: "멀티코어 (CB R23)",
+    zLabel: "그래픽 (3D)",
+    xUnit: "pts",
+    yUnit: "pts",
+    zUnit: "pts",
+  };
+}
+
+function selectDomainPeers(
+  primary: DeviceSpec,
+  secondary: DeviceSpec | null,
+  mode: Space3DMode,
+  maxPeers = 13
+): DeviceSpec[] {
+  const domain = getDomainGroup(primary.category);
+  const exclude = new Set<string>([primary.slug]);
+  if (secondary) exclude.add(secondary.slug);
+
+  const candidates = MASTER_CATALOG.filter((d) => {
+    if (exclude.has(d.slug)) return false;
+    if (getDomainGroup(d.category) !== domain) return false;
+    if (mode === "mobility" && !canRenderMobility(d)) return false;
+    return true;
+  });
+
+  if (candidates.length <= maxPeers) return candidates;
+
+  // Evenly sample across performance range so the full refurbished tier spectrum is visible
+  const sorted = [...candidates].sort((a, b) => {
+    const ma = a.trims[0]?.benchmarks.cbR23MultiOrGb6Multi ?? 0;
+    const mb = b.trims[0]?.benchmarks.cbR23MultiOrGb6Multi ?? 0;
+    return ma - mb;
+  });
+
+  const picked: DeviceSpec[] = [];
+  const step = (sorted.length - 1) / (maxPeers - 1);
+  for (let i = 0; i < maxPeers; i++) {
+    const idx = Math.round(i * step);
+    const item = sorted[idx];
+    if (item && !picked.includes(item)) picked.push(item);
+  }
+  return picked;
+}
+
+function normalizeAxis(value: number, minVal: number, maxVal: number, invert = false): number {
+  const span = Math.max(maxVal - minVal, 1e-6);
+  const ratio = Math.max(0, Math.min(1, (value - minVal) / span));
+  const aligned = invert ? 1 - ratio : ratio;
+  return -0.78 + aligned * 1.56;
+}
+
+export function computeRatioBadge(
+  valA: number,
+  valB: number,
+  higherIsBetter = true
+): { winner: "primary" | "secondary" | "tie"; label: string } {
+  if (valA <= 0 || valB <= 0) return { winner: "tie", label: "—" };
+  const hi = Math.max(valA, valB);
+  const lo = Math.min(valA, valB);
+  const ratio = hi / lo;
+  if (ratio < 1.04) return { winner: "tie", label: "동급" };
+  const winner: "primary" | "secondary" = higherIsBetter
+    ? valB > valA
+      ? "secondary"
+      : "primary"
+    : valB < valA
+    ? "secondary"
+    : "primary";
+  const text = `${ratio.toFixed(ratio >= 2 ? 1 : 2).replace(/\.00?$/, "")}×`;
+  return { winner, label: text };
+}
+
+export function buildSpace3DScene(
+  primary: DeviceSpec,
+  primaryTrimId: string | null,
+  secondary: DeviceSpec | null,
+  secondaryTrimId: string | null,
+  requestedMode: Space3DMode
+): Space3DSceneData {
+  const domain = getDomainGroup(primary.category);
+  const canUseMobilityMode =
+    canRenderMobility(primary) && (!secondary || canRenderMobility(secondary));
+  const mode: Space3DMode = requestedMode === "mobility" && canUseMobilityMode ? "mobility" : "performance";
+  const axes = getAxesMeta(mode, domain);
+
+  const primaryTrim = pickDefaultTrim(primary, primaryTrimId);
+  const secondaryTrim = secondary ? pickDefaultTrim(secondary, secondaryTrimId) : null;
+  const peers = selectDomainPeers(primary, secondary, mode, 13);
+
+  const rawEntries: Array<{
+    device: DeviceSpec;
+    trim: DeviceTrim;
+    role: "primary" | "secondary" | "peer";
+    x: number;
+    y: number;
+    z: number;
+  }> = [];
+
+  const [px, py, pz] = extractRawXYZ(primary, primaryTrim, mode, domain);
+  rawEntries.push({ device: primary, trim: primaryTrim, role: "primary", x: px, y: py, z: pz });
+
+  if (secondary && secondaryTrim) {
+    const [sx, sy, sz] = extractRawXYZ(secondary, secondaryTrim, mode, domain);
+    rawEntries.push({ device: secondary, trim: secondaryTrim, role: "secondary", x: sx, y: sy, z: sz });
+  }
+
+  for (const peer of peers) {
+    const t = peer.trims[0];
+    const [rx, ry, rz] = extractRawXYZ(peer, t, mode, domain);
+    rawEntries.push({ device: peer, trim: t, role: "peer", x: rx, y: ry, z: rz });
+  }
+
+  const xs = rawEntries.map((e) => e.x);
+  const ys = rawEntries.map((e) => e.y);
+  const zs = rawEntries.map((e) => e.z);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const minZ = Math.min(...zs);
+  const maxZ = Math.max(...zs);
+
+  const invertZ = mode === "mobility"; // Lighter weight = higher Z position
+
+  const nodes: Space3DNode[] = rawEntries.map((e) => ({
+    slug: e.device.slug,
+    canonicalName: e.device.canonicalName,
+    shortName: e.device.shortName,
+    category: e.device.category,
+    trimLabel: e.trim.label,
+    role: e.role,
+    rawX: e.x,
+    rawY: e.y,
+    rawZ: e.z,
+    nx: normalizeAxis(e.x, minX, maxX, false),
+    ny: normalizeAxis(e.y, minY, maxY, false),
+    nz: normalizeAxis(e.z, minZ, maxZ, invertZ),
+  }));
+
+  let deltaBadge: Space3DDeltaBadge | null = null;
+  if (secondary && secondaryTrim) {
+    const [aX, aY, aZ] = extractRawXYZ(primary, primaryTrim, mode, domain);
+    const [bX, bY, bZ] = extractRawXYZ(secondary, secondaryTrim, mode, domain);
+    if (mode === "performance") {
+      const targetA = domain === "gpu" ? aZ : aY;
+      const targetB = domain === "gpu" ? bZ : bY;
+      const r = computeRatioBadge(targetA, targetB, true);
+      deltaBadge = {
+        axisLabel: domain === "gpu" ? "그래픽" : "멀티",
+        ratioText: r.winner === "tie" ? "동급" : `${r.winner === "secondary" ? "+" : ""}${r.label}`,
+        winner: r.winner,
+      };
+    } else {
+      const diffG = Math.round(bZ - aZ);
+      const diffWh = Math.round(bY - aY);
+      if (Math.abs(diffG) >= 40) {
+        deltaBadge = {
+          axisLabel: "무게",
+          ratioText: `${diffG > 0 ? "+" : ""}${diffG}g`,
+          winner: diffG < 0 ? "secondary" : "primary",
+        };
+      } else {
+        deltaBadge = {
+          axisLabel: "배터리",
+          ratioText: `${diffWh > 0 ? "+" : ""}${diffWh}${axes.yUnit}`,
+          winner: diffWh > 0 ? "secondary" : diffWh < 0 ? "primary" : "tie",
+        };
+      }
+    }
+  }
+
+  return {
+    mode,
+    axes,
+    nodes,
+    deltaBadge,
+    canUseMobilityMode,
+  };
+}
+
+/**
+ * Projects a normalized 3D point `[-1, 1]^3` onto 2D viewport coordinates with smooth perspective.
+ */
+export function project3DPoint(
+  x: number,
+  y: number,
+  z: number,
+  yaw: number,
+  pitch: number,
+  width: number,
+  height: number
+): ProjectedPoint2D {
+  const cosY = Math.cos(yaw);
+  const sinY = Math.sin(yaw);
+  const cosP = Math.cos(pitch);
+  const sinP = Math.sin(pitch);
+
+  // Rotate around Y (yaw)
+  const rx = x * cosY - z * sinY;
+  const rz = x * sinY + z * cosY;
+
+  // Rotate around X (pitch)
+  const ry = y * cosP - rz * sinP;
+  const depth = y * sinP + rz * cosP;
+
+  const camDist = 4.2;
+  const persp = camDist / (camDist - depth);
+  const scale = Math.min(width, height) * 0.34;
+
+  return {
+    sx: width * 0.5 + rx * scale * persp,
+    sy: height * 0.52 - ry * scale * persp,
+    depth,
+  };
+}
