@@ -9,10 +9,12 @@ const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta";
 let cachedModelCandidates: string[] | null = null;
 let preferredWorkingModel: string | null = null;
 const deadModels = new Set<string>();
+const noGroundingModels = new Set<string>();
 const rateLimitedUntil = new Map<string, number>();
 
-function isModelAvailable(model: string): boolean {
+function isModelAvailable(model: string, requireGrounding = false): boolean {
   if (deadModels.has(model)) return false;
+  if (requireGrounding && noGroundingModels.has(model)) return false;
   const until = rateLimitedUntil.get(model);
   if (until && Date.now() < until) return false;
   return true;
@@ -39,7 +41,7 @@ function parseModelVersion(name: string): number {
  */
 export async function discoverGeminiCandidates(): Promise<string[]> {
   if (cachedModelCandidates && cachedModelCandidates.length > 0) {
-    const alive = cachedModelCandidates.filter(isModelAvailable);
+    const alive = cachedModelCandidates.filter((m) => isModelAvailable(m));
     if (preferredWorkingModel && isModelAvailable(preferredWorkingModel)) {
       return [preferredWorkingModel, ...alive.filter((m) => m !== preferredWorkingModel)];
     }
@@ -220,7 +222,7 @@ export async function callGeminiGrounded(
   );
 
   for (const model of candidates.slice(0, 5)) {
-    if (!isModelAvailable(model)) continue;
+    if (!isModelAvailable(model, true)) continue;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 14000);
     try {
@@ -241,12 +243,16 @@ export async function callGeminiGrounded(
         }),
       });
 
-      if (res.status === 404 || res.status === 400) {
+      if (res.status === 404) {
         deadModels.add(model);
         continue;
       }
+      if (res.status === 400) {
+        noGroundingModels.add(model);
+        continue;
+      }
       if (res.status === 429) {
-        rateLimitedUntil.set(model, Date.now() + 60_000);
+        rateLimitedUntil.set(model, Date.now() + 20_000);
         continue;
       }
       if (res.status >= 500 || !res.ok) {
@@ -300,11 +306,11 @@ export async function callGeminiFromOpenWeb(
     query,
     categoryHint,
     regionSku,
-    `반드시 아래 제공된 Wikipedia/Wikidata 공개 텍스트에서만 스펙을 추출하세요. 텍스트에 없는 수치는 절대 추측하지 말고 value: null로 두세요.\n\n[출처 목록]\n${sourceList}\n\n[공개 텍스트]\n${openWebText}`
+    `아래 제공된 Wikipedia/Wikidata/Geekbench 공개 데이터를 최우선 근거로 활용하세요. 공개 데이터가 시리즈 개요만 포함한 경우에도 대상 모델의 공식 제원이 명확히 알려진 핵심 항목(단일 기본 CPU, GPU, RAM, 배터리 Wh/mAh, 무게, 화면 크기 및 optionCatalog)은 정확하게 채우고, 확인 불가능한 실측 수치는 추측하지 말고 value: null로 두세요.\n\n[출처 목록]\n${sourceList}\n\n[공개 텍스트]\n${openWebText}`
   );
 
-  for (const model of candidates.slice(0, 4)) {
-    if (!isModelAvailable(model)) continue;
+  for (const model of candidates.slice(0, 5)) {
+    if (!isModelAvailable(model, false)) continue;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 12000);
     try {
