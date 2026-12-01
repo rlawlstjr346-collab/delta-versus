@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   buildSpace3DScene,
+  getAlwaysVisibleLabelNodes,
   project3DPoint,
   type Space3DMode,
   type Space3DNode,
@@ -15,6 +16,13 @@ interface SpecStage3DProps {
   secondary: DeviceSpec | null;
   secondaryTrimId: string | null;
   onSelectCompareSlug: (slug: string) => void;
+}
+
+interface Rect2D {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
 }
 
 const CUBE_VERTICES: Array<[number, number, number]> = [
@@ -51,14 +59,14 @@ export function SpecStage3D({
 }: SpecStage3DProps) {
   const [mode, setMode] = useState<Space3DMode>("performance");
   const [hoveredNode, setHoveredNode] = useState<{ node: Space3DNode; sx: number; sy: number } | null>(null);
-  const [viewSize, setViewSize] = useState<{ w: number; h: number }>({ w: 680, h: 480 });
+  const [viewSize, setViewSize] = useState<{ w: number; h: number }>({ w: 880, h: 304 });
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const visibleRef = useRef(true);
 
   const yawRef = useRef(-0.62);
-  const pitchRef = useRef(0.36);
+  const pitchRef = useRef(0.35);
   const velYawRef = useRef(0);
   const velPitchRef = useRef(0);
   const draggingRef = useRef(false);
@@ -73,14 +81,17 @@ export function SpecStage3D({
     [primary, primaryTrimId, secondary, secondaryTrimId, mode]
   );
 
-  // Reset to performance mode if current device is headless (Mac mini / GPU)
+  const alwaysVisibleSlugs = useMemo(
+    () => new Set(getAlwaysVisibleLabelNodes(scene).map((n) => n.slug)),
+    [scene]
+  );
+
   useEffect(() => {
     if (!scene.canUseMobilityMode && mode === "mobility") {
       setMode("performance");
     }
   }, [scene.canUseMobilityMode, mode]);
 
-  // Responsive canvas sizing
   useEffect(() => {
     const el = containerRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -96,7 +107,6 @@ export function SpecStage3D({
     return () => ro.disconnect();
   }, []);
 
-  // Viewport visibility gating via IntersectionObserver (0% off-screen CPU)
   useEffect(() => {
     const el = containerRef.current;
     if (!el || typeof IntersectionObserver === "undefined") return;
@@ -129,15 +139,15 @@ export function SpecStage3D({
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, w, h);
 
-    // 1. Matte #FAFAFC surface
-    ctx.fillStyle = "#FAFAFC";
+    // 1. Apple Gallery #F5F5F7 matte surface
+    ctx.fillStyle = "#F5F5F7";
     ctx.fillRect(0, 0, w, h);
 
     const yaw = yawRef.current;
     const pitch = pitchRef.current;
 
     // 2. Subtle isometric floor grid (y = -0.85)
-    ctx.strokeStyle = "#ECECEF";
+    ctx.strokeStyle = "#E4E4E9";
     ctx.lineWidth = 1;
     for (let step = -0.425; step <= 0.43; step += 0.425) {
       const a1 = project3DPoint(step, -0.85, -0.85, yaw, pitch, w, h);
@@ -155,9 +165,9 @@ export function SpecStage3D({
       ctx.stroke();
     }
 
-    // 3. 1px #D4D4D8 Cube Wireframe
+    // 3. 1px #D2D2D7 Wireframe Cube
     const verts2D = CUBE_VERTICES.map(([x, y, z]) => project3DPoint(x, y, z, yaw, pitch, w, h));
-    ctx.strokeStyle = "#D4D4D8";
+    ctx.strokeStyle = "#D2D2D7";
     ctx.lineWidth = 1;
     for (const [i, j] of CUBE_EDGES) {
       ctx.beginPath();
@@ -166,15 +176,9 @@ export function SpecStage3D({
       ctx.stroke();
     }
 
-    // 4. Axis Labels at positive ends + collision rect registry
-    interface Rect2D {
-      x1: number;
-      y1: number;
-      x2: number;
-      y2: number;
-    }
+    // 4. Axis Labels at positive ends + 2D collision registry
     const placedRects: Rect2D[] = [];
-    const overlapsAny = (r: Rect2D, pad = 4): boolean =>
+    const overlapsAny = (r: Rect2D, pad = 6): boolean =>
       placedRects.some(
         (p) =>
           !(
@@ -189,8 +193,8 @@ export function SpecStage3D({
     const yEnd = project3DPoint(-0.85, 1.06, -0.85, yaw, pitch, w, h);
     const zEnd = project3DPoint(-0.85, -0.85, 1.08, yaw, pitch, w, h);
 
-    ctx.font = '600 11px "Pretendard Variable", Pretendard, -apple-system, sans-serif';
-    ctx.fillStyle = "#71717A";
+    ctx.font = '500 11px "Pretendard Variable", Pretendard, -apple-system, sans-serif';
+    ctx.fillStyle = "#86868B";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     for (const axis of [
@@ -200,12 +204,12 @@ export function SpecStage3D({
     ]) {
       const tw = ctx.measureText(axis.text).width;
       const ax = Math.max(tw / 2 + 10, Math.min(w - tw / 2 - 10, axis.pt.sx));
-      const ay = Math.max(16, Math.min(h - 14, axis.pt.sy));
+      const ay = Math.max(14, Math.min(h - 12, axis.pt.sy));
       ctx.fillText(axis.text, ax, ay);
-      placedRects.push({ x1: ax - tw / 2 - 4, y1: ay - 9, x2: ax + tw / 2 + 4, y2: ay + 9 });
+      placedRects.push({ x1: ax - tw / 2 - 4, y1: ay - 8, x2: ax + tw / 2 + 4, y2: ay + 8 });
     }
 
-    // 5. Project all nodes and sort back-to-front by depth
+    // 5. Project all nodes
     const projected = scene.nodes.map((node) => {
       const p = project3DPoint(node.nx, node.ny, node.nz, yaw, pitch, w, h);
       const floor = project3DPoint(node.nx, -0.85, node.nz, yaw, pitch, w, h);
@@ -215,12 +219,12 @@ export function SpecStage3D({
     const primaryProj = projected.find((p) => p.node.role === "primary") ?? null;
     const secondaryProj = projected.find((p) => p.node.role === "secondary") ?? null;
 
-    // 6. Drop stems for primary & secondary (ground reference)
+    // 6. Subtle vertical drop stems for primary & secondary
     for (const p of [primaryProj, secondaryProj]) {
       if (!p) continue;
       ctx.save();
       ctx.setLineDash([3, 3]);
-      ctx.strokeStyle = p.node.role === "secondary" ? "rgba(37, 99, 235, 0.35)" : "rgba(17, 17, 17, 0.28)";
+      ctx.strokeStyle = p.node.role === "secondary" ? "rgba(0, 113, 227, 0.34)" : "rgba(29, 29, 31, 0.25)";
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(p.sx, p.sy);
@@ -229,7 +233,7 @@ export function SpecStage3D({
       ctx.restore();
     }
 
-    // 7. 3D Vector Arrow (Primary -> Secondary)
+    // 7. 3D Vector Solid Line + Arrowhead (Primary -> Secondary)
     let vectorLen = 0;
     if (primaryProj && secondaryProj) {
       const dx = secondaryProj.sx - primaryProj.sx;
@@ -237,18 +241,18 @@ export function SpecStage3D({
       vectorLen = Math.hypot(dx, dy);
 
       ctx.save();
-      ctx.strokeStyle = "#2563EB";
+      ctx.strokeStyle = "#0071E3";
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(primaryProj.sx, primaryProj.sy);
       ctx.lineTo(secondaryProj.sx, secondaryProj.sy);
       ctx.stroke();
 
-      if (vectorLen > 18) {
+      if (vectorLen > 20) {
         const ang = Math.atan2(dy, dx);
         const headX = secondaryProj.sx - Math.cos(ang) * 10;
         const headY = secondaryProj.sy - Math.sin(ang) * 10;
-        ctx.fillStyle = "#2563EB";
+        ctx.fillStyle = "#0071E3";
         ctx.beginPath();
         ctx.moveTo(headX, headY);
         ctx.lineTo(headX - Math.cos(ang - 0.45) * 8, headY - Math.sin(ang - 0.45) * 8);
@@ -259,7 +263,7 @@ export function SpecStage3D({
       ctx.restore();
     }
 
-    // 8. Draw ALL Node Dots (peers first, then primary/secondary on top)
+    // 8. Draw Node Dots (Silent 4.5px #AEAEB2 peers first, then Primary #1D1D1F & Secondary #0071E3)
     const drawOrder = [...projected].sort((a, b) => {
       const rank = (r: Space3DNode["role"]) => (r === "peer" ? 0 : r === "primary" ? 1 : 2);
       return rank(a.node.role) - rank(b.node.role) || a.depth - b.depth;
@@ -270,36 +274,44 @@ export function SpecStage3D({
     for (const item of drawOrder) {
       const isPrimary = item.node.role === "primary";
       const isSecondary = item.node.role === "secondary";
-      const radius = isPrimary || isSecondary ? 7 : 4.3;
+      const isHovered = hoveredNode?.node.slug === item.node.slug;
+      const radius = isPrimary || isSecondary ? 6.8 : isHovered ? 6 : 4.5;
 
       ctx.beginPath();
       ctx.arc(item.sx, item.sy, radius, 0, Math.PI * 2);
-      ctx.fillStyle = isPrimary ? "#111111" : isSecondary ? "#2563EB" : "#94A3B8";
+      ctx.fillStyle = isPrimary
+        ? "#1D1D1F"
+        : isSecondary
+        ? "#0071E3"
+        : isHovered
+        ? "#6E6E73"
+        : "#AEAEB2";
       ctx.fill();
 
-      ctx.lineWidth = isPrimary || isSecondary ? 2 : 1;
+      ctx.lineWidth = isPrimary || isSecondary ? 2 : 1.25;
       ctx.strokeStyle = "#FFFFFF";
       ctx.stroke();
 
-      targets.push({ node: item.node, sx: item.sx, sy: item.sy, r: isPrimary || isSecondary ? 14 : 11 });
+      targets.push({ node: item.node, sx: item.sx, sy: item.sy, r: isPrimary || isSecondary ? 15 : 13 });
     }
 
-    // 9. Collision-Free Labels: Primary & Secondary Pills FIRST
+    // 9. Always-visible Floating Capsule Labels STRICTLY for Primary & Secondary (ZERO peer text labels!)
     const drawNodePill = (item: (typeof projected)[number], preferAbove: boolean) => {
+      if (!alwaysVisibleSlugs.has(item.node.slug)) return;
       const isPrimary = item.node.role === "primary";
       const text = item.node.shortName;
       ctx.font = '600 11.5px "Pretendard Variable", Pretendard, -apple-system, sans-serif';
       const tw = ctx.measureText(text).width;
-      const pillW = tw + 16;
-      const pillH = 22;
-      const yOffsets = preferAbove ? [-34, 14, -58, 38] : [14, -34, 38, -58];
+      const pillW = tw + 18;
+      const pillH = 24;
+      const yOffsets = preferAbove ? [-36, 14, -64, 40, -90, 66] : [14, -36, 40, -64, 66, -90];
 
       let chosen: Rect2D | null = null;
       for (const oy of yOffsets) {
         const px = Math.max(8, Math.min(w - pillW - 8, item.sx - pillW / 2));
         const py = Math.max(8, Math.min(h - pillH - 8, item.sy + oy));
         const cand: Rect2D = { x1: px, y1: py, x2: px + pillW, y2: py + pillH };
-        if (!overlapsAny(cand, 4)) {
+        if (!overlapsAny(cand, 6)) {
           chosen = cand;
           break;
         }
@@ -312,7 +324,7 @@ export function SpecStage3D({
       }
 
       placedRects.push(chosen);
-      ctx.fillStyle = isPrimary ? "#111111" : "#2563EB";
+      ctx.fillStyle = isPrimary ? "#1D1D1F" : "#0071E3";
       ctx.beginPath();
       ctx.roundRect(chosen.x1, chosen.y1, pillW, pillH, 999);
       ctx.fill();
@@ -332,21 +344,21 @@ export function SpecStage3D({
       drawNodePill(secondaryProj, preferAbove);
     }
 
-    // 10. Vector Delta Capsule at Midpoint (only when endpoints have >= 92px separation & zero overlap)
-    if (primaryProj && secondaryProj && scene.deltaBadge && vectorLen >= 92) {
+    // 10. Midpoint Performance Multiplier Badge (only when non-colliding & >= 88px span)
+    if (primaryProj && secondaryProj && scene.deltaBadge && vectorLen >= 88) {
       const mx = (primaryProj.sx + secondaryProj.sx) / 2;
       const my = (primaryProj.sy + secondaryProj.sy) / 2;
       const badgeText = `${scene.deltaBadge.axisLabel} ${scene.deltaBadge.ratioText}`;
-      ctx.font = '700 11px "Pretendard Variable", Pretendard, -apple-system, sans-serif';
-      const bw = ctx.measureText(badgeText).width + 14;
-      const bh = 21;
+      ctx.font = '600 11px "Pretendard Variable", Pretendard, -apple-system, sans-serif';
+      const bw = ctx.measureText(badgeText).width + 16;
+      const bh = 22;
 
       let chosen: Rect2D | null = null;
-      for (const dy of [-14, 16]) {
+      for (const dy of [0, -18, 18, -36, 36]) {
         const bx = Math.max(8, Math.min(w - bw - 8, mx - bw / 2));
         const by = Math.max(8, Math.min(h - bh - 8, my + dy - bh / 2));
         const cand: Rect2D = { x1: bx, y1: by, x2: bx + bw, y2: by + bh };
-        if (!overlapsAny(cand, 4)) {
+        if (!overlapsAny(cand, 5)) {
           chosen = cand;
           break;
         }
@@ -354,55 +366,18 @@ export function SpecStage3D({
 
       if (chosen) {
         placedRects.push(chosen);
-        ctx.fillStyle = "#FFFFFF";
-        ctx.strokeStyle = "#2563EB";
-        ctx.lineWidth = 1.25;
+        ctx.fillStyle = "rgba(255, 255, 255, 0.94)";
+        ctx.strokeStyle = "#D2D2D7";
+        ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.roundRect(chosen.x1, chosen.y1, bw, bh, 999);
         ctx.fill();
         ctx.stroke();
 
-        ctx.fillStyle = "#1D4ED8";
+        ctx.fillStyle = "#0071E3";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(badgeText, chosen.x1 + bw / 2, chosen.y1 + bh / 2 + 0.5);
-      }
-    }
-
-    // 11. Peer Mini-Labels (collision-culled; all peer dots remain clickable & hoverable)
-    const peersFrontToBack = projected
-      .filter((p) => p.node.role === "peer")
-      .sort((a, b) => b.depth - a.depth);
-
-    ctx.font = '500 10px "Pretendard Variable", Pretendard, -apple-system, sans-serif';
-    ctx.fillStyle = "#71717A";
-    ctx.textBaseline = "middle";
-
-    for (const item of peersFrontToBack) {
-      const label = item.node.shortName;
-      const tw = ctx.measureText(label).width;
-      const lh = 13;
-      const candidates: Array<{ align: CanvasTextAlign; x: number; rect: Rect2D }> = [
-        {
-          align: "left",
-          x: item.sx + 7,
-          rect: { x1: item.sx + 7, y1: item.sy - lh / 2, x2: item.sx + 7 + tw, y2: item.sy + lh / 2 },
-        },
-        {
-          align: "right",
-          x: item.sx - 7,
-          rect: { x1: item.sx - 7 - tw, y1: item.sy - lh / 2, x2: item.sx - 7, y2: item.sy + lh / 2 },
-        },
-      ];
-
-      for (const c of candidates) {
-        if (c.rect.x1 < 10 || c.rect.x2 > w - 10 || c.rect.y1 < 18 || c.rect.y2 > h - 16) continue;
-        if (!overlapsAny(c.rect, 4)) {
-          placedRects.push(c.rect);
-          ctx.textAlign = c.align;
-          ctx.fillText(label, c.x, item.sy);
-          break;
-        }
       }
     }
 
@@ -410,7 +385,7 @@ export function SpecStage3D({
     ctx.restore();
   };
 
-  // Controlled rAF loop: runs during 0.9s landing intro or active inertia, then SLEEPS completely (0% CPU)
+  // Controlled rAF loop: 850ms ease-out landing settle, then 0% idle CPU sleep
   const wakeLoop = useRef<(durationMs?: number) => void>(() => {});
   wakeLoop.current = (durationMs = 0) => {
     if (durationMs > 0) {
@@ -424,9 +399,8 @@ export function SpecStage3D({
 
       const isSettling = now < settleUntilRef.current;
       if (isSettling && !draggingRef.current) {
-        // Gentle landing drift that decelerates to full stop at 0.9s
-        const rem = Math.max(0, (settleUntilRef.current - now) / 900);
-        yawRef.current += 0.0028 * rem;
+        const rem = Math.max(0, (settleUntilRef.current - now) / 850);
+        yawRef.current += 0.0026 * rem;
       }
 
       if (!draggingRef.current && (Math.abs(velYawRef.current) > 0.00035 || Math.abs(velPitchRef.current) > 0.00035)) {
@@ -455,7 +429,6 @@ export function SpecStage3D({
     rafRef.current = window.requestAnimationFrame(tick);
   };
 
-  // Trigger 0.9s landing settle on device/mode/size change, then full rAF sleep
   useEffect(() => {
     const reducedMotion =
       typeof window !== "undefined" &&
@@ -464,7 +437,7 @@ export function SpecStage3D({
     if (reducedMotion) {
       drawFrame.current();
     } else {
-      wakeLoop.current(900);
+      wakeLoop.current(850);
     }
     return () => {
       if (rafRef.current !== null) {
@@ -474,6 +447,11 @@ export function SpecStage3D({
     };
   }, [scene, viewSize]);
 
+  // Redraw single static frame when hover target changes (no rAF loop woken)
+  useEffect(() => {
+    drawFrame.current();
+  }, [hoveredNode]);
+
   function findHitNode(clientX: number, clientY: number): { node: Space3DNode; sx: number; sy: number } | null {
     const canvas = canvasRef.current;
     if (!canvas) return null;
@@ -481,7 +459,6 @@ export function SpecStage3D({
     const x = clientX - rect.left;
     const y = clientY - rect.top;
 
-    // Reverse iterate so topmost drawn nodes get priority
     for (let i = hitTargetsRef.current.length - 1; i >= 0; i--) {
       const t = hitTargetsRef.current[i];
       if (Math.hypot(t.sx - x, t.sy - y) <= t.r) {
@@ -532,46 +509,65 @@ export function SpecStage3D({
       const hit = findHitNode(e.clientX, e.clientY);
       if (hit && hit.node.role === "peer") {
         onSelectCompareSlug(hit.node.slug);
+      } else if (hit) {
+        setHoveredNode(hit);
       }
     } else {
       wakeLoop.current(0);
     }
   }
 
+  const peerCount = scene.nodes.filter((n) => n.role === "peer").length;
+
   return (
-    <section className="v2-stage-card" aria-label="3D 체급 포지셔닝 뷰포트" data-testid="spec-stage-3d">
-      <div className="v2-stage-head">
-        <div className="v2-mode-tabs" role="tablist" aria-label="3D 공간 모드">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={scene.mode === "performance"}
-            className={`v2-chip ${scene.mode === "performance" ? "is-active" : ""}`}
-            onClick={() => setMode("performance")}
-            data-testid="stage-mode-performance"
-          >
-            연산 성능 3D
-          </button>
-          {scene.canUseMobilityMode && (
+    <section
+      className="ac-stage"
+      aria-label="3D 체급 포지셔닝"
+      data-testid="spec-stage-3d"
+      data-always-visible-labels={alwaysVisibleSlugs.size}
+    >
+      <div className="ac-stage-top">
+        <span className="ac-stage-caption">
+          {scene.axes.xLabel} · {scene.axes.yLabel} · {scene.axes.zLabel}
+          <span className="ac-stage-caption-sub"> — 드래그 회전 · 실버 도트({peerCount}) 탭하여 비교</span>
+        </span>
+
+        {scene.canUseMobilityMode ? (
+          <div className="ac-seg" role="tablist" aria-label="3D 공간 모드">
+            <span
+              className={`ac-seg-thumb ${scene.mode === "mobility" ? "is-right" : ""}`}
+              aria-hidden="true"
+            />
+            <button
+              type="button"
+              role="tab"
+              aria-selected={scene.mode === "performance"}
+              className={`ac-seg-btn ${scene.mode === "performance" ? "is-active" : ""}`}
+              onClick={() => setMode("performance")}
+              data-testid="stage-mode-performance"
+            >
+              성능 3D
+            </button>
             <button
               type="button"
               role="tab"
               aria-selected={scene.mode === "mobility"}
-              className={`v2-chip ${scene.mode === "mobility" ? "is-active" : ""}`}
+              className={`ac-seg-btn ${scene.mode === "mobility" ? "is-active" : ""}`}
               onClick={() => setMode("mobility")}
               data-testid="stage-mode-mobility"
             >
               휴대 · 화면 3D
             </button>
-          )}
-        </div>
-        <span className="v2-stage-hint">드래그 회전 · 주변 기기 클릭해 1:1 비교</span>
+          </div>
+        ) : (
+          <span className="ac-stage-mode-tag">성능 3D</span>
+        )}
       </div>
 
-      <div ref={containerRef} className="v2-canvas-wrap">
+      <div ref={containerRef} className="ac-canvas-wrap">
         <canvas
           ref={canvasRef}
-          className={`v2-canvas ${hoveredNode?.node.role === "peer" ? "is-clickable" : ""}`}
+          className={`ac-canvas ${hoveredNode?.node.role === "peer" ? "is-clickable" : ""}`}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -583,44 +579,45 @@ export function SpecStage3D({
 
         {hoveredNode && (
           <div
-            className="v2-hover-tip tabular"
+            className="ac-hover-tip tabular"
             style={{
-              left: Math.max(12, Math.min(viewSize.w - 220, hoveredNode.sx + 12)),
-              top: Math.max(12, Math.min(viewSize.h - 92, hoveredNode.sy - 14)),
+              left: Math.max(10, Math.min(viewSize.w - 230, hoveredNode.sx + 14)),
+              top: Math.max(10, Math.min(viewSize.h - 96, hoveredNode.sy - 18)),
             }}
           >
-            <div className="v2-tip-title">{hoveredNode.node.canonicalName}</div>
-            <div className="v2-tip-metrics">
-              <span>{scene.axes.xLabel}: {fmtAxisVal(hoveredNode.node.rawX, scene.axes.xUnit)}</span>
-              <span>{scene.axes.yLabel}: {fmtAxisVal(hoveredNode.node.rawY, scene.axes.yUnit)}</span>
-              <span>{scene.axes.zLabel}: {fmtAxisVal(hoveredNode.node.rawZ, scene.axes.zUnit)}</span>
+            <div className="ac-tip-title">{hoveredNode.node.canonicalName}</div>
+            <div className="ac-tip-metrics">
+              <span>{scene.axes.xLabel} {fmtAxisVal(hoveredNode.node.rawX, scene.axes.xUnit)}</span>
+              <span>{scene.axes.yLabel} {fmtAxisVal(hoveredNode.node.rawY, scene.axes.yUnit)}</span>
+              <span>{scene.axes.zLabel} {fmtAxisVal(hoveredNode.node.rawZ, scene.axes.zUnit)}</span>
             </div>
             {hoveredNode.node.role === "peer" && (
-              <div className="v2-tip-cta">클릭하여 바로 비교 →</div>
+              <div className="ac-tip-cta">클릭하여 바로 비교 ›</div>
             )}
           </div>
         )}
       </div>
 
-      <div className="v2-stage-legend">
-        <div className="v2-legend-group">
-          <span className="v2-legend-item">
-            <i className="v2-dot dot-primary" aria-hidden="true" />
+      <div className="ac-stage-foot">
+        <div className="ac-legend">
+          <span className="ac-legend-item">
+            <i className="ac-dot is-a" aria-hidden="true" />
             {primary.shortName}
           </span>
           {secondary && (
-            <span className="v2-legend-item is-secondary">
-              <i className="v2-dot dot-secondary" aria-hidden="true" />
+            <span className="ac-legend-item is-b">
+              <i className="ac-dot is-b" aria-hidden="true" />
               {secondary.shortName}
             </span>
           )}
-          <span className="v2-legend-item is-muted">
-            <i className="v2-dot dot-peer" aria-hidden="true" />
-            동급 리퍼 라인업 ({scene.nodes.filter((n) => n.role === "peer").length})
+          <span className="ac-legend-item is-peer">
+            <i className="ac-dot is-peer" aria-hidden="true" />
+            동급 기준 기기 ({peerCount})
           </span>
         </div>
+
         {scene.deltaBadge && (
-          <span className="v2-delta-pill tabular">
+          <span className="ac-stage-delta tabular">
             {scene.deltaBadge.axisLabel} {scene.deltaBadge.ratioText}
           </span>
         )}

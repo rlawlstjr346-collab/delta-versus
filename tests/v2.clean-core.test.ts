@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { GET as specV1Get, OPTIONS as specV1Options } from "@/app/api/v1/spec/route";
 import { buildInspectionPoints, MASTER_CATALOG, matchCatalogDevice } from "@/lib/catalog";
 import { resolveDeviceQuery } from "@/lib/resolver";
-import { buildSpace3DScene } from "@/lib/space3d";
+import { buildSpace3DScene, getAlwaysVisibleLabelNodes } from "@/lib/space3d";
 
 describe("DELTA. V2 클린 코어 무결성 전수 검증", () => {
   it("1) 전 카탈로그 완제품의 6대 제원 및 3축 벤치마크 누락이 0건이고, 추정 가격 문구('신품 약', '중고 약', 'S급')가 0건이다", () => {
@@ -60,7 +60,7 @@ describe("DELTA. V2 클린 코어 무결성 전수 검증", () => {
 
     expect(failures, `Catalog integrity failures:\n${failures.join("\n")}`).toEqual([]);
 
-    // Zero fabricated price text across ALL V2 source files
+    // Zero fabricated price text & zero mechanical 01/02 labels across ALL V2.1 source files
     const root = process.cwd();
     const v2Files = [
       "lib/types.ts",
@@ -73,6 +73,7 @@ describe("DELTA. V2 클린 코어 무결성 전수 검증", () => {
     for (const rel of v2Files) {
       const code = fs.readFileSync(path.join(root, rel), "utf8");
       expect(code, `${rel} must not contain estimated price text`).not.toMatch(/신품\s*약|중고\s*약|등급별\s*예상\s*시세|S급\s*\d/);
+      expect(code, `${rel} must not contain mechanical 01/02 spec row numbers`).not.toMatch(/\b01\s*프로세서|\b02\s*그래픽|내\s*기기로\s*고정|인기\s*리퍼\s*바로\s*비교/);
     }
   });
 
@@ -188,18 +189,43 @@ describe("DELTA. V2 클린 코어 무결성 전수 검증", () => {
     expect(wb).toContain("ResizeObserver");
   });
 
-  it("6) 3D 스펙 공간 엔진(space3d.ts)이 연산 성능 3D / 휴대·화면 3D 모드와 12+ 도메인 비교 기기 배치를 정확히 계산한다", () => {
+  it("6) 3D 스펙 공간 엔진(space3d.ts)은 6~8개 대표 실버 도트를 배치하고 상시 텍스트 라벨은 선택 기기(A/B)로만 제한한다", () => {
     const t480 = matchCatalogDevice("ThinkPad T480")!;
     const airM1 = matchCatalogDevice("맥북 에어 M1")!;
 
     const perfScene = buildSpace3DScene(t480.device, t480.pinnedTrimId, airM1.device, airM1.pinnedTrimId, "performance");
     expect(perfScene.mode).toBe("performance");
-    expect(perfScene.nodes.filter((n) => n.role === "peer").length).toBeGreaterThanOrEqual(10);
+    const peers = perfScene.nodes.filter((n) => n.role === "peer");
+    expect(peers.length).toBeGreaterThanOrEqual(6);
+    expect(peers.length).toBeLessThanOrEqual(8);
     expect(perfScene.deltaBadge).not.toBeNull();
+
+    // Always-visible floating pill labels MUST strictly contain ONLY primary & secondary (zero peer text labels!)
+    const alwaysLabels = getAlwaysVisibleLabelNodes(perfScene);
+    expect(alwaysLabels).toHaveLength(2);
+    expect(alwaysLabels.every((n) => n.role === "primary" || n.role === "secondary")).toBe(true);
+
+    const singleScene = buildSpace3DScene(t480.device, t480.pinnedTrimId, null, null, "performance");
+    expect(getAlwaysVisibleLabelNodes(singleScene)).toHaveLength(1);
 
     const mobScene = buildSpace3DScene(t480.device, t480.pinnedTrimId, airM1.device, airM1.pinnedTrimId, "mobility");
     expect(mobScene.mode).toBe("mobility");
     expect(mobScene.canUseMobilityMode).toBe(true);
     expect(mobScene.axes.zLabel).toBe("가벼움");
+  });
+
+  it("7) Apple Compare 980px 시트 구조(<select> 트림 드롭다운, 52px 프로스티드 스티키 바, #F5F5F7 3D 갤러리)를 코드로 검증한다", () => {
+    const root = process.cwd();
+    const css = fs.readFileSync(path.join(root, "app/globals.css"), "utf8");
+    const wb = fs.readFileSync(path.join(root, "components/RefurbWorkbench.tsx"), "utf8");
+    const stage = fs.readFileSync(path.join(root, "components/SpecStage3D.tsx"), "utf8");
+
+    expect(css).toContain("--sheet-width: 980px");
+    expect(css).toContain("height: 52px");
+    expect(css).toContain("backdrop-filter: saturate(180%) blur(20px)");
+    expect(css).toContain("--surface-gallery: #f5f5f7");
+    expect(wb).toContain("<select");
+    expect(wb).toContain("ac-sticky-bar");
+    expect(stage).toContain("getAlwaysVisibleLabelNodes");
   });
 });

@@ -153,7 +153,7 @@ function selectDomainPeers(
   primary: DeviceSpec,
   secondary: DeviceSpec | null,
   mode: Space3DMode,
-  maxPeers = 13
+  maxPeers = 8
 ): DeviceSpec[] {
   const domain = getDomainGroup(primary.category);
   const exclude = new Set<string>([primary.slug]);
@@ -228,7 +228,7 @@ export function buildSpace3DScene(
 
   const primaryTrim = pickDefaultTrim(primary, primaryTrimId);
   const secondaryTrim = secondary ? pickDefaultTrim(secondary, secondaryTrimId) : null;
-  const peers = selectDomainPeers(primary, secondary, mode, 13);
+  const peers = selectDomainPeers(primary, secondary, mode, 8);
 
   const rawEntries: Array<{
     device: DeviceSpec;
@@ -290,7 +290,7 @@ export function buildSpace3DScene(
       const r = computeRatioBadge(targetA, targetB, true);
       deltaBadge = {
         axisLabel: domain === "gpu" ? "그래픽" : "멀티",
-        ratioText: r.winner === "tie" ? "동급" : `${r.winner === "secondary" ? "+" : ""}${r.label}`,
+        ratioText: r.winner === "tie" ? "동급" : r.label,
         winner: r.winner,
       };
     } else {
@@ -355,4 +355,13 @@ export function project3DPoint(
     sy: height * 0.52 - ry * scale * persp,
     depth,
   };
+}
+
+/**
+ * Returns ONLY nodes allowed to render always-visible floating pill labels on the 3D canvas.
+ * Peer nodes render strictly as silent silver dots (#AEAEB2) with interactive hover/tap tooltips
+ * to guarantee 0% text label collisions across all viewports.
+ */
+export function getAlwaysVisibleLabelNodes(scene: Space3DSceneData): Space3DNode[] {
+  return scene.nodes.filter((n) => n.role === "primary" || n.role === "secondary");
 }
