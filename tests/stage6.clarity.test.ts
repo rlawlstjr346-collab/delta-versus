@@ -141,7 +141,6 @@ describe("6단계 화이트 카드 UI — 자동완성 · 용어 툴팁 · 일�
       "components/DeviceSearchInput.tsx",
       "components/ResultView.tsx",
       "components/TermTooltip.tsx",
-      "components/MyDeviceModal.tsx",
       "components/VideoPanel.tsx",
       "components/LiteYouTube.tsx",
       "lib/showcase.ts",

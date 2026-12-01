@@ -1,41 +1,22 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  detectClientDeviceEnv,
-  loadSavedVerifiedDevice,
-  type DetectedClientEnv,
-  type SavedVerifiedDevice,
-} from "@/lib/clientDeviceDetect";
-import { compareDevices } from "@/lib/compare";
-import { selectEcosystemPeers } from "@/lib/constellationPeers";
-import { buildInstantSingleResult } from "@/lib/customRig";
 import { parseIntent } from "@/lib/intent";
-import { buildMarketLinksForProfile } from "@/lib/markets";
+import {
+  clearPinnedMarketDevice,
+  loadPinnedMarketDevice,
+  savePinnedMarketDevice,
+  type PinnedMarketDevice,
+} from "@/lib/pinnedDevice";
 import { SHOWCASE_CARDS, SHOWCASE_TABS, type ShowcaseTabId } from "@/lib/showcase";
-import type { AnalyzeResult, ConstellationPeer, DeviceProfile, RegionSku } from "@/lib/types";
+import type { AnalyzeResult, ConstellationPeer, RegionSku } from "@/lib/types";
 import { DeviceSearchInput } from "./DeviceSearchInput";
-import { MyDeviceModal } from "./MyDeviceModal";
 import { ResultView } from "./ResultView";
 
 interface WorkbenchClientProps {
   initialPeers?: ConstellationPeer[];
   initialEmbed?: boolean;
 }
-
-const DEFAULT_CLIENT_ENV: DetectedClientEnv = {
-  os: "unknown",
-  gpu: null,
-  gpuMasked: false,
-  uaModel: null,
-  cores: null,
-  memoryGb: null,
-  statusBadge: "",
-  ctaLabel: "",
-  ctaSub: "",
-  directLaunchQuery: null,
-  liveCard: null,
-};
 
 export function WorkbenchClient({ initialEmbed = false }: WorkbenchClientProps) {
   const [inputA, setInputA] = useState("");
@@ -46,25 +27,14 @@ export function WorkbenchClient({ initialEmbed = false }: WorkbenchClientProps) 
   const [error, setError] = useState<string | null>(null);
   const [showcaseTab, setShowcaseTab] = useState<ShowcaseTabId>("all");
   const [embedMode, setEmbedMode] = useState(initialEmbed);
-
-  const [modalOpen, setModalOpen] = useState(false);
-  const [clientEnv, setClientEnv] = useState<DetectedClientEnv>(DEFAULT_CLIENT_ENV);
-  const [savedDevice, setSavedDevice] = useState<SavedVerifiedDevice | null>(null);
+  const [pinnedDevice, setPinnedDevice] = useState<PinnedMarketDevice | null>(null);
 
   const inputARef = useRef<HTMLInputElement | null>(null);
   const inputBRef = useRef<HTMLInputElement | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
-  const verifiedRigProfilesRef = useRef<Map<string, DeviceProfile>>(new Map());
 
   useEffect(() => {
-    let active = true;
-    setSavedDevice(loadSavedVerifiedDevice());
-    detectClientDeviceEnv().then((env) => {
-      if (active) setClientEnv(env);
-    });
-    return () => {
-      active = false;
-    };
+    setPinnedDevice(loadPinnedMarketDevice());
   }, []);
 
   // Post dynamic height updates to parent commerce PDP frame in embed mode
@@ -148,50 +118,7 @@ export function WorkbenchClient({ initialEmbed = false }: WorkbenchClientProps) 
         if (!res.ok) {
           throw new Error(json?.error || `기기를 불러오지 못했습니다 (${res.status})`);
         }
-        let parsed = json as AnalyzeResult;
-
-        // Preserve locally verified Custom Rig profile in Compare mode if server couldn't match an obscure local CPU string
-        if (parsed.mode === "compare") {
-          const localA =
-            parsed.meta.pipeline[0] === "unresolved"
-              ? verifiedRigProfilesRef.current.get(intent.a.trim().toLowerCase()) ?? null
-              : null;
-          const localB =
-            parsed.meta.pipeline[1] === "unresolved" && intent.b
-              ? verifiedRigProfilesRef.current.get(intent.b.trim().toLowerCase()) ?? null
-              : null;
-          if (localA || localB) {
-            const nextA = localA ?? parsed.a;
-            const nextB = localB ?? parsed.b;
-            const cmp = compareDevices(nextA, nextB, region);
-            parsed = {
-              ...parsed,
-              a: nextA,
-              b: nextB,
-              verdict: cmp.verdict,
-              comparisonRows: cmp.comparisonRows,
-              powerTcoNote: cmp.powerTcoNote,
-              marketLinks: {
-                a: localA ? buildMarketLinksForProfile(nextA, nextA.device.name, region) : parsed.marketLinks.a,
-                b: localB ? buildMarketLinksForProfile(nextB, nextB.device.name, region) : parsed.marketLinks.b,
-              },
-              peers: selectEcosystemPeers(nextA, nextB, 16),
-              meta: {
-                ...parsed.meta,
-                pipeline: [
-                  localA ? "seed" : parsed.meta.pipeline[0],
-                  localB ? "seed" : parsed.meta.pipeline[1],
-                ],
-              },
-            };
-          }
-        } else if (parsed.meta.pipeline[0] === "unresolved") {
-          const localSingle = verifiedRigProfilesRef.current.get(intent.a.trim().toLowerCase()) ?? null;
-          if (localSingle) {
-            parsed = buildInstantSingleResult(localSingle, region);
-          }
-        }
-
+        const parsed = json as AnalyzeResult;
         setResult(parsed);
         if (parsed.mode === "compare") {
           setInputA(parsed.a.device.name);
@@ -280,6 +207,16 @@ export function WorkbenchClient({ initialEmbed = false }: WorkbenchClientProps) 
     }
   }
 
+  function handlePinDevice(device: PinnedMarketDevice) {
+    savePinnedMarketDevice(device);
+    setPinnedDevice(device);
+  }
+
+  function handleUnpinDevice() {
+    clearPinnedMarketDevice();
+    setPinnedDevice(null);
+  }
+
   const filteredShowcase = useMemo(() => {
     if (showcaseTab === "all") return SHOWCASE_CARDS;
     return SHOWCASE_CARDS.filter((c) => c.tab === showcaseTab);
@@ -288,9 +225,17 @@ export function WorkbenchClient({ initialEmbed = false }: WorkbenchClientProps) 
   const isCompareDraft = inputB.trim().length > 0 || /\s+vs\.?\s+/i.test(inputA);
   const submitLabel = isCompareDraft ? "비교하기" : "스펙 보기";
 
+  const canQuickCompareWithPinned = Boolean(
+    pinnedDevice &&
+      result &&
+      result.mode === "single" &&
+      result.meta.pipeline[0] !== "unresolved" &&
+      result.device.name.toLowerCase() !== pinnedDevice.name.toLowerCase()
+  );
+
   return (
     <div ref={shellRef} className={`page-shell ${embedMode ? "is-embed" : ""}`} data-embed={embedMode ? "true" : "false"}>
-      {/* Slim 56px Solid #FFFFFF Top Header (Hidden in /embed PDP widget mode) */}
+      {/* Slim 56px Solid #FFFFFF Top Header (Pure & Empty on Right unless a Verified Market Device is Pinned) */}
       {!embedMode && (
         <header className="site-header">
           <div className="site-wrap site-header-inner">
@@ -303,16 +248,39 @@ export function WorkbenchClient({ initialEmbed = false }: WorkbenchClientProps) 
               DELTA<span className="site-brand-dot">.</span>
             </button>
 
-            <button
-              type="button"
-              className={`header-verify-btn ${savedDevice ? "has-saved" : ""}`}
-              onClick={() => setModalOpen(true)}
-              title={savedDevice ? `저장된 내 기기: ${savedDevice.displayName}` : "내 PC·노트북 스펙 검증"}
-              data-testid="open-my-device-modal"
-            >
-              {savedDevice && <span className="header-verify-dot" aria-hidden="true" />}
-              <span>내 기기 스펙 검증</span>
-            </button>
+            {pinnedDevice && (
+              <div className="header-pin-capsule" data-testid="pinned-header-capsule">
+                <button
+                  type="button"
+                  className="header-pin-label"
+                  onClick={() => runAnalyze(pinnedDevice.name, "", regionSku)}
+                  title={`고정된 내 기준 기기: ${pinnedDevice.name}${pinnedDevice.optionSummary ? ` (${pinnedDevice.optionSummary})` : ""}`}
+                >
+                  <span className="header-pin-dot" aria-hidden="true" />
+                  <span>내 기기: {pinnedDevice.shortLabel}</span>
+                </button>
+                {canQuickCompareWithPinned && result && result.mode === "single" && (
+                  <button
+                    type="button"
+                    className="header-pin-compare-btn"
+                    onClick={() => runAnalyze(pinnedDevice.name, result.device.name, regionSku)}
+                    data-testid="header-quick-compare-btn"
+                  >
+                    1:1 비교
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="header-pin-clear-btn"
+                  onClick={handleUnpinDevice}
+                  aria-label="내 기준 기기 해제"
+                  title="내 기준 기기 해제"
+                  data-testid="header-unpin-btn"
+                >
+                  ×
+                </button>
+              </div>
+            )}
           </div>
         </header>
       )}
@@ -344,12 +312,12 @@ export function WorkbenchClient({ initialEmbed = false }: WorkbenchClientProps) 
            ==================================================================== */}
         {!result && !loading && !embedMode && (
           <div className="site-wrap home-sheet">
-            {/* Compact Centered Apple Compare 2-Column Selector (No Giant Banner Copy) */}
+            {/* Compact Centered Apple Compare 2-Column Selector */}
             <section className="home-selector-section" aria-label="기기 비교 검색">
               <div className="home-selector-head">
                 <h1 className="home-title">기기 스펙 비교</h1>
                 <p className="home-meta">
-                  Mac · Windows 노트북·PC부품 · 스마트폰 · 태블릿 · UMPC
+                  Mac · Windows 노트북 · 스마트폰 · 태블릿 · UMPC · 정식 단품 GPU·CPU
                 </p>
               </div>
 
@@ -370,13 +338,14 @@ export function WorkbenchClient({ initialEmbed = false }: WorkbenchClientProps) 
                       testId="input-a"
                       inputRef={inputARef}
                     />
-                    {savedDevice && (
+                    {pinnedDevice && (
                       <button
                         type="button"
                         className="saved-quick-link"
-                        onClick={() => setInputA(savedDevice.displayName)}
+                        onClick={() => setInputA(pinnedDevice.name)}
+                        data-testid="home-pinned-quick-link"
                       >
-                        내 기기 입력: {savedDevice.displayName}
+                        내 기준 기기 입력: {pinnedDevice.name}
                       </button>
                     )}
                   </div>
@@ -477,8 +446,10 @@ export function WorkbenchClient({ initialEmbed = false }: WorkbenchClientProps) 
           <ResultView
             result={result}
             regionSku={regionSku}
-            savedDevice={savedDevice}
+            pinnedDevice={pinnedDevice}
             embedMode={embedMode}
+            onPinDevice={handlePinDevice}
+            onUnpinDevice={handleUnpinDevice}
             onRegionChange={handleRegionChange}
             onSelectSingle={(name) => runAnalyze(name, "", regionSku)}
             onCompareWith={(a, b) => runAnalyze(a, b, regionSku)}
@@ -490,38 +461,6 @@ export function WorkbenchClient({ initialEmbed = false }: WorkbenchClientProps) 
           />
         )}
       </main>
-
-      <MyDeviceModal
-        open={modalOpen}
-        clientEnv={clientEnv}
-        savedDevice={savedDevice}
-        targetSlot="A"
-        onClose={() => setModalOpen(false)}
-        onApply={(name, _target, instantProfile) => {
-          setInputA(name);
-          setError(null);
-          if (instantProfile) {
-            verifiedRigProfilesRef.current.set(name.trim().toLowerCase(), instantProfile);
-            verifiedRigProfilesRef.current.set(instantProfile.device.name.trim().toLowerCase(), instantProfile);
-          }
-
-          if (result && result.mode === "compare") {
-            runAnalyze(name, result.b.device.name, regionSku);
-          } else if (inputB.trim()) {
-            runAnalyze(name, inputB, regionSku);
-          } else if (instantProfile) {
-            // 0ms instant landing directly into Slot A — zero LLM latency!
-            const instantResult = buildInstantSingleResult(instantProfile, regionSku);
-            setInputA(instantProfile.device.name);
-            setInputB("");
-            setResult(instantResult);
-            syncUrl(instantProfile.device.name, "", regionSku, false);
-          } else {
-            runAnalyze(name, "", regionSku);
-          }
-        }}
-        onSavedDeviceChange={setSavedDevice}
-      />
     </div>
   );
 }

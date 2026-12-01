@@ -2196,6 +2196,113 @@ a:focus-visible {
   color: var(--ink-black);
 }
 
+/* ============================================================================
+   PINNED MARKET DEVICE CAPSULE & SLIM TOGGLE PILL (STAGE 14)
+   ============================================================================ */
+.header-pin-capsule {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 6px 0 11px;
+  border-radius: 9999px;
+  border: 1px solid var(--rule-strong);
+  background: #ffffff;
+  max-width: min(62vw, 340px);
+}
+
+.header-pin-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.header-pin-label:hover {
+  color: var(--ink-black);
+}
+
+.header-pin-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent-blue);
+  flex-shrink: 0;
+}
+
+.header-pin-compare-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 9999px;
+  background: var(--ink-black);
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: opacity 0.16s ease;
+}
+
+.header-pin-compare-btn:hover {
+  opacity: 0.86;
+}
+
+.header-pin-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 15px;
+  line-height: 1;
+}
+
+.header-pin-clear-btn:hover {
+  background: var(--bg-active-soft);
+  color: var(--ink-black);
+}
+
+.ac-pin-toggle {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  border: 1px solid var(--rule-strong);
+  background: #ffffff;
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease;
+}
+
+.ac-pin-toggle:hover {
+  border-color: var(--ink-black);
+  color: var(--ink-black);
+}
+
+.ac-pin-toggle.is-pinned {
+  border-color: var(--ink-black);
+  background: var(--ink-black);
+  color: #ffffff;
+}
+
 @media (max-width: 768px) {
   .ac-single-top-grid,
   .ac-single-grid-3,

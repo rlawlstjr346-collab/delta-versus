@@ -19,6 +19,7 @@ export interface IdentityConstraints {
   contradictionCodes: string[];
   isStandaloneComponentQuery: boolean;
   isCustomComboQuery: boolean;
+  isNonStandardCustomPc: boolean;
 }
 
 export interface OntologyValidationResult {
@@ -239,8 +240,13 @@ export function extractIdentityConstraints(rawQuery: string): IdentityConstraint
   }
 
   const isCustomComboQuery = !oemBrand && ((hasPlus && (hasCpuBrand || hasGpuBrand)) || (hasCpuBrand && hasGpuBrand));
+  const hasCustomPcWrapper =
+    /\b(?:pc|desktop|custom\s*pc|custom\s*rig)\b|조립\s*pc|조립컴|조립\s*본체|본체|데스크톱|컴퓨터/i.test(cleaned);
+  const isNonStandardCustomPc =
+    !oemBrand &&
+    (isCustomComboQuery || (hasCustomPcWrapper && (hasCpuBrand || hasGpuBrand || Boolean(siliconBrand))));
   const expectedBrand = oemBrand ?? (isCustomComboQuery ? null : siliconBrand);
-  const isStandaloneComponentQuery = !oemBrand && !isCustomComboQuery && Boolean(siliconBrand);
+  const isStandaloneComponentQuery = !oemBrand && !isNonStandardCustomPc && Boolean(siliconBrand);
 
   let expectedFamily: string | null = null;
   for (const [family, re] of FAMILY_RULES) {
@@ -394,6 +400,7 @@ export function extractIdentityConstraints(rawQuery: string): IdentityConstraint
     contradictionCodes,
     isStandaloneComponentQuery,
     isCustomComboQuery,
+    isNonStandardCustomPc,
   };
 }
 
@@ -907,6 +914,49 @@ export function buildUnresolvedSuggestions(
     target.push({ ...item, name: cleanName });
   };
 
+  // 0. For non-standard custom PC queries (e.g., "RTX 4070 Ti PC", "7800X3D 조립컴"),
+  // surface verified real retail standalone components found inside the query + equivalent official prebuilts!
+  if (constraints.isNonStandardCustomPc) {
+    const { cpuOrSoc, gpu } = detectSiliconEntries(constraints.rawQuery);
+    if (gpu) {
+      const gpuCorpus = `${gpu.name} ${gpu.aliases.join(" ")}`;
+      const gpuMatches =
+        constraints.expectedGenTokens.length === 0 ||
+        constraints.expectedGenTokens.some((tok) => matchesExpectedGenToken(gpuCorpus, tok));
+      if (gpuMatches) {
+        pushUnique(sameFamily, {
+          name: gpu.name,
+          label: gpu.name,
+          kind: "same_family",
+          reason: "정식 출시 리테일 단품 그래픽카드",
+        });
+      }
+    }
+    if (cpuOrSoc) {
+      const cpuCorpus = `${cpuOrSoc.name} ${cpuOrSoc.aliases.join(" ")}`;
+      const cpuMatches =
+        constraints.expectedGenTokens.length === 0 ||
+        constraints.expectedGenTokens.some((tok) => matchesExpectedGenToken(cpuCorpus, tok));
+      if (cpuMatches) {
+        pushUnique(sameFamily, {
+          name: cpuOrSoc.name,
+          label: cpuOrSoc.name,
+          kind: "same_family",
+          reason: "정식 출시 리테일 단품 프로세서",
+        });
+      }
+    }
+    // Equivalent official prebuilt desktops/workstations alongside the retail component(s)
+    for (const prebuilt of [
+      "Apple Mac Studio (M4 Max)",
+      "Apple Mac mini (M4, 2024)",
+      "Apple MacBook Pro 16 (M4 Pro, 2024)",
+      "Lenovo ThinkPad P16v Gen 2",
+    ]) {
+      pushUnique(sameFamily, { name: prebuilt, label: prebuilt, kind: "closest" });
+    }
+  }
+
   // 1. Curated same-family verified released models first (guaranteed real & clickable)
   if (constraints.expectedFamily && FAMILY_VERIFIED_MODELS[constraints.expectedFamily]) {
     for (const modelName of FAMILY_VERIFIED_MODELS[constraints.expectedFamily]) {
@@ -971,6 +1021,9 @@ export function buildUnresolvedReason(
 ): string {
   if (constraints.hasBrandContradiction && constraints.contradictionReason) {
     return constraints.contradictionReason;
+  }
+  if (constraints.isNonStandardCustomPc && !officialSummary) {
+    return "단일 제조사의 정식 출시 모델명이 없는 조립 PC 구성입니다. 아래 정식 리테일 단품 부품 또는 동급 정식 출시 완제품으로 정확한 공인 스펙을 확인해 보세요.";
   }
   if (officialSummary && officialSummary.trim().length >= 8) {
     return officialSummary.trim();

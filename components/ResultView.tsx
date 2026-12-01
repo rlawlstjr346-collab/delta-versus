@@ -3,10 +3,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { detectSiliconEntries } from "@/lib/benchmarks/siliconDb";
 import { isChinaDomestic } from "@/lib/category";
-import type { SavedVerifiedDevice } from "@/lib/clientDeviceDetect";
 import { compareDevices } from "@/lib/compare";
 import { makeShortDeviceLabel } from "@/lib/constellation";
 import { isVerifiedAppleSiliconProfile } from "@/lib/entityGate";
+import { createPinnedMarketDevice, type PinnedMarketDevice } from "@/lib/pinnedDevice";
 import {
   buildRefurbishedGuide,
   partitionCompareAccordionSpecs,
@@ -41,8 +41,10 @@ import { WhiteBenchmarkCube } from "./WhiteBenchmarkCube";
 interface ResultViewProps {
   result: AnalyzeResult;
   regionSku: RegionSku;
-  savedDevice?: SavedVerifiedDevice | null;
+  pinnedDevice?: PinnedMarketDevice | null;
   embedMode?: boolean;
+  onPinDevice?: (device: PinnedMarketDevice) => void;
+  onUnpinDevice?: () => void;
   onRegionChange: (region: RegionSku) => void;
   onSelectSingle: (deviceName: string) => void;
   onCompareWith: (deviceA: string, deviceB: string) => void;
@@ -336,7 +338,7 @@ function RefurbishedColumn({ guide, slotTag, compact = false }: RefurbishedColum
         {guide.tradeIn && (
           <div className="ac-refurb-tradein tabular" data-testid={`refurb-tradein-${slotTag}`}>
             <div className="ac-tradein-top">
-              <span className="ac-tradein-label">내 기기 처분 시 예상 기변 추가금</span>
+              <span className="ac-tradein-label">{guide.tradeIn.myDeviceName} 처분 시 예상 기변 추가금</span>
               <strong className="ac-tradein-val">{guide.tradeIn.deltaText}</strong>
             </div>
             <div className="ac-sub-line">{guide.tradeIn.detailText}</div>
@@ -373,6 +375,9 @@ interface UniversalOptionColumnProps {
   selectedGpuId: string | null;
   selectedSkuId: string | null;
   isHeadingPrimary?: boolean;
+  embedMode?: boolean;
+  isPinned?: boolean;
+  onTogglePin?: (summaryLine: string) => void;
   onSelectModelTrim: (query: string) => void;
   onSelectCpu: (cpuId: string) => void;
   onSelectGpu: (gpuId: string) => void;
@@ -387,6 +392,9 @@ function UniversalOptionColumn({
   selectedGpuId,
   selectedSkuId,
   isHeadingPrimary = false,
+  embedMode = false,
+  isPinned = false,
+  onTogglePin,
   onSelectModelTrim,
   onSelectCpu,
   onSelectGpu,
@@ -437,6 +445,17 @@ function UniversalOptionColumn({
             <span className="ac-pin-badge tabular" data-testid={`spec-pin-badge-${slotTone}`}>
               {pinLabel} 고정
             </span>
+          )}
+          {!embedMode && onTogglePin && (
+            <button
+              type="button"
+              className={`ac-pin-toggle ${isPinned ? "is-pinned" : ""}`}
+              onClick={() => onTogglePin(summaryLine)}
+              aria-pressed={isPinned}
+              data-testid={`pin-device-btn-${slotTone}`}
+            >
+              {isPinned ? "✓ 내 기준 기기 · 해제" : "내 기기로 고정"}
+            </button>
           )}
         </div>
         {summaryLine && (
@@ -557,8 +576,10 @@ interface BenchmarkRowSpec {
 export function ResultView({
   result,
   regionSku,
-  savedDevice = null,
+  pinnedDevice = null,
   embedMode = false,
+  onPinDevice,
+  onUnpinDevice,
   onRegionChange,
   onSelectSingle,
   onCompareWith,
@@ -845,12 +866,28 @@ export function ResultView({
     hasBatteryRow || hasValidSpec(weightA) || hasValidSpec(weightB) || hasValidSpec(powerA) || hasValidSpec(powerB)
   );
 
-  // 5. Refurbished & Used Market Guide (live-recomputed on CPU/GPU/RAM switch + Trade-in delta)
-  const refurbA = useMemo(() => buildRefurbishedGuide(profileA, savedDevice), [profileA, savedDevice]);
+  // 5. Refurbished & Used Market Guide (live-recomputed on CPU/GPU/RAM switch + zero-error pinned trade-in delta)
+  const refurbA = useMemo(() => buildRefurbishedGuide(profileA, pinnedDevice), [profileA, pinnedDevice]);
   const refurbB = useMemo(
-    () => (profileB ? buildRefurbishedGuide(profileB, savedDevice) : null),
-    [profileB, savedDevice]
+    () => (profileB ? buildRefurbishedGuide(profileB, pinnedDevice) : null),
+    [profileB, pinnedDevice]
   );
+
+  const isPinnedA = Boolean(
+    pinnedDevice && pinnedDevice.name.toLowerCase() === profileA.device.name.toLowerCase()
+  );
+  const isPinnedB = Boolean(
+    pinnedDevice && profileB && pinnedDevice.name.toLowerCase() === profileB.device.name.toLowerCase()
+  );
+
+  function handleTogglePin(targetProfile: DeviceProfile, targetRefurb: RefurbishedGuide, currentlyPinned: boolean, summaryLine: string) {
+    if (currentlyPinned) {
+      onUnpinDevice?.();
+      return;
+    }
+    const pinned = createPinnedMarketDevice(targetProfile, targetRefurb, summaryLine);
+    onPinDevice?.(pinned);
+  }
 
   // 6. Strictly Disjoint Accordion Tables (ZERO duplicate spec keys between Table 1 and Table 2)
   const singlePartition = useMemo(
@@ -1086,6 +1123,13 @@ export function ResultView({
               selectedGpuId={gpuIdA}
               selectedSkuId={skuIdA}
               isHeadingPrimary
+              embedMode={embedMode}
+              isPinned={isPinnedA}
+              onTogglePin={
+                onPinDevice
+                  ? (summary) => handleTogglePin(profileA, refurbA, isPinnedA, summary)
+                  : undefined
+              }
               onSelectModelTrim={(q) => {
                 if (profileB) onCompareWith(q, profileB.device.name);
                 else onSelectSingle(q);
@@ -1095,7 +1139,7 @@ export function ResultView({
               onSelectSku={setSkuIdA}
             />
 
-            {isCompare && profileB && variantB ? (
+            {isCompare && profileB && variantB && refurbB ? (
               <UniversalOptionColumn
                 slotTone="b"
                 profile={profileB}
@@ -1103,6 +1147,13 @@ export function ResultView({
                 selectedCpuId={cpuIdB}
                 selectedGpuId={gpuIdB}
                 selectedSkuId={skuIdB}
+                embedMode={embedMode}
+                isPinned={isPinnedB}
+                onTogglePin={
+                  onPinDevice
+                    ? (summary) => handleTogglePin(profileB, refurbB, isPinnedB, summary)
+                    : undefined
+                }
                 onSelectModelTrim={(q) => onCompareWith(profileA.device.name, q)}
                 onSelectCpu={setCpuIdB}
                 onSelectGpu={setGpuIdB}

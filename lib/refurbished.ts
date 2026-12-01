@@ -3,8 +3,15 @@ import { isChinaDomestic } from "./category";
 import type { SavedVerifiedDevice } from "./clientDeviceDetect";
 import { parsePriceManwon } from "./constellation";
 import { isVerifiedAppleProfile } from "./entityGate";
+import type { PinnedMarketDevice } from "./pinnedDevice";
 import { inferRamMetadata } from "./specPinning";
 import type { CategoryKey, ComparisonRow, DeviceProfile, SpecGroup, SpecItem } from "./types";
+
+export type TradeInSourceDevice = PinnedMarketDevice | SavedVerifiedDevice;
+
+function isPinnedMarketDevice(d: TradeInSourceDevice): d is PinnedMarketDevice {
+  return "usedManwon" in d && typeof d.usedManwon === "number" && "name" in d;
+}
 
 export interface RefurbGradeBand {
   grade: "S급" | "A급" | "B급";
@@ -301,7 +308,7 @@ function buildDomainCheckpoints(profile: DeviceProfile): RefurbCheckItem[] {
  */
 export function buildRefurbishedGuide(
   profile: DeviceProfile,
-  savedDevice: SavedVerifiedDevice | null = null
+  pinnedOrSaved: TradeInSourceDevice | null = null
 ): RefurbishedGuide {
   const parsedNew = parsePriceManwon(profile.device.priceBands);
   const baseNewManwon = parsedNew && parsedNew >= 15 ? parsedNew : fallbackBaseNewManwon(profile);
@@ -348,26 +355,36 @@ export function buildRefurbishedGuide(
   ];
 
   let tradeIn: TradeInEstimate | null = null;
-  if (savedDevice) {
-    const myUsedManwon = estimateSavedDeviceUsedManwon(savedDevice);
-    if (myUsedManwon !== null) {
-      const targetUsedManwon = Math.round((aLow + aHigh) / 2);
-      const deltaManwon = targetUsedManwon - myUsedManwon;
-      const absDelta = Math.abs(deltaManwon).toLocaleString("ko-KR");
-      const deltaText =
-        Math.abs(deltaManwon) <= 5
-          ? "추가금 거의 없음 (±5만원 이내)"
-          : deltaManwon > 0
-          ? `예상 추가금 약 +${absDelta}만원`
-          : `예상 차액 약 -${absDelta}만원 (여유)`;
-      tradeIn = {
-        myDeviceName: savedDevice.displayName,
-        myUsedManwon,
-        targetUsedManwon,
-        deltaManwon,
-        deltaText,
-        detailText: `내 기기(${savedDevice.displayName}) 예상 매각가 약 ${myUsedManwon.toLocaleString("ko-KR")}만원 차감 · 대상 A급 시세(약 ${targetUsedManwon.toLocaleString("ko-KR")}만원) 기준`,
-      };
+  if (pinnedOrSaved) {
+    const isPinned = isPinnedMarketDevice(pinnedOrSaved);
+    const myDeviceName = isPinned ? pinnedOrSaved.name : pinnedOrSaved.displayName;
+    const isSameDevice = myDeviceName.trim().toLowerCase() === profile.device.name.trim().toLowerCase();
+
+    if (!isSameDevice) {
+      const myUsedManwon = isPinned
+        ? pinnedOrSaved.usedManwon
+        : estimateSavedDeviceUsedManwon(pinnedOrSaved);
+
+      if (myUsedManwon !== null && myUsedManwon > 0) {
+        const targetUsedManwon = Math.round((aLow + aHigh) / 2);
+        const deltaManwon = targetUsedManwon - myUsedManwon;
+        const absDelta = Math.abs(deltaManwon).toLocaleString("ko-KR");
+        const deltaText =
+          Math.abs(deltaManwon) <= 5
+            ? "추가금 거의 없음 (±5만원 이내)"
+            : deltaManwon > 0
+            ? `예상 추가금 약 +${absDelta}만원`
+            : `예상 차액 약 -${absDelta}만원 (여유)`;
+        const optSuffix = isPinned && pinnedOrSaved.optionSummary ? ` (${pinnedOrSaved.optionSummary})` : "";
+        tradeIn = {
+          myDeviceName,
+          myUsedManwon,
+          targetUsedManwon,
+          deltaManwon,
+          deltaText,
+          detailText: `${myDeviceName}${optSuffix} 예상 매각가 약 ${myUsedManwon.toLocaleString("ko-KR")}만원 차감 · 대상 A급 시세(약 ${targetUsedManwon.toLocaleString("ko-KR")}만원) 기준`,
+        };
+      }
     }
   }
 

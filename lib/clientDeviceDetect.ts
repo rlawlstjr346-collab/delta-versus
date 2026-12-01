@@ -1,5 +1,47 @@
 import { detectSiliconEntries } from "./benchmarks/siliconDb";
-import { cleanWebglRenderer, isMaskedOrGenericGpu } from "./parseMyDevice";
+
+const MASKED_OR_GENERIC_GPU_PATTERNS: RegExp[] = [
+  /,\s*or similar\b/i,
+  /(?:^|:\s*)Apple GPU(?=$|[,)])/i,
+  /SwiftShader|llvmpipe|softpipe|Lavapipe|Software\s*Rasterizer|Software\s*Renderer|Microsoft\s*Basic\s*Render|Subzero|Parallels|VMware|VirtualBox|Virtio/i,
+  /^(?:NVIDIA|AMD|ATI|Intel|Mesa)\b[^0-9]*$/i,
+];
+
+function isMaskedOrGenericGpu(raw?: string | null): boolean {
+  if (!raw) return true;
+  const text = raw.trim();
+  if (!text) return true;
+  return MASKED_OR_GENERIC_GPU_PATTERNS.some((re) => re.test(text));
+}
+
+function cleanWebglRenderer(raw?: string | null): string | null {
+  if (!raw) return null;
+  const text = raw.trim();
+  if (!text || isMaskedOrGenericGpu(text)) return null;
+
+  const metalMatch = text.match(/ANGLE\s+Metal\s+Renderer:\s*([^,)]+)/i);
+  if (metalMatch) {
+    const metalName = metalMatch[1].trim();
+    return isMaskedOrGenericGpu(metalName) ? null : metalName;
+  }
+
+  const angleMatch = text.match(/^ANGLE\s*\(([^,]+),\s*(.+)\)$/i);
+  let inner = angleMatch ? angleMatch[2] : text;
+  inner = inner
+    .replace(/,\s*(?:D3D\d+|Direct3D\d*|OpenGL.*|Vulkan.*|Metal.*|Unspecified Version)$/i, "")
+    .replace(/\(\s*0x[0-9a-f]+\s*\)/gi, "")
+    .replace(/\bDirect3D\d+[\s\S]*$/i, "")
+    .replace(/\bD3D\d+[\s\S]*$/i, "")
+    .replace(/\bOpenGL[\s\S]*$/i, "")
+    .replace(/\bVulkan[\s\S]*$/i, "")
+    .replace(/\bvs_\d+_\d+[\s\S]*$/i, "")
+    .replace(/\/PCIe\/SSE2$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (!inner || isMaskedOrGenericGpu(inner)) return null;
+  return inner;
+}
 
 export type ClientOsKind = "macos" | "windows" | "linux" | "android" | "ios" | "unknown";
 

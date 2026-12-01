@@ -109,7 +109,6 @@ describe("8단계 Apple 공식 비교 시트 1:1 이식 — 5대 성능 기기�
       "components/WorkbenchClient.tsx",
       "components/ResultView.tsx",
       "components/WhiteBenchmarkCube.tsx",
-      "components/MyDeviceModal.tsx",
       "components/DeviceSearchInput.tsx",
     ]) {
       const content = fs.readFileSync(path.join(root, rel), "utf8");

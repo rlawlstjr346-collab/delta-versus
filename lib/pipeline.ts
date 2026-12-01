@@ -2,7 +2,6 @@ import { getGenerationsForDevice, resolveDeviceAlias } from "./aliasResolver";
 import {
   buildStandaloneSiliconProfile,
   enrichProfileWithSilicon,
-  findAndBuildSiliconComboProfile,
   findStandaloneSiliconEntry,
 } from "./benchmarks/siliconDb";
 import {
@@ -15,7 +14,6 @@ import {
   setEdgeCached,
 } from "./cache";
 import { CATEGORY_LABEL, detectCategory, isChinaDomestic } from "./category";
-import { extractRamGbFromQuery, tryBuildVerifiedCustomRig } from "./customRig";
 import {
   buildUnresolvedReason,
   buildUnresolvedSuggestions,
@@ -255,37 +253,27 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
 
   const finalizeProfile = (baseProfile: DeviceProfile): DeviceProfile => {
     const withRegion = addRegionDefaultCheckpoints(structuredClone(baseProfile), regionSku);
-    if (pinned) return applySpecPinToProfile(withRegion, pin);
-    // For "+" custom PC combos where parseQueryWithSpecPin preserves rawQuery, honor explicit RAM GB (e.g. "Ryzen 5 7500F + RTX 4070 Ti 32GB")
-    if (/\+/.test(cleaned)) {
-      const explicitComboRam = extractRamGbFromQuery(cleaned);
-      if (explicitComboRam !== null) {
-        return applySpecPinToProfile(withRegion, {
-          rawQuery: cleaned,
-          baseQuery: cleaned,
-          ramGb: explicitComboRam,
-        });
-      }
-    }
-    return withRegion;
+    return pinned ? applySpecPinToProfile(withRegion, pin) : withRegion;
   };
 
-  // 0. Track B — Deterministic Verified Custom Rig Synthesis (0ms, bypasses stale D1 LLM snapshots & OEM gate)
-  // Handles "[Real CPU] + [Real GPU] (RAM)", "[Real GPU/CPU] PC / 데스크톱 / 조립PC / 본체"
-  // while strictly blocking OEM prebuilt queries and fake/unreleased SKUs (e.g. "RTX 9090 PC").
-  const customRigEarly = tryBuildVerifiedCustomRig(cleaned) ?? tryBuildVerifiedCustomRig(canonicalName);
-  if (customRigEarly && !findSeedProfile(canonicalName) && !findSeedProfile(cleaned)) {
-    const sanitized = attachGenerations(customRigEarly.profile, alias.generations);
-    const check = validateHardwareOntology(sanitized, rawConstraints);
-    if (check.valid) {
-      return {
-        profile: addRegionDefaultCheckpoints(structuredClone(sanitized), regionSku),
-        pipeline: "seed",
-        model: null,
-        cached: false,
-        notes: [...notes, customRigEarly.note],
-      };
-    }
+  // Stage 1b — Non-Standard Custom PC Gate (Market-Devices & Official Retail Components Only)
+  // Queries like "RTX 4070 Ti PC" or "7800X3D 조립컴" without a single OEM model name are NEVER fabricated;
+  // return honest unresolved with 1-click official retail component & equivalent prebuilt suggestions.
+  const matchedSeedEarly = findSeedProfile(canonicalName) ?? findSeedProfile(lookupQuery) ?? findSeedProfile(cleaned);
+  if (rawConstraints.isNonStandardCustomPc && !matchedSeedEarly) {
+    const unresolved = buildUnresolvedProfile(cleaned, rawConstraints, {
+      status: "nonexistent_or_contradictory",
+      violationCodes: ["NON_STANDARD_CUSTOM_PC"],
+    });
+    return {
+      profile: unresolved,
+      pipeline: "unresolved",
+      model: null,
+      cached: false,
+      notes: [
+        "정식 출시 완제품·리테일 단품 전용 정책: 비표준 조립 PC 구성은 임의 합성하지 않고 정식 단품/완제품으로 안내",
+      ],
+    };
   }
 
   // 1. 4-Tier Read-Through Cache (v2 prefix) — Re-verified through Hardware Ontology Gate on read!
@@ -315,7 +303,7 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
   }
 
   // 2. Layer 1 — Verified Master Device Index & Silicon Benchmark DB
-  const seed = findSeedProfile(canonicalName) ?? findSeedProfile(lookupQuery) ?? findSeedProfile(cleaned);
+  const seed = matchedSeedEarly;
   if (seed) {
     let sanitized = sanitizeDeviceProfile(seed, seed.device.name);
     if (seed.device.aliases) sanitized.device.aliases = seed.device.aliases;
@@ -365,60 +353,6 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
         pipeline: "seed",
         model: null,
         notes: [...notes, `1계층 단품 실리콘 승격: ${standaloneSilicon.name} (${standaloneSilicon.arch})`],
-      };
-      void cacheIfQualified(cacheKey, envelope, constraints);
-      return {
-        profile: finalizeProfile(sanitized),
-        pipeline: "seed",
-        model: null,
-        cached: false,
-        notes: envelope.notes,
-      };
-    }
-  }
-
-  // 2c. Track B — Verified Custom Rig / Desktop Component Synthesis (0ms, zero Gemini OEM gate)
-  // Handles "[Real CPU] + [Real GPU] (RAM)", "[Real GPU/CPU] PC / 데스크톱 / 조립PC / 본체"
-  // while strictly blocking OEM prebuilt queries and fake/unreleased SKUs (e.g. "RTX 9090 PC").
-  const customRig = tryBuildVerifiedCustomRig(cleaned) ?? tryBuildVerifiedCustomRig(canonicalName);
-  if (customRig) {
-    const sanitized = attachGenerations(customRig.profile, alias.generations);
-    const check = validateHardwareOntology(sanitized, rawConstraints);
-    if (check.valid) {
-      const envelope: CachedProfileEnvelope = {
-        profile: sanitized,
-        pipeline: "seed",
-        model: null,
-        notes: [...notes, customRig.note],
-      };
-      void cacheIfQualified(cacheKey, envelope, rawConstraints);
-      return {
-        profile: addRegionDefaultCheckpoints(structuredClone(sanitized), regionSku),
-        pipeline: "seed",
-        model: null,
-        cached: false,
-        notes: envelope.notes,
-      };
-    }
-  }
-
-  // 2d. Layer 1c — Legacy Custom PC CPU + GPU Combo Promotion fallback
-  const comboProfile = findAndBuildSiliconComboProfile(canonicalName) ?? findAndBuildSiliconComboProfile(lookupQuery);
-  if (comboProfile) {
-    const sanitized = attachGenerations(sanitizeDeviceProfile(comboProfile, comboProfile.device.name), alias.generations);
-    const check = validateHardwareOntology(sanitized, constraints);
-    if (check.valid) {
-      sanitized.resolution = {
-        status: "verified_released",
-        rawQuery: cleaned,
-        reason: "검증 실리콘 부품 조합 확인",
-        suggestions: [],
-      };
-      const envelope: CachedProfileEnvelope = {
-        profile: sanitized,
-        pipeline: "seed",
-        model: null,
-        notes: [...notes, `1계층 조립 PC 부품 결합 승격: ${comboProfile.device.name}`],
       };
       void cacheIfQualified(cacheKey, envelope, constraints);
       return {
