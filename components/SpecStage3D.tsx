@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   buildSpace3DScene,
   getAlwaysVisibleLabelNodes,
+  getLandmarkPeerSlugs,
   project3DPoint,
   type Space3DMode,
   type Space3DNode,
@@ -25,15 +26,27 @@ interface Rect2D {
   y2: number;
 }
 
+const DEFAULT_YAW = -0.62;
+const DEFAULT_PITCH = 0.4;
+const MIN_PITCH = 0.1;
+const MAX_PITCH = 0.92;
+const FRICTION = 0.88;
+const STOP_EPSILON = 0.0003;
+
+function clampPitch(p: number): number {
+  return Math.max(MIN_PITCH, Math.min(MAX_PITCH, p));
+}
+
+// Unit cube vertices in [0, 1]^3 pivoted around (0.5, 0.5, 0.5) inside project3DPoint
 const CUBE_VERTICES: Array<[number, number, number]> = [
-  [-0.85, -0.85, -0.85],
-  [0.85, -0.85, -0.85],
-  [0.85, 0.85, -0.85],
-  [-0.85, 0.85, -0.85],
-  [-0.85, -0.85, 0.85],
-  [0.85, -0.85, 0.85],
-  [0.85, 0.85, 0.85],
-  [-0.85, 0.85, 0.85],
+  [0, 0, 0],
+  [1, 0, 0],
+  [1, 1, 0],
+  [0, 1, 0],
+  [0, 0, 1],
+  [1, 0, 1],
+  [1, 1, 1],
+  [0, 1, 1],
 ];
 
 const CUBE_EDGES: Array<[number, number]> = [
@@ -59,16 +72,17 @@ export function SpecStage3D({
 }: SpecStage3DProps) {
   const [mode, setMode] = useState<Space3DMode>("performance");
   const [hoveredNode, setHoveredNode] = useState<{ node: Space3DNode; sx: number; sy: number } | null>(null);
-  const [viewSize, setViewSize] = useState<{ w: number; h: number }>({ w: 880, h: 304 });
+  const [viewSize, setViewSize] = useState<{ w: number; h: number }>({ w: 896, h: 330 });
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const visibleRef = useRef(true);
 
-  const yawRef = useRef(-0.62);
-  const pitchRef = useRef(0.35);
+  const yawRef = useRef(DEFAULT_YAW);
+  const pitchRef = useRef(DEFAULT_PITCH);
   const velYawRef = useRef(0);
   const velPitchRef = useRef(0);
+  const resettingRef = useRef(false);
   const draggingRef = useRef(false);
   const movedDuringDragRef = useRef(false);
   const lastPointerRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
@@ -85,6 +99,8 @@ export function SpecStage3D({
     () => new Set(getAlwaysVisibleLabelNodes(scene).map((n) => n.slug)),
     [scene]
   );
+
+  const landmarkSlugs = useMemo(() => getLandmarkPeerSlugs(scene), [scene]);
 
   useEffect(() => {
     if (!scene.canUseMobilityMode && mode === "mobility") {
@@ -135,6 +151,19 @@ export function SpecStage3D({
       canvas.height = Math.round(h * dpr);
     }
 
+    const yaw = yawRef.current;
+    const pitch = pitchRef.current;
+
+    // Expose live turntable telemetry on canvas dataset (zero React re-renders)
+    const centerPt = project3DPoint(0.5, 0.5, 0.5, yaw, pitch, w, h);
+    const pillarBot = project3DPoint(0, 0, 0, yaw, pitch, w, h);
+    const pillarTop = project3DPoint(0, 1, 0, yaw, pitch, w, h);
+    canvas.dataset.yaw = yaw.toFixed(3);
+    canvas.dataset.pitch = pitch.toFixed(3);
+    canvas.dataset.centerX = String(Math.round(centerPt.sx));
+    canvas.dataset.centerY = String(Math.round(centerPt.sy));
+    canvas.dataset.pillarTiltDx = String(Math.round(Math.abs(pillarTop.sx - pillarBot.sx)));
+
     ctx.save();
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, w, h);
@@ -143,29 +172,26 @@ export function SpecStage3D({
     ctx.fillStyle = "#F5F5F7";
     ctx.fillRect(0, 0, w, h);
 
-    const yaw = yawRef.current;
-    const pitch = pitchRef.current;
-
-    // 2. Subtle isometric floor grid (y = -0.85)
+    // 2. Subtle isometric floor grid at y = 0
     ctx.strokeStyle = "#E4E4E9";
     ctx.lineWidth = 1;
-    for (let step = -0.425; step <= 0.43; step += 0.425) {
-      const a1 = project3DPoint(step, -0.85, -0.85, yaw, pitch, w, h);
-      const a2 = project3DPoint(step, -0.85, 0.85, yaw, pitch, w, h);
+    for (const step of [0.25, 0.5, 0.75]) {
+      const a1 = project3DPoint(step, 0, 0, yaw, pitch, w, h);
+      const a2 = project3DPoint(step, 0, 1, yaw, pitch, w, h);
       ctx.beginPath();
       ctx.moveTo(a1.sx, a1.sy);
       ctx.lineTo(a2.sx, a2.sy);
       ctx.stroke();
 
-      const b1 = project3DPoint(-0.85, -0.85, step, yaw, pitch, w, h);
-      const b2 = project3DPoint(0.85, -0.85, step, yaw, pitch, w, h);
+      const b1 = project3DPoint(0, 0, step, yaw, pitch, w, h);
+      const b2 = project3DPoint(1, 0, step, yaw, pitch, w, h);
       ctx.beginPath();
       ctx.moveTo(b1.sx, b1.sy);
       ctx.lineTo(b2.sx, b2.sy);
       ctx.stroke();
     }
 
-    // 3. 1px #D2D2D7 Wireframe Cube
+    // 3. 1px #D2D2D7 Wireframe Cube in [0, 1]^3
     const verts2D = CUBE_VERTICES.map(([x, y, z]) => project3DPoint(x, y, z, yaw, pitch, w, h));
     ctx.strokeStyle = "#D2D2D7";
     ctx.lineWidth = 1;
@@ -189,9 +215,9 @@ export function SpecStage3D({
           )
       );
 
-    const xEnd = project3DPoint(1.06, -0.85, -0.85, yaw, pitch, w, h);
-    const yEnd = project3DPoint(-0.85, 1.06, -0.85, yaw, pitch, w, h);
-    const zEnd = project3DPoint(-0.85, -0.85, 1.08, yaw, pitch, w, h);
+    const xEnd = project3DPoint(1.12, 0, 0, yaw, pitch, w, h);
+    const yEnd = project3DPoint(0, 1.12, 0, yaw, pitch, w, h);
+    const zEnd = project3DPoint(0, 0, 1.12, yaw, pitch, w, h);
 
     ctx.font = '500 11px "Pretendard Variable", Pretendard, -apple-system, sans-serif';
     ctx.fillStyle = "#86868B";
@@ -212,14 +238,14 @@ export function SpecStage3D({
     // 5. Project all nodes
     const projected = scene.nodes.map((node) => {
       const p = project3DPoint(node.nx, node.ny, node.nz, yaw, pitch, w, h);
-      const floor = project3DPoint(node.nx, -0.85, node.nz, yaw, pitch, w, h);
+      const floor = project3DPoint(node.nx, 0, node.nz, yaw, pitch, w, h);
       return { node, ...p, floor };
     });
 
     const primaryProj = projected.find((p) => p.node.role === "primary") ?? null;
     const secondaryProj = projected.find((p) => p.node.role === "secondary") ?? null;
 
-    // 6. Subtle vertical drop stems for primary & secondary
+    // 6. Subtle vertical drop stems to y = 0 floor
     for (const p of [primaryProj, secondaryProj]) {
       if (!p) continue;
       ctx.save();
@@ -263,7 +289,7 @@ export function SpecStage3D({
       ctx.restore();
     }
 
-    // 8. Draw Node Dots (Silent 4.5px #AEAEB2 peers first, then Primary #1D1D1F & Secondary #0071E3)
+    // 8. Draw Node Dots (4.5px #AEAEB2 peers first, then Primary #1D1D1F & Secondary #0071E3)
     const drawOrder = [...projected].sort((a, b) => {
       const rank = (r: Space3DNode["role"]) => (r === "peer" ? 0 : r === "primary" ? 1 : 2);
       return rank(a.node.role) - rank(b.node.role) || a.depth - b.depth;
@@ -295,7 +321,7 @@ export function SpecStage3D({
       targets.push({ node: item.node, sx: item.sx, sy: item.sy, r: isPrimary || isSecondary ? 15 : 13 });
     }
 
-    // 9. Always-visible Floating Capsule Labels STRICTLY for Primary & Secondary (ZERO peer text labels!)
+    // 9. Floating Capsule Labels for Primary (#1D1D1F) & Secondary (#0071E3) with collision-avoidance offsets
     const drawNodePill = (item: (typeof projected)[number], preferAbove: boolean) => {
       if (!alwaysVisibleSlugs.has(item.node.slug)) return;
       const isPrimary = item.node.role === "primary";
@@ -304,16 +330,21 @@ export function SpecStage3D({
       const tw = ctx.measureText(text).width;
       const pillW = tw + 18;
       const pillH = 24;
-      const yOffsets = preferAbove ? [-36, 14, -64, 40, -90, 66] : [14, -36, 40, -64, 66, -90];
+      const yOffsets = preferAbove
+        ? [-36, 14, -62, 38, -86, 62]
+        : [14, -36, 38, -62, 62, -86];
+      const xShifts = [0, -28, 28, -56, 56];
 
       let chosen: Rect2D | null = null;
-      for (const oy of yOffsets) {
-        const px = Math.max(8, Math.min(w - pillW - 8, item.sx - pillW / 2));
-        const py = Math.max(8, Math.min(h - pillH - 8, item.sy + oy));
-        const cand: Rect2D = { x1: px, y1: py, x2: px + pillW, y2: py + pillH };
-        if (!overlapsAny(cand, 6)) {
-          chosen = cand;
-          break;
+      outer: for (const oy of yOffsets) {
+        for (const ox of xShifts) {
+          const px = Math.max(8, Math.min(w - pillW - 8, item.sx - pillW / 2 + ox));
+          const py = Math.max(8, Math.min(h - pillH - 8, item.sy + oy));
+          const cand: Rect2D = { x1: px, y1: py, x2: px + pillW, y2: py + pillH };
+          if (!overlapsAny(cand, 5)) {
+            chosen = cand;
+            break outer;
+          }
         }
       }
       if (!chosen) {
@@ -344,7 +375,7 @@ export function SpecStage3D({
       drawNodePill(secondaryProj, preferAbove);
     }
 
-    // 10. Midpoint Performance Multiplier Badge (only when non-colliding & >= 88px span)
+    // 10. Midpoint Performance Multiplier Badge (when non-colliding & >= 88px span)
     if (primaryProj && secondaryProj && scene.deltaBadge && vectorLen >= 88) {
       const mx = (primaryProj.sx + secondaryProj.sx) / 2;
       const my = (primaryProj.sy + secondaryProj.sy) / 2;
@@ -381,11 +412,43 @@ export function SpecStage3D({
       }
     }
 
+    // 11. Subtle #86868B 11px Landmark Captions ONLY for Highest & Lowest Peers (max 2)
+    ctx.font = '500 11px "Pretendard Variable", Pretendard, -apple-system, sans-serif';
+    ctx.fillStyle = "#86868B";
+    ctx.textBaseline = "middle";
+    for (const item of projected) {
+      if (item.node.role !== "peer" || !landmarkSlugs.has(item.node.slug)) continue;
+      const label = item.node.shortName;
+      const tw = ctx.measureText(label).width;
+      const lh = 14;
+      const cands: Array<{ align: CanvasTextAlign; x: number; rect: Rect2D }> = [
+        {
+          align: "left",
+          x: item.sx + 8,
+          rect: { x1: item.sx + 8, y1: item.sy - lh / 2, x2: item.sx + 8 + tw, y2: item.sy + lh / 2 },
+        },
+        {
+          align: "right",
+          x: item.sx - 8,
+          rect: { x1: item.sx - 8 - tw, y1: item.sy - lh / 2, x2: item.sx - 8, y2: item.sy + lh / 2 },
+        },
+      ];
+      for (const c of cands) {
+        if (c.rect.x1 < 8 || c.rect.x2 > w - 8 || c.rect.y1 < 16 || c.rect.y2 > h - 14) continue;
+        if (!overlapsAny(c.rect, 5)) {
+          placedRects.push(c.rect);
+          ctx.textAlign = c.align;
+          ctx.fillText(label, c.x, item.sy);
+          break;
+        }
+      }
+    }
+
     hitTargetsRef.current = targets;
     ctx.restore();
   };
 
-  // Controlled rAF loop: 850ms ease-out landing settle, then 0% idle CPU sleep
+  // Controlled rAF loop: 850ms settle, short inertia (friction 0.88), smooth reset, then 0% idle CPU sleep
   const wakeLoop = useRef<(durationMs?: number) => void>(() => {});
   wakeLoop.current = (durationMs = 0) => {
     if (durationMs > 0) {
@@ -398,28 +461,50 @@ export function SpecStage3D({
       if (!visibleRef.current) return;
 
       const isSettling = now < settleUntilRef.current;
-      if (isSettling && !draggingRef.current) {
-        const rem = Math.max(0, (settleUntilRef.current - now) / 850);
-        yawRef.current += 0.0026 * rem;
-      }
 
-      if (!draggingRef.current && (Math.abs(velYawRef.current) > 0.00035 || Math.abs(velPitchRef.current) > 0.00035)) {
-        yawRef.current += velYawRef.current;
-        pitchRef.current = Math.max(-0.95, Math.min(1.05, pitchRef.current + velPitchRef.current));
-        velYawRef.current *= 0.88;
-        velPitchRef.current *= 0.88;
-      } else if (!draggingRef.current) {
-        velYawRef.current = 0;
-        velPitchRef.current = 0;
+      if (resettingRef.current && !draggingRef.current) {
+        // Normalize shortest angular delta back to DEFAULT_YAW
+        let dyaw = DEFAULT_YAW - yawRef.current;
+        while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+        while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+        const dpitch = DEFAULT_PITCH - pitchRef.current;
+
+        yawRef.current += dyaw * 0.2;
+        pitchRef.current = clampPitch(pitchRef.current + dpitch * 0.2);
+
+        if (Math.abs(dyaw) < 0.002 && Math.abs(dpitch) < 0.002) {
+          yawRef.current = DEFAULT_YAW;
+          pitchRef.current = DEFAULT_PITCH;
+          resettingRef.current = false;
+        }
+      } else {
+        if (isSettling && !draggingRef.current) {
+          const rem = Math.max(0, (settleUntilRef.current - now) / 850);
+          yawRef.current += 0.0024 * rem;
+        }
+
+        if (
+          !draggingRef.current &&
+          (Math.abs(velYawRef.current) >= STOP_EPSILON || Math.abs(velPitchRef.current) >= STOP_EPSILON)
+        ) {
+          yawRef.current += velYawRef.current;
+          pitchRef.current = clampPitch(pitchRef.current + velPitchRef.current);
+          velYawRef.current *= FRICTION;
+          velPitchRef.current *= FRICTION;
+        } else if (!draggingRef.current) {
+          velYawRef.current = 0;
+          velPitchRef.current = 0;
+        }
       }
 
       drawFrame.current();
 
       const keepRunning =
         draggingRef.current ||
+        resettingRef.current ||
         now < settleUntilRef.current ||
-        Math.abs(velYawRef.current) > 0.00035 ||
-        Math.abs(velPitchRef.current) > 0.00035;
+        Math.abs(velYawRef.current) >= STOP_EPSILON ||
+        Math.abs(velPitchRef.current) >= STOP_EPSILON;
 
       if (keepRunning) {
         rafRef.current = window.requestAnimationFrame(tick);
@@ -428,6 +513,14 @@ export function SpecStage3D({
 
     rafRef.current = window.requestAnimationFrame(tick);
   };
+
+  function resetViewSmooth() {
+    velYawRef.current = 0;
+    velPitchRef.current = 0;
+    settleUntilRef.current = 0;
+    resettingRef.current = true;
+    wakeLoop.current(0);
+  }
 
   useEffect(() => {
     const reducedMotion =
@@ -447,7 +540,6 @@ export function SpecStage3D({
     };
   }, [scene, viewSize]);
 
-  // Redraw single static frame when hover target changes (no rAF loop woken)
   useEffect(() => {
     drawFrame.current();
   }, [hoveredNode]);
@@ -470,6 +562,8 @@ export function SpecStage3D({
 
   function handlePointerDown(e: React.PointerEvent<HTMLCanvasElement>) {
     draggingRef.current = true;
+    resettingRef.current = false;
+    settleUntilRef.current = 0;
     movedDuringDragRef.current = false;
     lastPointerRef.current = { x: e.clientX, y: e.clientY };
     velYawRef.current = 0;
@@ -487,10 +581,13 @@ export function SpecStage3D({
         setHoveredNode(null);
       }
       lastPointerRef.current = { x: e.clientX, y: e.clientY };
-      yawRef.current += dx * 0.008;
-      pitchRef.current = Math.max(-0.95, Math.min(1.05, pitchRef.current + dy * 0.008));
-      velYawRef.current = dx * 0.004;
-      velPitchRef.current = dy * 0.004;
+      // Natural 1:1 turntable orbit: drag right -> front turns right; drag down -> elevate top-down pitch
+      const dYaw = dx * 0.0075;
+      const dPitch = dy * 0.006;
+      yawRef.current += dYaw;
+      pitchRef.current = clampPitch(pitchRef.current + dPitch);
+      velYawRef.current = dYaw * 0.55;
+      velPitchRef.current = dPitch * 0.55;
       drawFrame.current();
       return;
     }
@@ -529,48 +626,61 @@ export function SpecStage3D({
       <div className="ac-stage-top">
         <span className="ac-stage-caption">
           {scene.axes.xLabel} · {scene.axes.yLabel} · {scene.axes.zLabel}
-          <span className="ac-stage-caption-sub"> — 드래그 회전 · 실버 도트({peerCount}) 탭하여 비교</span>
+          <span className="ac-stage-caption-sub"> — 드래그 회전 · 더블클릭 시점 복귀</span>
         </span>
 
-        {scene.canUseMobilityMode ? (
-          <div className="ac-seg" role="tablist" aria-label="3D 공간 모드">
-            <span
-              className={`ac-seg-thumb ${scene.mode === "mobility" ? "is-right" : ""}`}
-              aria-hidden="true"
-            />
-            <button
-              type="button"
-              role="tab"
-              aria-selected={scene.mode === "performance"}
-              className={`ac-seg-btn ${scene.mode === "performance" ? "is-active" : ""}`}
-              onClick={() => setMode("performance")}
-              data-testid="stage-mode-performance"
-            >
-              성능 3D
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={scene.mode === "mobility"}
-              className={`ac-seg-btn ${scene.mode === "mobility" ? "is-active" : ""}`}
-              onClick={() => setMode("mobility")}
-              data-testid="stage-mode-mobility"
-            >
-              휴대 · 화면 3D
-            </button>
-          </div>
-        ) : (
-          <span className="ac-stage-mode-tag">성능 3D</span>
-        )}
+        <div className="ac-stage-actions">
+          <button
+            type="button"
+            className="ac-stage-reset"
+            onClick={resetViewSmooth}
+            data-testid="stage-reset-view"
+          >
+            시점 초기화
+          </button>
+
+          {scene.canUseMobilityMode ? (
+            <div className="ac-seg" role="tablist" aria-label="3D 공간 모드">
+              <span
+                className={`ac-seg-thumb ${scene.mode === "mobility" ? "is-right" : ""}`}
+                aria-hidden="true"
+              />
+              <button
+                type="button"
+                role="tab"
+                aria-selected={scene.mode === "performance"}
+                className={`ac-seg-btn ${scene.mode === "performance" ? "is-active" : ""}`}
+                onClick={() => setMode("performance")}
+                data-testid="stage-mode-performance"
+              >
+                성능 3D
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={scene.mode === "mobility"}
+                className={`ac-seg-btn ${scene.mode === "mobility" ? "is-active" : ""}`}
+                onClick={() => setMode("mobility")}
+                data-testid="stage-mode-mobility"
+              >
+                휴대 · 화면 3D
+              </button>
+            </div>
+          ) : (
+            <span className="ac-stage-mode-tag">성능 3D</span>
+          )}
+        </div>
       </div>
 
       <div ref={containerRef} className="ac-canvas-wrap">
         <canvas
           ref={canvasRef}
           className={`ac-canvas ${hoveredNode?.node.role === "peer" ? "is-clickable" : ""}`}
+          data-testid="stage-canvas"
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onDoubleClick={resetViewSmooth}
           onPointerLeave={() => {
             draggingRef.current = false;
             setHoveredNode(null);

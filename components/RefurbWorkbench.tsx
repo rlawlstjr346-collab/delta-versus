@@ -6,6 +6,8 @@ import {
   buildInspectionPoints,
   buildKreamSearchUrl,
   getCatalogDeviceBySlug,
+  getCategoryBenchmarkCeilings,
+  getDefaultComparePeer,
   inspectQueryIdentity,
   matchCatalogDevice,
   searchCatalogAutocomplete,
@@ -174,11 +176,64 @@ function fmtGpuMetricCaption(trim: DeviceTrim): string {
     : "3DMark Time Spy 그래픽";
 }
 
-function calibratedGpuScore(trim: DeviceTrim, other: DeviceTrim | null): number {
-  if (other && trim.benchmarks.gpuMetricKind === "metal" && other.benchmarks.gpuMetricKind === "timespy") {
+function calibratedGpuForCategory(trim: DeviceTrim, category: DeviceSpec["category"]): number {
+  if ((category === "mac" || category === "laptop") && trim.benchmarks.gpuMetricKind === "metal") {
     return Math.round(trim.benchmarks.gpu3dMarkOrMetal / 4.8);
   }
   return trim.benchmarks.gpu3dMarkOrMetal;
+}
+
+function fmtPanelGamutLine(device: DeviceSpec): string {
+  const d = device.display;
+  if (!d.panelType) return "외장 디스플레이 규격에 따름";
+  const parts = [d.panelType, d.refreshHz ? `${d.refreshHz}Hz` : null];
+  if (d.panelType === "Mini-LED") {
+    parts.push("P3 광색역 · 10억 색상");
+  } else if (d.panelType === "OLED") {
+    parts.push("DCI-P3 100% 광색역");
+  } else if (device.brand === "Apple") {
+    parts.push("P3 광색역 · True Tone");
+  } else if (/p14s|p16v|x1-carbon|gram|zenbook|zephyrus/i.test(device.slug)) {
+    parts.push("sRGB 100% (상위 옵션 DCI-P3)");
+  } else {
+    parts.push("sRGB 표준 색역 (패널 옵션별 상이)");
+  }
+  return parts.filter(Boolean).join(" · ");
+}
+
+function fmtPortsSummary(device: DeviceSpec): string {
+  const slug = device.slug;
+  if (device.category === "gpu") {
+    return /rtx-50/i.test(slug)
+      ? "PCIe 5.0 ×16 · DisplayPort 2.1b × 3 · HDMI 2.1b"
+      : "PCIe 4.0 ×16 · DisplayPort 1.4a × 3 · HDMI 2.1a";
+  }
+  if (device.category === "phone") {
+    if (/iphone-1[234]/i.test(slug)) return "Lightning 단자 · MagSafe 무선 충전 · 5G";
+    if (/iphone-1[56]-pro/i.test(slug)) return "USB-C (USB 3 최대 10Gb/s) · MagSafe · Wi-Fi 6E/7";
+    if (/iphone-1[56]/i.test(slug)) return "USB-C (USB 2) · MagSafe · 5G";
+    return "USB-C (USB 3.2 Gen 1) · DeX 출력 · 5G / Wi-Fi 6E~7";
+  }
+  if (device.category === "tablet") {
+    if (/ipad-pro/i.test(slug)) return "Thunderbolt / USB 4 · 스마트 커넥터 · Wi-Fi 6E";
+    if (/ipad/i.test(slug)) return "USB-C (최대 10Gb/s) · 자석 펜슬 부착";
+    return "USB-C (DisplayPort 출력) · microSD 슬롯 · POGO 핀";
+  }
+  if (device.category === "umpc") {
+    if (/ally-x|legion-go|claw/i.test(slug)) return "USB4 / Thunderbolt 4 × 2 · microSD · 3.5mm 오디오";
+    return "USB-C (DP Alt Mode) · microSD 슬롯 · 3.5mm 오디오";
+  }
+  if (/macbook-air-13-m1/i.test(slug)) return "Thunderbolt / USB 4 × 2 · 3.5mm 오디오 잭";
+  if (/macbook-air/i.test(slug)) return "MagSafe 3 · Thunderbolt / USB 4 × 2 · 3.5mm 오디오 잭";
+  if (/macbook-pro/i.test(slug)) return "Thunderbolt 4/5 × 3 · HDMI 2.1 · SDXC · MagSafe 3 · 3.5mm";
+  if (/mac-mini/i.test(slug)) return "Thunderbolt 4/5 · USB-C · HDMI · 기가비트 이더넷 · 3.5mm";
+  if (/mac-studio/i.test(slug)) return "Thunderbolt 4/5 × 4~6 · USB-A × 2 · HDMI · 10Gb 이더넷 · SDXC";
+  if (/thinkpad-t480/i.test(slug)) return "Thunderbolt 3 · USB-C · USB-A × 2 · HDMI · RJ-45 LAN · SD";
+  if (/thinkpad-p14s|thinkpad-p16v|thinkpad-t14/i.test(slug)) {
+    return "Thunderbolt 4 × 2 · USB-A × 2 · HDMI 2.1 · RJ-45 LAN · 3.5mm";
+  }
+  if (/thinkpad-x1/i.test(slug)) return "Thunderbolt 4 × 2 · USB-A × 2 · HDMI 2.1 · 3.5mm";
+  return "Thunderbolt 4 / USB4 × 2 · USB-A · HDMI 2.1 · 3.5mm 오디오";
 }
 
 interface AutocompleteInputProps {
@@ -452,7 +507,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
   }, []);
 
   const runLookup = useCallback(
-    async (rawA: string, rawB: string, opts: { skipPush?: boolean } = {}) => {
+    async (rawA: string, rawB: string, opts: { skipPush?: boolean; allowSolo?: boolean } = {}) => {
       const qA = rawA.trim();
       const qB = rawB.trim();
       if (!qA && !qB) return;
@@ -466,7 +521,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
       setAddBInput("");
       if (!opts.skipPush) syncUrl(finalA, finalB, false);
 
-      // 0ms instant catalog hit
+      // 0ms instant catalog hit (auto-pair same-category peer when entering with single `?q=`)
       const hitA = matchCatalogDevice(finalA);
       const hitB = finalB ? matchCatalogDevice(finalB) : null;
       if (hitA && (!finalB || hitB)) {
@@ -478,6 +533,16 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
           setStateB({ status: "found", source: "catalog", device: hitB.device, pinnedTrimId: hitB.pinnedTrimId });
           setTrimIdB(hitB.pinnedTrimId);
           setHomeInputB(hitB.device.canonicalName);
+        } else if (!opts.allowSolo) {
+          const autoPeer = getDefaultComparePeer(hitA.device);
+          setStateB({
+            status: "found",
+            source: "catalog",
+            device: autoPeer,
+            pinnedTrimId: autoPeer.trims[0].id,
+          });
+          setTrimIdB(autoPeer.trims[0].id);
+          setHomeInputB(autoPeer.canonicalName);
         } else {
           setStateB(null);
           setTrimIdB("");
@@ -498,11 +563,25 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
           setTrimIdA(resA.pinnedTrimId);
           setHomeInputA(resA.device.canonicalName);
         }
-        setStateB(resB);
-        if (resB && resB.status === "found") {
-          setTrimIdB(resB.pinnedTrimId);
-          setHomeInputB(resB.device.canonicalName);
-        } else if (!resB) {
+
+        if (resB) {
+          setStateB(resB);
+          if (resB.status === "found") {
+            setTrimIdB(resB.pinnedTrimId);
+            setHomeInputB(resB.device.canonicalName);
+          }
+        } else if (!opts.allowSolo && resA.status === "found") {
+          const autoPeer = getDefaultComparePeer(resA.device);
+          setStateB({
+            status: "found",
+            source: "catalog",
+            device: autoPeer,
+            pinnedTrimId: autoPeer.trims[0].id,
+          });
+          setTrimIdB(autoPeer.trims[0].id);
+          setHomeInputB(autoPeer.canonicalName);
+        } else {
+          setStateB(null);
           setTrimIdB("");
           setHomeInputB("");
         }
@@ -571,26 +650,27 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
   }, [trimA, trimB]);
 
   const gpuRatio = useMemo(() => {
-    if (!trimA || !trimB) return null;
-    const aCal = calibratedGpuScore(trimA, trimB);
-    const bCal = calibratedGpuScore(trimB, trimA);
+    if (!deviceA || !deviceB || !trimA || !trimB) return null;
+    const aCal = calibratedGpuForCategory(trimA, deviceA.category);
+    const bCal = calibratedGpuForCategory(trimB, deviceB.category);
     return computeRatioBadge(aCal, bCal, true);
-  }, [trimA, trimB]);
+  }, [deviceA, deviceB, trimA, trimB]);
 
-  const benchMax = useMemo(() => {
-    if (!trimA) return { single: 1, multi: 1, gpu: 1 };
+  const benchCeilings = useMemo(() => {
+    if (!deviceA || !trimA) return { single: 1, multi: 1, gpu: 1 };
+    const catCeil = getCategoryBenchmarkCeilings(deviceA.category);
     const sA = trimA.benchmarks.gb6Single;
     const sB = trimB?.benchmarks.gb6Single ?? 0;
     const mA = trimA.benchmarks.cbR23MultiOrGb6Multi;
     const mB = trimB?.benchmarks.cbR23MultiOrGb6Multi ?? 0;
-    const gA = calibratedGpuScore(trimA, trimB);
-    const gB = trimB ? calibratedGpuScore(trimB, trimA) : 0;
+    const gA = calibratedGpuForCategory(trimA, deviceA.category);
+    const gB = deviceB && trimB ? calibratedGpuForCategory(trimB, deviceB.category) : 0;
     return {
-      single: Math.max(sA, sB, 1),
-      multi: Math.max(mA, mB, 1),
-      gpu: Math.max(gA, gB, 1),
+      single: Math.max(catCeil.single, sA, sB, 1),
+      multi: Math.max(catCeil.multi, mA, mB, 1),
+      gpu: Math.max(catCeil.gpuCalibrated, gA, gB, 1),
     };
-  }, [trimA, trimB]);
+  }, [deviceA, deviceB, trimA, trimB]);
 
   const allSources = useMemo(() => {
     const set = new Set<string>();
@@ -912,7 +992,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                               <button
                                 type="button"
                                 className="ac-inline-muted"
-                                onClick={() => void runLookup(deviceA.canonicalName, "")}
+                                onClick={() => void runLookup(deviceA.canonicalName, "", { allowSolo: true })}
                               >
                                 해제
                               </button>
@@ -1110,7 +1190,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                           <div className="ac-bar-track">
                             <div
                               className="ac-bar-fill is-a"
-                              style={{ width: `${Math.max(8, Math.round((trimA.benchmarks.gb6Single / benchMax.single) * 100))}%` }}
+                              style={{ width: `${Math.min(100, Math.max(6, Math.round((trimA.benchmarks.gb6Single / benchCeilings.single) * 100)))}%` }}
                             />
                           </div>
                           <span className="ac-bench-src">{deviceA.sources[0] ?? "Geekbench 6 DB"}</span>
@@ -1127,7 +1207,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                             <div className="ac-bar-track">
                               <div
                                 className="ac-bar-fill is-b"
-                                style={{ width: `${Math.max(8, Math.round((trimB.benchmarks.gb6Single / benchMax.single) * 100))}%` }}
+                                style={{ width: `${Math.min(100, Math.max(6, Math.round((trimB.benchmarks.gb6Single / benchCeilings.single) * 100)))}%` }}
                               />
                             </div>
                             <span className="ac-bench-src">{deviceB.sources[0] ?? "Geekbench 6 DB"}</span>
@@ -1151,7 +1231,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                         <div className="ac-bar-track">
                           <div
                             className="ac-bar-fill is-a"
-                            style={{ width: `${Math.max(8, Math.round((trimA.benchmarks.cbR23MultiOrGb6Multi / benchMax.multi) * 100))}%` }}
+                            style={{ width: `${Math.min(100, Math.max(6, Math.round((trimA.benchmarks.cbR23MultiOrGb6Multi / benchCeilings.multi) * 100)))}%` }}
                           />
                         </div>
                         <span className="ac-bench-src">{fmtMultiMetricCaption(deviceA, trimA)}</span>
@@ -1168,7 +1248,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                           <div className="ac-bar-track">
                             <div
                               className="ac-bar-fill is-b"
-                              style={{ width: `${Math.max(8, Math.round((trimB.benchmarks.cbR23MultiOrGb6Multi / benchMax.multi) * 100))}%` }}
+                              style={{ width: `${Math.min(100, Math.max(6, Math.round((trimB.benchmarks.cbR23MultiOrGb6Multi / benchCeilings.multi) * 100)))}%` }}
                             />
                           </div>
                           <span className="ac-bench-src">{fmtMultiMetricCaption(deviceB, trimB)}</span>
@@ -1191,7 +1271,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                         <div className="ac-bar-track">
                           <div
                             className="ac-bar-fill is-a"
-                            style={{ width: `${Math.max(8, Math.round((calibratedGpuScore(trimA, trimB) / benchMax.gpu) * 100))}%` }}
+                            style={{ width: `${Math.min(100, Math.max(6, Math.round((calibratedGpuForCategory(trimA, deviceA.category) / benchCeilings.gpu) * 100)))}%` }}
                           />
                         </div>
                         <span className="ac-bench-src">{fmtGpuMetricCaption(trimA)}</span>
@@ -1208,7 +1288,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                           <div className="ac-bar-track">
                             <div
                               className="ac-bar-fill is-b"
-                              style={{ width: `${Math.max(8, Math.round((calibratedGpuScore(trimB, trimA) / benchMax.gpu) * 100))}%` }}
+                              style={{ width: `${Math.min(100, Math.max(6, Math.round((calibratedGpuForCategory(trimB, deviceB.category) / benchCeilings.gpu) * 100)))}%` }}
                             />
                           </div>
                           <span className="ac-bench-src">{fmtGpuMetricCaption(trimB)}</span>
@@ -1259,92 +1339,64 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                   )}
                 </section>
 
-                {/* F. DISPLAY (`디스플레이`) */}
+                {/* F. DISPLAY (`디스플레이` — non-duplicate specs only; peak nits is in `요약`) */}
                 <section className="ac-section" aria-labelledby="sec-display">
                   <h2 id="sec-display" className="ac-section-title">
                     디스플레이
                   </h2>
 
-                  <div className="ac-spec-group">
-                    <h3 className="ac-row-label">화면 크기 및 해상도</h3>
-                    <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
-                      <div className="ac-spec-val tabular">
-                        {deviceA.display.sizeInch
-                          ? `${deviceA.display.sizeInch.toFixed(1)}형 · ${deviceA.display.resolution ?? ""}`
-                          : "외장 모니터 연결 (내장 디스플레이 없음)"}
-                      </div>
-                      {isCompare && deviceB && (
+                  <div className="ac-section-stack">
+                    <div className="ac-spec-group">
+                      <h3 className="ac-row-label">화면 크기 및 해상도</h3>
+                      <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
                         <div className="ac-spec-val tabular">
-                          {deviceB.display.sizeInch
-                            ? `${deviceB.display.sizeInch.toFixed(1)}형 · ${deviceB.display.resolution ?? ""}`
+                          {deviceA.display.sizeInch
+                            ? `${deviceA.display.sizeInch.toFixed(1)}형 · ${deviceA.display.resolution ?? ""}`
                             : "외장 모니터 연결 (내장 디스플레이 없음)"}
                         </div>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="ac-spec-group">
-                    <h3 className="ac-row-label">패널 및 주사율</h3>
-                    <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
-                      <div className="ac-spec-val tabular">
-                        {deviceA.display.panelType
-                          ? `${deviceA.display.panelType}${deviceA.display.refreshHz ? ` · ${deviceA.display.refreshHz}Hz` : ""}`
-                          : "외장 디스플레이 규격에 따름"}
+                        {isCompare && deviceB && (
+                          <div className="ac-spec-val tabular">
+                            {deviceB.display.sizeInch
+                              ? `${deviceB.display.sizeInch.toFixed(1)}형 · ${deviceB.display.resolution ?? ""}`
+                              : "외장 모니터 연결 (내장 디스플레이 없음)"}
+                          </div>
+                        )}
                       </div>
-                      {isCompare && deviceB && (
-                        <div className="ac-spec-val tabular">
-                          {deviceB.display.panelType
-                            ? `${deviceB.display.panelType}${deviceB.display.refreshHz ? ` · ${deviceB.display.refreshHz}Hz` : ""}`
-                            : "외장 디스플레이 규격에 따름"}
-                        </div>
-                      )}
                     </div>
-                  </div>
 
-                  <div className="ac-spec-group">
-                    <h3 className="ac-row-label">최대 밝기</h3>
-                    <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
-                      <div className="ac-spec-val tabular">
-                        {deviceA.display.brightnessNits ? `${fmtNum(deviceA.display.brightnessNits)} nits` : "외장 모니터 출력"}
+                    <div className="ac-spec-group">
+                      <h3 className="ac-row-label">패널 · 주사율 · 색역</h3>
+                      <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
+                        <div className="ac-spec-val tabular">{fmtPanelGamutLine(deviceA)}</div>
+                        {isCompare && deviceB && (
+                          <div className="ac-spec-val tabular">{fmtPanelGamutLine(deviceB)}</div>
+                        )}
                       </div>
-                      {isCompare && deviceB && (
-                        <div className="ac-spec-val tabular">
-                          {deviceB.display.brightnessNits ? `${fmtNum(deviceB.display.brightnessNits)} nits` : "외장 모니터 출력"}
-                        </div>
-                      )}
                     </div>
                   </div>
                 </section>
 
-                {/* G. BATTERY & POWER (`배터리 및 충전`) */}
+                {/* G. BATTERY & CONNECTIVITY (`배터리 및 연결` — non-duplicate specs only; Wh & kg are in `요약`) */}
                 <section className="ac-section" aria-labelledby="sec-battery">
                   <h2 id="sec-battery" className="ac-section-title">
-                    배터리 및 충전
+                    배터리 및 연결
                   </h2>
 
-                  {batA && (
+                  <div className="ac-section-stack">
                     <div className="ac-spec-group">
-                      <h3 className="ac-row-label">{batA.label}</h3>
+                      <h3 className="ac-row-label">충전 규격 및 어댑터</h3>
                       <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
-                        <div className="ac-spec-val tabular">{batA.value}</div>
-                        {isCompare && batB && <div className="ac-spec-val tabular">{batB.value}</div>}
+                        <div className="ac-spec-val">{deviceA.battery.chargingSpec}</div>
+                        {isCompare && deviceB && <div className="ac-spec-val">{deviceB.battery.chargingSpec}</div>}
                       </div>
                     </div>
-                  )}
 
-                  <div className="ac-spec-group">
-                    <h3 className="ac-row-label">충전 규격 및 포트</h3>
-                    <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
-                      <div className="ac-spec-val">{deviceA.battery.chargingSpec}</div>
-                      {isCompare && deviceB && <div className="ac-spec-val">{deviceB.battery.chargingSpec}</div>}
-                    </div>
-                  </div>
-
-                  <div className="ac-spec-group">
-                    <h3 className="ac-row-label">본체 무게</h3>
-                    <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
-                      <div className="ac-spec-val tabular">{fmtWeight(deviceA.weightGrams)}</div>
-                      {isCompare && deviceB && <div className="ac-spec-val tabular">{fmtWeight(deviceB.weightGrams)}</div>}
+                    <div className="ac-spec-group">
+                      <h3 className="ac-row-label">주요 포트 구성</h3>
+                      <div className={`ac-grid ${isCompare ? "is-2col" : "is-1col"}`}>
+                        <div className="ac-spec-val">{fmtPortsSummary(deviceA)}</div>
+                        {isCompare && deviceB && <div className="ac-spec-val">{fmtPortsSummary(deviceB)}</div>}
+                      </div>
                     </div>
                   </div>
                 </section>

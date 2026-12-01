@@ -2,9 +2,20 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { GET as specV1Get, OPTIONS as specV1Options } from "@/app/api/v1/spec/route";
-import { buildInspectionPoints, MASTER_CATALOG, matchCatalogDevice } from "@/lib/catalog";
+import {
+  buildInspectionPoints,
+  getCategoryBenchmarkCeilings,
+  getDefaultComparePeer,
+  MASTER_CATALOG,
+  matchCatalogDevice,
+} from "@/lib/catalog";
 import { resolveDeviceQuery } from "@/lib/resolver";
-import { buildSpace3DScene, getAlwaysVisibleLabelNodes } from "@/lib/space3d";
+import {
+  buildSpace3DScene,
+  getAlwaysVisibleLabelNodes,
+  getLandmarkPeerSlugs,
+  project3DPoint,
+} from "@/lib/space3d";
 
 describe("DELTA. V2 클린 코어 무결성 전수 검증", () => {
   it("1) 전 카탈로그 완제품의 6대 제원 및 3축 벤치마크 누락이 0건이고, 추정 가격 문구('신품 약', '중고 약', 'S급')가 0건이다", () => {
@@ -224,8 +235,47 @@ describe("DELTA. V2 클린 코어 무결성 전수 검증", () => {
     expect(css).toContain("height: 52px");
     expect(css).toContain("backdrop-filter: saturate(180%) blur(20px)");
     expect(css).toContain("--surface-gallery: #f5f5f7");
+    expect(css).toContain("max-width: 360px");
+    expect(css).toContain("height: 6px");
     expect(wb).toContain("<select");
     expect(wb).toContain("ac-sticky-bar");
+    expect(wb).toContain("배터리 및 연결");
     expect(stage).toContain("getAlwaysVisibleLabelNodes");
+    expect(stage).toContain("getLandmarkPeerSlugs");
+  });
+
+  it("8) V2.2 3D 턴테이블 중심 피벗·무-Roll 회전·랜드마크 2개 제한·단독 진입 자동 페어링·카테고리 게이지 상한을 검증한다", () => {
+    // 1) Cube center (0.5, 0.5, 0.5) NEVER drifts across arbitrary yaw/pitch angles
+    const w = 900;
+    const h = 340;
+    for (const yaw of [-2.4, -0.62, 0, 1.15, 2.8]) {
+      for (const pitch of [0.1, 0.4, 0.92]) {
+        const c = project3DPoint(0.5, 0.5, 0.5, yaw, pitch, w, h);
+        expect(c.sx).toBeCloseTo(w * 0.5, 5);
+        expect(c.sy).toBeCloseTo(h * 0.52, 5);
+
+        // Vertical central axis (0.5, 0->1, 0.5) has strictly ZERO horizontal tilt (Roll = 0)
+        const bot = project3DPoint(0.5, 0, 0.5, yaw, pitch, w, h);
+        const top = project3DPoint(0.5, 1, 0.5, yaw, pitch, w, h);
+        expect(Math.abs(top.sx - bot.sx)).toBeLessThan(0.001);
+        expect(top.sy).toBeLessThan(bot.sy);
+      }
+    }
+
+    // 2) Landmark peer captions capped at max 2
+    const airM1 = matchCatalogDevice("맥북 에어 M1")!;
+    const proM4 = matchCatalogDevice("맥북 프로 14 M4")!;
+    const scene = buildSpace3DScene(airM1.device, airM1.pinnedTrimId, proM4.device, proM4.pinnedTrimId, "performance");
+    expect(getLandmarkPeerSlugs(scene).size).toBeLessThanOrEqual(2);
+
+    // 3) Single `?q=` default peer auto-pairing
+    expect(getDefaultComparePeer(airM1.device).slug).toBe("macbook-pro-14-m4");
+    expect(getDefaultComparePeer(matchCatalogDevice("씽크패드 T480")!.device).slug).toBe("thinkpad-t14-gen5");
+    expect(getDefaultComparePeer(matchCatalogDevice("아이폰 13 프로")!.device).slug).toBe("iphone-16-pro");
+
+    // 4) Category benchmark ceilings keep Air M1 & Pro M4 bars strictly below 100%
+    const ceil = getCategoryBenchmarkCeilings("mac");
+    expect(proM4.device.trims[0].benchmarks.cbR23MultiOrGb6Multi / ceil.multi).toBeLessThan(0.8);
+    expect(airM1.device.trims[0].benchmarks.cbR23MultiOrGb6Multi / ceil.multi).toBeLessThan(0.5);
   });
 });

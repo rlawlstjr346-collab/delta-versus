@@ -2230,3 +2230,139 @@ export function buildKreamSearchUrl(device: DeviceSpec, trimSpec?: DeviceTrim | 
   const suffix = trimSpec && device.category !== "gpu" ? ` ${trimSpec.ramGb}GB` : "";
   return `https://kream.co.kr/search?keyword=${encodeURIComponent(`${base}${suffix}`.trim())}`;
 }
+
+const CURATED_DEFAULT_PEERS: Record<string, string> = {
+  "macbook-air-13-m1": "macbook-pro-14-m4",
+  "macbook-air-13-m2": "macbook-pro-14-m4",
+  "macbook-air-15-m2": "macbook-pro-14-m4",
+  "macbook-air-13-m3": "macbook-pro-14-m4",
+  "macbook-air-15-m3": "macbook-pro-14-m4",
+  "macbook-air-13-m4": "macbook-pro-14-m4",
+  "macbook-air-15-m4": "macbook-pro-14-m4",
+  "macbook-pro-14-m4": "macbook-air-13-m1",
+  "macbook-pro-14-m1-pro": "macbook-pro-14-m4-pro",
+  "macbook-pro-16-m1-pro": "macbook-pro-16-m4-pro",
+  "macbook-pro-14-m2-pro": "macbook-pro-14-m4-pro",
+  "macbook-pro-14-m3-pro": "macbook-pro-14-m4-pro",
+  "macbook-pro-14-m4-pro": "macbook-pro-14-m4",
+  "macbook-pro-16-m4-pro": "macbook-pro-16-m4-max",
+  "macbook-pro-16-m4-max": "macbook-pro-16-m4-pro",
+  "mac-mini-m1": "mac-mini-m4",
+  "mac-mini-m2": "mac-mini-m4",
+  "mac-mini-m4": "mac-mini-m4-pro",
+  "mac-mini-m4-pro": "mac-studio-m4-max",
+  "mac-studio-m2-max": "mac-studio-m4-max",
+  "mac-studio-m4-max": "mac-mini-m4-pro",
+  "thinkpad-t480": "thinkpad-t14-gen5",
+  "thinkpad-t480s": "thinkpad-x1-carbon-gen12",
+  "thinkpad-t14-gen5": "thinkpad-x1-carbon-gen12",
+  "thinkpad-x1-carbon-gen12": "thinkpad-t14-gen5",
+  "thinkpad-p14s-gen5-intel": "thinkpad-p16v-gen2",
+  "thinkpad-p14s-gen5-amd": "thinkpad-p14s-gen5-intel",
+  "thinkpad-p16v-gen2": "thinkpad-p14s-gen5-intel",
+  "galaxy-book3-pro-14": "galaxy-book5-pro-14",
+  "galaxy-book4-pro-14": "galaxy-book5-pro-14",
+  "galaxy-book5-pro-14": "macbook-pro-14-m4",
+  "lg-gram-16-2025": "lg-gram-pro-16-2025",
+  "lg-gram-pro-16-2025": "macbook-air-15-m4",
+  "iphone-12": "iphone-16",
+  "iphone-13": "iphone-16",
+  "iphone-13-mini": "iphone-16",
+  "iphone-13-pro": "iphone-16-pro",
+  "iphone-14-pro": "iphone-16-pro",
+  "iphone-15": "iphone-16",
+  "iphone-15-pro": "iphone-16-pro",
+  "iphone-16e": "iphone-16",
+  "iphone-16": "iphone-16-pro",
+  "iphone-16-pro": "iphone-13-pro",
+  "iphone-16-pro-max": "galaxy-s25-ultra",
+  "galaxy-s23": "galaxy-s25",
+  "galaxy-s23-ultra": "galaxy-s25-ultra",
+  "galaxy-s24": "galaxy-s25",
+  "galaxy-s24-ultra": "galaxy-s25-ultra",
+  "galaxy-s25": "iphone-16",
+  "galaxy-s25-ultra": "iphone-16-pro-max",
+  "galaxy-z-fold6": "galaxy-s25-ultra",
+  "galaxy-z-flip6": "galaxy-s25",
+  "ipad-pro-11-m1": "ipad-pro-11-m4",
+  "ipad-pro-11-m4": "ipad-air-11-m3",
+  "ipad-pro-13-m4": "ipad-pro-11-m4",
+  "ipad-air-5-m1": "ipad-air-11-m3",
+  "ipad-air-11-m3": "ipad-pro-11-m4",
+  "ipad-mini-7": "ipad-air-11-m3",
+  "galaxy-tab-s8": "galaxy-tab-s9",
+  "galaxy-tab-s9": "galaxy-tab-s10-ultra",
+  "galaxy-tab-s10-ultra": "ipad-pro-13-m4",
+  "steam-deck-oled": "rog-ally-x",
+  "rog-ally": "rog-ally-x",
+  "rog-ally-x": "steam-deck-oled",
+  "legion-go": "rog-ally-x",
+  "legion-go-s": "steam-deck-oled",
+  "msi-claw-8-ai": "rog-ally-x",
+  "rtx-3060": "rtx-4060",
+  "rtx-3080": "rtx-4070-super",
+  "rtx-4060": "rtx-5070",
+  "rtx-4070-super": "rtx-5070",
+  "rtx-4070-ti": "rtx-5070-ti",
+  "rtx-4090": "rtx-5090",
+  "rtx-5070": "rtx-5070-ti",
+  "rtx-5070-ti": "rtx-5080",
+  "rtx-5080": "rtx-5090",
+  "rtx-5090": "rtx-4090",
+};
+
+/**
+ * Automatically selects the most relevant flagship peer in the same category when
+ * a user enters with a single `?q=` device so the 2-column Apple Compare sheet & 3D vector
+ * render symmetrically from the very first frame.
+ */
+export function getDefaultComparePeer(device: DeviceSpec): DeviceSpec {
+  const curatedSlug = CURATED_DEFAULT_PEERS[device.slug];
+  if (curatedSlug) {
+    const found = BY_SLUG.get(curatedSlug);
+    if (found && found.slug !== device.slug) return found;
+  }
+
+  const sameCat = MASTER_CATALOG.filter((d) => d.category === device.category && d.slug !== device.slug);
+  if (sameCat.length > 0) {
+    const newest = [...sameCat].sort((a, b) => b.releaseYear - a.releaseYear);
+    return newest[0];
+  }
+  return MASTER_CATALOG.find((d) => d.slug !== device.slug) ?? device;
+}
+
+/**
+ * Computes realistic benchmark upper bounds per device category so horizontal gauge bars
+ * reflect true absolute headroom + relative ratio rather than forcing the higher device to 100%.
+ */
+export function getCategoryBenchmarkCeilings(category: DeviceCategory): {
+  single: number;
+  multi: number;
+  gpuCalibrated: number;
+} {
+  const domainMatch = (c: DeviceCategory) =>
+    category === "mac" || category === "laptop" ? c === "mac" || c === "laptop" : c === category;
+
+  let maxSingle = 1;
+  let maxMulti = 1;
+  let maxGpu = 1;
+
+  for (const d of MASTER_CATALOG) {
+    if (!domainMatch(d.category)) continue;
+    for (const t of d.trims) {
+      if (t.benchmarks.gb6Single > maxSingle) maxSingle = t.benchmarks.gb6Single;
+      if (t.benchmarks.cbR23MultiOrGb6Multi > maxMulti) maxMulti = t.benchmarks.cbR23MultiOrGb6Multi;
+      const gCal =
+        (category === "mac" || category === "laptop") && t.benchmarks.gpuMetricKind === "metal"
+          ? Math.round(t.benchmarks.gpu3dMarkOrMetal / 4.8)
+          : t.benchmarks.gpu3dMarkOrMetal;
+      if (gCal > maxGpu) maxGpu = gCal;
+    }
+  }
+
+  return {
+    single: Math.round(maxSingle * 1.06),
+    multi: Math.round(maxMulti * 1.06),
+    gpuCalibrated: Math.round(maxGpu * 1.06),
+  };
+}

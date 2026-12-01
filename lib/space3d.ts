@@ -23,7 +23,7 @@ export interface Space3DNode {
   rawX: number;
   rawY: number;
   rawZ: number;
-  /** Normalized cube coordinates in [-0.82, +0.82] */
+  /** Normalized cube coordinates in [0, 1]^3 */
   nx: number;
   ny: number;
   nz: number;
@@ -189,7 +189,7 @@ function normalizeAxis(value: number, minVal: number, maxVal: number, invert = f
   const span = Math.max(maxVal - minVal, 1e-6);
   const ratio = Math.max(0, Math.min(1, (value - minVal) / span));
   const aligned = invert ? 1 - ratio : ratio;
-  return -0.78 + aligned * 1.56;
+  return 0.06 + aligned * 0.88;
 }
 
 export function computeRatioBadge(
@@ -322,46 +322,67 @@ export function buildSpace3DScene(
 }
 
 /**
- * Projects a normalized 3D point `[-1, 1]^3` onto 2D viewport coordinates with smooth perspective.
+ * Standard Roll-Free Turntable Orbit Projection for normalized cube coordinates `(nx, ny, nz) in [0, 1]^3`:
+ * 1) Center pivot around geometric cube center (0.5, 0.5, 0.5)
+ * 2) Yaw around World Y vertical axis (zero diagonal roll)
+ * 3) Pitch around Screen X horizontal axis
+ * 4) Telephoto perspective (`cameraDist = 6.2`) without fisheye distortion
  */
 export function project3DPoint(
-  x: number,
-  y: number,
-  z: number,
+  nx: number,
+  ny: number,
+  nz: number,
   yaw: number,
   pitch: number,
   width: number,
   height: number
 ): ProjectedPoint2D {
+  const cx = nx - 0.5;
+  const cy = ny - 0.5;
+  const cz = nz - 0.5;
+
+  // Step 1: Horizontal Yaw around World Y vertical axis (strictly Roll-free)
   const cosY = Math.cos(yaw);
   const sinY = Math.sin(yaw);
+  const x1 = cx * cosY + cz * sinY;
+  const z1 = -cx * sinY + cz * cosY;
+  const y1 = cy;
+
+  // Step 2: Vertical Pitch around Screen X horizontal axis
   const cosP = Math.cos(pitch);
   const sinP = Math.sin(pitch);
+  const y2 = y1 * cosP - z1 * sinP;
+  const z2 = y1 * sinP + z1 * cosP;
 
-  // Rotate around Y (yaw)
-  const rx = x * cosY - z * sinY;
-  const rz = x * sinY + z * cosY;
-
-  // Rotate around X (pitch)
-  const ry = y * cosP - rz * sinP;
-  const depth = y * sinP + rz * cosP;
-
-  const camDist = 4.2;
-  const persp = camDist / (camDist - depth);
-  const scale = Math.min(width, height) * 0.34;
+  // Step 3: Telephoto perspective projection (enlarged 1.55x cube radius filling 75%+ stage height)
+  const cameraDist = 6.2;
+  const fov = cameraDist / (cameraDist - z2);
+  const cubeRadius = Math.min(width * 0.56, height * 0.58);
 
   return {
-    sx: width * 0.5 + rx * scale * persp,
-    sy: height * 0.52 - ry * scale * persp,
-    depth,
+    sx: width * 0.5 + x1 * cubeRadius * fov,
+    sy: height * 0.52 - y2 * cubeRadius * fov,
+    depth: z2,
   };
 }
 
 /**
  * Returns ONLY nodes allowed to render always-visible floating pill labels on the 3D canvas.
- * Peer nodes render strictly as silent silver dots (#AEAEB2) with interactive hover/tap tooltips
- * to guarantee 0% text label collisions across all viewports.
+ * Peer nodes render as calm silver dots (#AEAEB2) with interactive hover/tap tooltips.
  */
 export function getAlwaysVisibleLabelNodes(scene: Space3DSceneData): Space3DNode[] {
   return scene.nodes.filter((n) => n.role === "primary" || n.role === "secondary");
+}
+
+/**
+ * Returns at most 2 landmark peer slugs (highest & lowest along the Y axis) for understated 11px captions.
+ */
+export function getLandmarkPeerSlugs(scene: Space3DSceneData): Set<string> {
+  const peers = scene.nodes.filter((n) => n.role === "peer");
+  if (peers.length === 0) return new Set();
+  const sorted = [...peers].sort((a, b) => a.ny - b.ny);
+  const out = new Set<string>();
+  out.add(sorted[0].slug);
+  if (sorted.length > 1) out.add(sorted[sorted.length - 1].slug);
+  return out;
 }
