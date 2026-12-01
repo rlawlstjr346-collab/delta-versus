@@ -1,5 +1,6 @@
 import { applySiliconOverrideToProfile, detectSiliconEntries, detectStandaloneSiliconKind } from "./benchmarks/siliconDb";
 import { parsePriceManwon } from "./constellation";
+import { isVerifiedAppleProfile } from "./entityGate";
 import { buildMarketLinks, PLATFORMS } from "./markets";
 import { buildMemoryDiagnostic, inferRamMetadata } from "./specPinning";
 import type { CategoryKey, DeviceProfile, MarketLink, RegionSku, SpecItem } from "./types";
@@ -1146,11 +1147,20 @@ export function buildOptionMarketLinks(
   deviceName: string,
   category: CategoryKey,
   regionSku: RegionSku,
-  sku: SkuOption | null
+  sku: SkuOption | null,
+  profile?: DeviceProfile
 ): MarketLink[] {
   if (!sku) return fallbackLinks;
+  if (profile?.resolution && profile.resolution.status !== "verified_released") return [];
+
   const query = sku.marketQuery;
-  const links = buildMarketLinks(query, category, regionSku);
+  const verifiedApple = profile ? isVerifiedAppleProfile(profile) : undefined;
+  const links = buildMarketLinks(
+    query,
+    category,
+    regionSku,
+    verifiedApple !== undefined ? { brand: profile?.device.brand, isApple: verifiedApple } : undefined
+  );
 
   // Include KREAM tech resale search for major consumer tech categories when not already present
   if (
@@ -1164,11 +1174,13 @@ export function buildOptionMarketLinks(
     });
   }
 
-  // Ensure Apple devices always include Asamo search with the selected option query
-  if (
-    /macbook|iphone|ipad|맥북|아이폰|아이패드/i.test(deviceName) &&
-    !links.some((l) => l.platform.includes("아사모"))
-  ) {
+  // Ensure ONLY verified Apple devices include Asamo search (never non-Apple x86/AMD devices!)
+  const allowAsamo =
+    verifiedApple !== undefined
+      ? verifiedApple
+      : /\b(apple|macbook|mac\s*(?:mini|studio|pro)|iphone|ipad)\b/i.test(deviceName);
+
+  if (allowAsamo && !links.some((l) => l.platform.includes("아사모"))) {
     links.splice(Math.min(3, links.length), 0, {
       platform: PLATFORMS.asamo.name,
       kind: PLATFORMS.asamo.kind,
@@ -1668,8 +1680,10 @@ export function buildUniversalMarketLinks(
   deviceName: string,
   category: CategoryKey,
   regionSku: RegionSku,
-  selection: UniversalSelection
+  selection: UniversalSelection,
+  profile?: DeviceProfile
 ): MarketLink[] {
+  if (profile?.resolution && profile.resolution.status !== "verified_released") return [];
   const { sku, gpu } = selection;
   if (!sku && !gpu) return fallbackLinks;
 
@@ -1692,5 +1706,5 @@ export function buildUniversalMarketLinks(
         marketQuery: fullQuery,
       };
 
-  return buildOptionMarketLinks(fallbackLinks, deviceName, category, regionSku, syntheticSku);
+  return buildOptionMarketLinks(fallbackLinks, deviceName, category, regionSku, syntheticSku, profile);
 }

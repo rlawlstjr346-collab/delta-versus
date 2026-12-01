@@ -1,5 +1,6 @@
 import { isAppleDevice, isChinaDomestic } from "./category";
-import type { CategoryKey, MarketLink, RegionSku } from "./types";
+import { isVerifiedAppleProfile, normalizeBrandName } from "./entityGate";
+import type { CategoryKey, DeviceProfile, MarketLink, RegionSku } from "./types";
 
 type PlatformId =
   | "danawa" | "naver" | "coupang" | "kream" | "bunjang" | "daangn" | "joongna"
@@ -56,9 +57,26 @@ const BY_CATEGORY: Record<CategoryKey, PlatformId[]> = {
   generic: [...BASE_KR, "ebay"],
 };
 
-export function buildMarketLinks(name: string, category: CategoryKey, region: RegionSku = "kr_official"): MarketLink[] {
+export interface MarketLinkOptions {
+  brand?: string | null;
+  isApple?: boolean;
+}
+
+export function buildMarketLinks(
+  name: string,
+  category: CategoryKey,
+  region: RegionSku = "kr_official",
+  options?: MarketLinkOptions
+): MarketLink[] {
   const ids = [...BY_CATEGORY[category]];
-  if (isAppleDevice(name) && !ids.includes("asamo")) ids.splice(Math.min(2, ids.length), 0, "asamo");
+  const verifiedApple =
+    options?.isApple !== undefined
+      ? options.isApple
+      : options?.brand !== undefined && options.brand !== null
+      ? normalizeBrandName(options.brand) === "Apple"
+      : isAppleDevice(name);
+
+  if (verifiedApple && !ids.includes("asamo")) ids.splice(Math.min(2, ids.length), 0, "asamo");
   const china = isChinaDomestic(name);
   if (china || region === "cn_import") {
     for (const id of ["aliexpress", "taobao", "jd"] as PlatformId[]) if (!ids.includes(id)) ids.push(id);
@@ -69,6 +87,25 @@ export function buildMarketLinks(name: string, category: CategoryKey, region: Re
   return ids.map((id) => {
     const p = PLATFORMS[id];
     return { platform: p.name, kind: p.kind, url: p.url(name) };
+  });
+}
+
+/**
+ * Builds marketplace links strictly from a VERIFIED DeviceProfile's canonical brand & silicon architecture.
+ * Never derives Apple/아사모 status from raw user search strings; returns [] for unresolved entities.
+ */
+export function buildMarketLinksForProfile(
+  profile: DeviceProfile,
+  searchQuery: string,
+  region: RegionSku = "kr_official"
+): MarketLink[] {
+  if (profile.resolution && profile.resolution.status !== "verified_released") {
+    return [];
+  }
+  const verifiedApple = isVerifiedAppleProfile(profile);
+  return buildMarketLinks(searchQuery, profile.device.category, region, {
+    brand: profile.device.brand,
+    isApple: verifiedApple,
   });
 }
 

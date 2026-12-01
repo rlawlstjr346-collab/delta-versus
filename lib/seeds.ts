@@ -1,5 +1,6 @@
 import { MASTER_DEVICE_INDEX } from "./benchmarks/deviceIndex";
 import { CATEGORY_LABEL } from "./category";
+import { extractIdentityConstraints, isCandidateCompatibleWithQuery } from "./entityGate";
 import type { DeviceProfile } from "./types";
 
 /**
@@ -1573,17 +1574,33 @@ export function findSeedProfile(query: string): DeviceProfile | null {
   const q = norm(query);
   if (!q) return null;
 
+  const constraints = extractIdentityConstraints(query);
+  if (constraints.hasBrandContradiction) return null;
+
+  const seedCorpus = (seed: DeviceProfile): string => {
+    const chipVal = seed.specGroups
+      .flatMap((g) => g.items)
+      .filter((i) => i.key === "chipset" || i.key === "gpu")
+      .map((i) => i.value ?? "")
+      .join(" ");
+    return `${seed.device.brand ?? ""} ${chipVal} ${(seed.device.aliases ?? []).join(" ")}`;
+  };
+
   for (const seed of DEVICE_SEEDS) {
     const candidates = [seed.device.name, ...(seed.device.aliases ?? [])].map(norm);
-    if (candidates.includes(q)) {
+    if (candidates.includes(q) && isCandidateCompatibleWithQuery(constraints, seed.device.name, seedCorpus(seed))) {
       return structuredClone(seed);
     }
   }
 
-  // Secondary fuzzy match for long PC strings or slight formatting differences
+  // Secondary exact-normalized match for long PC strings or slight formatting differences
   for (const seed of DEVICE_SEEDS) {
     const nameN = norm(seed.device.name);
-    if (q.length >= 6 && (q === nameN || (seed.device.aliases ?? []).some((a) => norm(a) === q))) {
+    if (
+      q.length >= 6 &&
+      (q === nameN || (seed.device.aliases ?? []).some((a) => norm(a) === q)) &&
+      isCandidateCompatibleWithQuery(constraints, seed.device.name, seedCorpus(seed))
+    ) {
       return structuredClone(seed);
     }
   }
@@ -1591,7 +1608,9 @@ export function findSeedProfile(query: string): DeviceProfile | null {
   // Specific normalized rule for 7500F + 4070 Ti variants (including common typo "Ryzen 7 7500F")
   if (/7500f/i.test(q) && /4070\s*ti/i.test(q)) {
     const pcSeed = DEVICE_SEEDS.find((s) => /7500F/.test(s.device.name));
-    if (pcSeed) return structuredClone(pcSeed);
+    if (pcSeed && isCandidateCompatibleWithQuery(constraints, pcSeed.device.name, seedCorpus(pcSeed))) {
+      return structuredClone(pcSeed);
+    }
   }
 
   return null;

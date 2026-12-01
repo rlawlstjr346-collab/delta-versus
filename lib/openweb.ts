@@ -1,8 +1,13 @@
-import { enrichProfileWithSilicon } from "./benchmarks/siliconDb";
-import { CATEGORY_LABEL, detectCategory } from "./category";
-import { fetchGeekbenchLive, geekbenchResultToSpecItems } from "./geekbench";
-import { sanitizeDeviceProfile } from "./sanitize";
-import type { CategoryKey, DeviceProfile, SpecGroup, SpecItem } from "./types";
+import { detectCategory } from "./category";
+import {
+  extractIdentityConstraints,
+  isCandidateCompatibleWithQuery,
+  matchesExpectedGenToken,
+  normalizeBrandName,
+  type IdentityConstraints,
+} from "./entityGate";
+import { fetchGeekbenchLive, type GeekbenchLiveResult } from "./geekbench";
+import type { CategoryKey, DeviceProfile } from "./types";
 
 const UA = "DELTA-Hardware-Workbench/2.0 (+https://localhost:3005)";
 
@@ -16,7 +21,9 @@ export interface OpenWebResult {
   title: string | null;
   rawText: string;
   sources: OpenWebSource[];
+  /** Always null — blind scraping spec fabrication is permanently retired. */
   deterministicProfile: DeviceProfile | null;
+  homonymModels: string[];
 }
 
 export interface OpenWebOptions {
@@ -24,9 +31,13 @@ export interface OpenWebOptions {
   wikiQuery?: string;
   geekbenchQuery?: string;
   siliconHint?: string;
+  constraints?: IdentityConstraints;
 }
 
 const COMPUTE_CATEGORIES = new Set<CategoryKey>(["phone", "tablet", "laptop", "desktop_pc", "mini_pc", "umpc", "nas"]);
+
+const APPLE_FORBIDDEN_GB_CPU_RE =
+  /\b(amd\s*ryzen|ryzen|radeon\s*(?:680m|760m|780m|880m|890m)|snapdragon|qualcomm|mediatek|dimensity|exynos|intel\s*core\s*ultra|core\s*i[3579]-1[1-4]\d{3})\b/i;
 
 async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 6000): Promise<T | null> {
   const ctrl = new AbortController();
@@ -125,201 +136,22 @@ function parseAllInfoboxes(wikitext: string, preferredToken?: string): Record<st
   return matched ? matched.fields : blocks[0].fields;
 }
 
-function extractWeightGrams(v: string): number | null {
-  const kg = v.match(/(\d+(?:\.\d+)?)\s*kg\b/i);
-  if (kg) return Math.round(Number(kg[1]) * 1000);
-  const g = v.replace(/,/g, "").match(/(\d+(?:\.\d+)?)\s*g\b/i);
-  if (g) return Math.round(Number(g[1]));
-  const lb = v.match(/(\d+(?:\.\d+)?)\s*(?:lb|lbs|pounds)\b/i);
-  if (lb) return Math.round(Number(lb[1]) * 453.592);
-  const oz = v.match(/(\d+(?:\.\d+)?)\s*(?:oz|ounces)\b/i);
-  if (oz) return Math.round(Number(oz[1]) * 28.3495);
-  return null;
-}
-
-const INFOBOX_MAP: Array<{
-  keys: string[];
-  specKey: string;
-  label: string;
-  group: string;
-  unit?: string;
-  extractNum?: (v: string) => number | null;
-}> = [
-  { keys: ["soc", "cpu", "processor", "chip"], specKey: "chipset", label: "프로세서 / 칩셋", group: "연산 · 아키텍처" },
-  { keys: ["gpu", "graphics"], specKey: "gpu", label: "그래픽 (GPU)", group: "연산 · 아키텍처" },
-  {
-    keys: ["memory", "ram"],
-    specKey: "ram_gb",
-    label: "메모리 (RAM)",
-    group: "메모리 · 스토리지",
-    unit: "GB",
-    extractNum: (v) => {
-      const m = v.match(/(\d+(?:\.\d+)?)\s*GB/i);
-      return m ? Number(m[1]) : null;
-    },
-  },
-  {
-    keys: ["storage", "flash"],
-    specKey: "storage_gb",
-    label: "저장공간",
-    group: "메모리 · 스토리지",
-    unit: "GB",
-    extractNum: (v) => {
-      const tb = v.match(/(\d+(?:\.\d+)?)\s*TB/i);
-      if (tb) return Number(tb[1]) * 1000;
-      const gb = v.match(/(\d+(?:\.\d+)?)\s*GB/i);
-      return gb ? Number(gb[1]) : null;
-    },
-  },
-  {
-    keys: ["display", "screen"],
-    specKey: "display_size",
-    label: "디스플레이",
-    group: "디스플레이 · 광학 계측",
-    unit: "inch",
-    extractNum: (v) => {
-      const m = v.match(/(\d+(?:\.\d+)?)\s*(?:in\b|inch|")/i);
-      return m ? Number(m[1]) : null;
-    },
-  },
-  {
-    keys: ["sensor", "image_sensor", "sensor_size"],
-    specKey: "sensor_area_mm2",
-    label: "이미지 센서",
-    group: "디스플레이 · 광학 계측",
-    unit: "mm²",
-    extractNum: (v) => {
-      if (/full[\s-]?frame|35\s*mm/i.test(v)) return 864;
-      if (/aps-?c/i.test(v)) return 370;
-      if (/micro\s*four\s*thirds|4\/3/i.test(v)) return 225;
-      if (/1[\s-]?inch|1″|1"/i.test(v)) return 116;
-      const dim = v.match(/(\d+(?:\.\d+)?)\s*[×x]\s*(\d+(?:\.\d+)?)\s*mm/i);
-      if (dim) return Math.round(Number(dim[1]) * Number(dim[2]));
-      return null;
-    },
-  },
-  {
-    keys: ["res", "resolution", "megapixels", "pixels"],
-    specKey: "sensor_mp",
-    label: "유효 화소수",
-    group: "디스플레이 · 광학 계측",
-    unit: "MP",
-    extractNum: (v) => {
-      const m = v.match(/(\d+(?:\.\d+)?)\s*(?:MP|megapixels?)/i);
-      return m ? Number(m[1]) : null;
-    },
-  },
-  {
-    keys: ["lens", "camera", "rear_camera"],
-    specKey: "lens",
-    label: "광학 / 렌즈",
-    group: "디스플레이 · 광학 계측",
-  },
-  {
-    keys: ["shutter", "shutter_speed", "shutter_range"],
-    specKey: "shutter_speed",
-    label: "셔터 속도",
-    group: "디스플레이 · 광학 계측",
-    unit: "1/s",
-    extractNum: (v) => {
-      const m = v.match(/1\s*\/\s*(\d{3,5})/);
-      return m ? Number(m[1]) : null;
-    },
-  },
-  {
-    keys: ["cont", "continuous", "burst"],
-    specKey: "burst_fps",
-    label: "최대 연사",
-    group: "디스플레이 · 광학 계측",
-    unit: "fps",
-    extractNum: (v) => {
-      const m = v.match(/(\d+(?:\.\d+)?)\s*(?:fps|frame)/i);
-      return m ? Number(m[1]) : null;
-    },
-  },
-  {
-    keys: ["impedance"],
-    specKey: "impedance_ohm",
-    label: "임피던스",
-    group: "음향 · 계측 규격",
-    unit: "Ω",
-    extractNum: (v) => {
-      const m = v.match(/(\d+(?:\.\d+)?)\s*(?:Ω|ohm)/i);
-      return m ? Number(m[1]) : null;
-    },
-  },
-  {
-    keys: ["driver", "transducer", "drivers"],
-    specKey: "driver_mm",
-    label: "드라이버",
-    group: "음향 · 계측 규격",
-    unit: "mm",
-    extractNum: (v) => {
-      const m = v.match(/(\d+(?:\.\d+)?)\s*mm/i);
-      return m ? Number(m[1]) : null;
-    },
-  },
-  {
-    keys: ["frequency", "frequency_response"],
-    specKey: "freq_response",
-    label: "주파수 응답",
-    group: "음향 · 계측 규격",
-  },
-  {
-    keys: ["sensitivity", "spl"],
-    specKey: "sensitivity_db",
-    label: "감도 (SPL)",
-    group: "음향 · 계측 규격",
-  },
-  {
-    keys: ["battery"],
-    specKey: "battery_mah",
-    label: "배터리",
-    group: "배터리 · 발열 · 전력",
-    unit: "mAh",
-    extractNum: (v) => {
-      const m = v.replace(/,/g, "").match(/(\d{3,5})\s*mAh/i);
-      if (m) return Number(m[1]);
-      const wh = v.replace(/,/g, "").match(/(\d+(?:\.\d+)?)\s*Wh\b/i);
-      return wh ? Number(wh[1]) : null;
-    },
-  },
-  {
-    keys: ["power", "tdp"],
-    specKey: "power_load_w",
-    label: "전력 / TDP",
-    group: "배터리 · 발열 · 전력",
-    unit: "W",
-    extractNum: (v) => {
-      const m = v.match(/(\d+(?:\.\d+)?)\s*W\b/i);
-      return m ? Number(m[1]) : null;
-    },
-  },
-  {
-    keys: ["weight", "mass"],
-    specKey: "weight_g",
-    label: "무게",
-    group: "포트 · 무선 · 물리 규격",
-    unit: "g",
-    extractNum: extractWeightGrams,
-  },
-  { keys: ["dimensions", "size"], specKey: "dimensions", label: "외형 크기", group: "포트 · 무선 · 물리 규격" },
-  { keys: ["connectivity", "ports", "io", "connector"], specKey: "ports", label: "연결 · 포트", group: "포트 · 무선 · 물리 규격" },
-  { keys: ["os", "operating_system"], specKey: "os", label: "운영체제 / 펌웨어", group: "포트 · 무선 · 물리 규격" },
-];
-
 /**
- * Queries English Wikipedia ONLY for wikitext {{Infobox}} structured fields.
- * Never fetches Korean Wikipedia or `/api/rest_v1/page/summary/` prose paragraphs.
+ * Queries English Wikipedia ONLY for wikitext {{Infobox}} structured fields,
+ * strictly enforcing entity identity constraints on the matched article title and infobox.
  */
-async function searchEnglishWikipediaInfobox(query: string): Promise<{
+async function searchEnglishWikipediaInfobox(
+  query: string,
+  constraints: IdentityConstraints
+): Promise<{
   title: string;
   url: string;
   wikitext: string;
+  infobox: Record<string, string>;
 } | null> {
   const searchUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
     query
-  )}&srlimit=3&format=json&utf8=1`;
+  )}&srlimit=4&format=json&utf8=1`;
   const searchRes = await fetchJsonWithTimeout<{
     query?: { search?: Array<{ title: string }> };
   }>(searchUrl);
@@ -327,15 +159,35 @@ async function searchEnglishWikipediaInfobox(query: string): Promise<{
   const hits = searchRes?.query?.search ?? [];
   if (hits.length === 0) return null;
 
-  // Pick the first hit whose title shares at least one meaningful token with the query
   const qTokens = query
     .toLowerCase()
     .split(/[^a-z0-9]+/)
     .filter((t) => t.length >= 2);
+
   const relevantHit = hits.find((h) => {
     const tLow = h.title.toLowerCase();
-    return qTokens.some((tok) => tLow.includes(tok));
+    const sharesToken = qTokens.length === 0 || qTokens.some((tok) => tLow.includes(tok));
+    if (!sharesToken) return false;
+    // Strict brand check on title if title mentions a different brand
+    const titleConstraints = extractIdentityConstraints(h.title);
+    if (
+      constraints.expectedBrand &&
+      titleConstraints.expectedBrand &&
+      titleConstraints.expectedBrand.toLowerCase() !== constraints.expectedBrand.toLowerCase()
+    ) {
+      return false;
+    }
+    // If query specifies generation tokens, either title matches them OR title is the exact product family page
+    if (constraints.expectedGenTokens.length > 0) {
+      const titleHasAll = constraints.expectedGenTokens.every((tok) => matchesExpectedGenToken(h.title, tok));
+      const isExactFamilyPage = Boolean(
+        constraints.expectedFamily && tLow === constraints.expectedFamily.toLowerCase()
+      );
+      if (!titleHasAll && !isExactFamilyPage) return false;
+    }
+    return true;
   });
+
   if (!relevantHit) return null;
 
   const title = relevantHit.title;
@@ -359,7 +211,26 @@ async function searchEnglishWikipediaInfobox(query: string): Promise<{
     wikitext = rev?.slots?.main?.["*"] ?? rev?.["*"] ?? "";
   }
 
-  return { title, url: pageUrl, wikitext };
+  const infobox = parseAllInfoboxes(wikitext, query);
+  if (Object.keys(infobox).length === 0) return null;
+
+  // Verify the extracted infobox itself satisfies brand & generation constraints
+  const infoboxCorpus = `${title} ${Object.values(infobox).join(" ")}`;
+  const manufacturer = normalizeBrandName(infobox.manufacturer ?? infobox.developer ?? infobox.brand ?? null);
+  if (
+    constraints.expectedBrand &&
+    manufacturer &&
+    manufacturer.toLowerCase() !== constraints.expectedBrand.toLowerCase()
+  ) {
+    return null;
+  }
+  for (const tok of constraints.expectedGenTokens) {
+    if (!matchesExpectedGenToken(infoboxCorpus, tok)) {
+      return null;
+    }
+  }
+
+  return { title, url: pageUrl, wikitext, infobox };
 }
 
 interface WikidataStructured {
@@ -372,15 +243,21 @@ interface WikidataStructured {
   facts: string[];
 }
 
-async function searchWikidata(query: string): Promise<WikidataStructured | null> {
+async function searchWikidata(query: string, constraints: IdentityConstraints): Promise<WikidataStructured | null> {
   const searchUrl = `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(
     query
-  )}&language=en&limit=2&format=json`;
+  )}&language=en&limit=3&format=json`;
   const searchRes = await fetchJsonWithTimeout<{
-    search?: Array<{ id: string; label?: string }>;
+    search?: Array<{ id: string; label?: string; description?: string }>;
   }>(searchUrl);
 
-  const top = searchRes?.search?.[0];
+  const hits = searchRes?.search ?? [];
+  const top = hits.find((h) => {
+    const label = h.label ?? "";
+    const desc = h.description ?? "";
+    if (!label) return false;
+    return isCandidateCompatibleWithQuery(constraints, label, desc);
+  });
   if (!top) return null;
 
   const entityUrl = `https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${encodeURIComponent(
@@ -415,7 +292,6 @@ async function searchWikidata(query: string): Promise<WikidataStructured | null>
   if (p2067?.amount) {
     const num = Number(p2067.amount.replace(/^\+/, ""));
     if (Number.isFinite(num) && num > 0) {
-      // Q11570 = kilogram, Q41803 = gram
       massGrams = p2067.unit?.includes("Q11570") ? Math.round(num * 1000) : Math.round(num);
       facts.push(`Mass (P2067): ${massGrams}g`);
     }
@@ -442,153 +318,124 @@ async function searchWikidata(query: string): Promise<WikidataStructured | null>
   };
 }
 
-/** Extracts extra numeric physical cues (like brightness nits, refresh Hz, f-aperture, battery hours) from infobox text. */
-function extractSecondaryMeasurements(
-  infobox: Record<string, string>,
-  existingKeys: Set<string>,
-  primaryUrl: string | null
-): SpecItem[] {
-  const extra: SpecItem[] = [];
+/**
+ * Validates that a live Geekbench 6 result genuinely belongs to the queried brand/generation
+ * instead of an unrelated homonym (e.g., GMKtec NucBox M7 Ryzen 7840HS for "맥미니 m7").
+ */
+function validateGeekbenchAgainstConstraints(
+  gb: GeekbenchLiveResult | null,
+  constraints: IdentityConstraints
+): { valid: boolean; homonymModels: string[] } {
+  if (!gb) return { valid: false, homonymModels: [] };
 
-  const displayVal = infobox.display ?? infobox.screen ?? "";
-  if (displayVal) {
-    if (!existingKeys.has("refresh_hz")) {
-      const hz = displayVal.match(/(\d{2,3})\s*Hz/i);
-      if (hz) {
-        const v = Number(hz[1]);
-        if (v >= 60 && v <= 480) {
-          extra.push({
-            key: "refresh_hz",
-            label: "주사율",
-            category: "디스플레이 · 광학 계측",
-            value: `${v}Hz`,
-            rawNumber: v,
-            unit: "Hz",
-            dataKind: "fact",
-            lifeTip: v >= 120 ? "고주사율 패널로 스크롤·필기 반응이 부드러움" : "표준 60Hz 주사율",
-            sourceName: "Wikipedia Infobox",
-            sourceUrl: primaryUrl,
-          });
-          existingKeys.add("refresh_hz");
-        }
-      }
+  const modelsText = gb.matchedModels.join(" ");
+  const procText = gb.processor ?? "";
+  const combined = `${modelsText} ${procText}`.trim();
+
+  // 1. Apple physical law lock on Geekbench results
+  if (constraints.expectedBrand === "Apple") {
+    if (procText && APPLE_FORBIDDEN_GB_CPU_RE.test(procText)) {
+      return { valid: false, homonymModels: gb.matchedModels.slice(0, 2) };
     }
-    if (!existingKeys.has("brightness_nits")) {
-      const nits = displayVal.match(/(\d{3,4})\s*(?:nits?|cd\/m)/i);
-      if (nits) {
-        const v = Number(nits[1]);
-        if (v >= 200 && v <= 4000) {
-          extra.push({
-            key: "brightness_nits",
-            label: "화면 밝기",
-            category: "디스플레이 · 광학 계측",
-            value: `${v} nits`,
-            rawNumber: v,
-            unit: "nits",
-            dataKind: "claimed",
-            lifeTip: v >= 500 ? "야외 시인성 기준(500 nits) 충족" : "실내 위주 밝기",
-            sourceName: "Wikipedia Infobox",
-            sourceUrl: primaryUrl,
-          });
-          existingKeys.add("brightness_nits");
-        }
-      }
+    const looksAppleModel = /\b(mac|macbook|iphone|ipad|imac|apple)\b/i.test(modelsText);
+    const looksAppleChip = /\bapple\s*[ma]\d/i.test(procText);
+    if (!looksAppleModel && !looksAppleChip) {
+      return { valid: false, homonymModels: gb.matchedModels.slice(0, 2) };
     }
   }
 
-  const lensVal = infobox.lens ?? infobox.camera ?? "";
-  if (lensVal && !existingKeys.has("aperture_f")) {
-    const ap = lensVal.match(/f\/(\d+(?:\.\d+)?)/i);
-    if (ap) {
-      const v = Number(ap[1]);
-      if (v >= 0.95 && v <= 8) {
-        extra.push({
-          key: "aperture_f",
-          label: "최대 개방 조리개",
-          category: "디스플레이 · 광학 계측",
-          value: `f/${v}`,
-          rawNumber: v,
-          unit: "f/",
-          dataKind: "fact",
-          lifeTip: v <= 2.0 ? "저조도 실내·야간 촬영과 배경 흐림에 유리" : "스냅·일상 촬영 표준 조리개",
-          sourceName: "Wikipedia Infobox",
-          sourceUrl: primaryUrl,
-        });
-        existingKeys.add("aperture_f");
-      }
+  // 2. Non-Apple brand lock: if matched models belong to a completely different brand, reject
+  if (constraints.expectedBrand && gb.matchedModels.length > 0) {
+    const anyBrandMatches = gb.matchedModels.some((m) => {
+      const mc = extractIdentityConstraints(m);
+      return (
+        !mc.expectedBrand ||
+        mc.expectedBrand.toLowerCase() === constraints.expectedBrand!.toLowerCase()
+      );
+    });
+    if (!anyBrandMatches) {
+      return { valid: false, homonymModels: gb.matchedModels.slice(0, 2) };
     }
   }
 
-  const batVal = infobox.battery ?? "";
-  if (batVal && !existingKeys.has("battery_hours")) {
-    const hrs = batVal.match(/(\d+(?:\.\d+)?)\s*(?:hours?|hrs?)\b/i);
-    if (hrs) {
-      const v = Number(hrs[1]);
-      if (v >= 1 && v <= 100) {
-        extra.push({
-          key: "battery_hours",
-          label: "배터리 지속시간",
-          category: "배터리 · 발열 · 전력",
-          value: `${v}시간`,
-          rawNumber: v,
-          unit: "시간",
-          dataKind: "claimed",
-          lifeTip: null,
-          sourceName: "Wikipedia Infobox",
-          sourceUrl: primaryUrl,
-        });
-        existingKeys.add("battery_hours");
-      }
+  // 3. Generation token lock
+  for (const tok of constraints.expectedGenTokens) {
+    if (!matchesExpectedGenToken(combined, tok)) {
+      return { valid: false, homonymModels: gb.matchedModels.slice(0, 2) };
     }
   }
 
-  return extra;
+  return { valid: true, homonymModels: [] };
 }
 
+/**
+ * Fetches verified structured open-web evidence (EN Wikipedia Infobox, Wikidata, Geekbench 6)
+ * strictly validated against the query's entity identity constraints.
+ *
+ * IMPORTANT: Never fabricates a standalone `deterministicProfile` by blindly stamping raw query
+ * strings onto scraped snippets (`deterministicProfile` is always `null`).
+ */
 export async function fetchOpenWebDevice(query: string, options: OpenWebOptions = {}): Promise<OpenWebResult> {
   const canonicalName = options.canonicalName || query.trim();
-  const wikiSearchTerm = options.wikiQuery || canonicalName;
-  const category = detectCategory(`${query} ${canonicalName}`);
-  const shouldFetchGeekbench = COMPUTE_CATEGORIES.has(category);
+  const constraints = options.constraints ?? extractIdentityConstraints(query);
 
-  const [enWiki, wikidata, geekbench] = await Promise.all([
-    searchEnglishWikipediaInfobox(wikiSearchTerm),
-    searchWikidata(wikiSearchTerm),
-    shouldFetchGeekbench ? fetchGeekbenchLive(options.geekbenchQuery || canonicalName) : Promise.resolve(null),
-  ]);
-
-  const sources: OpenWebSource[] = [];
-  if (enWiki) sources.push({ title: `Wikipedia (EN Infobox): ${enWiki.title}`, url: enWiki.url });
-  if (wikidata) sources.push({ title: `Wikidata: ${wikidata.label}`, url: wikidata.url });
-  if (geekbench) sources.push({ title: "Geekbench 6 Browser", url: geekbench.cpuSearchUrl });
-
-  const infobox = enWiki ? parseAllInfoboxes(enWiki.wikitext, canonicalName) : {};
-  const hasInfobox = Object.keys(infobox).length > 0;
-  const hasWikidataFacts = Boolean(wikidata && wikidata.facts.length > 0);
-  const hasGeekbench = Boolean(geekbench);
-
-  // Even if wiki/wikidata fail, if siliconHint exists, we can still enrich from Layer 1 Silicon DB
-  if (!hasInfobox && !hasWikidataFacts && !hasGeekbench && !options.siliconHint) {
+  if (constraints.hasBrandContradiction) {
     return {
       found: false,
       title: null,
       rawText: "",
       sources: [],
       deterministicProfile: null,
+      homonymModels: [],
+    };
+  }
+
+  const wikiSearchTerm = options.wikiQuery || canonicalName;
+  const category = detectCategory(`${query} ${canonicalName}`);
+  const shouldFetchGeekbench = COMPUTE_CATEGORIES.has(category);
+
+  const [enWiki, wikidata, rawGeekbench] = await Promise.all([
+    searchEnglishWikipediaInfobox(wikiSearchTerm, constraints),
+    searchWikidata(wikiSearchTerm, constraints),
+    shouldFetchGeekbench ? fetchGeekbenchLive(options.geekbenchQuery || canonicalName) : Promise.resolve(null),
+  ]);
+
+  const gbCheck = validateGeekbenchAgainstConstraints(rawGeekbench, constraints);
+  const geekbench = gbCheck.valid ? rawGeekbench : null;
+  const homonymModels = gbCheck.homonymModels;
+
+  const sources: OpenWebSource[] = [];
+  if (enWiki) sources.push({ title: `Wikipedia (EN Infobox): ${enWiki.title}`, url: enWiki.url });
+  if (wikidata) sources.push({ title: `Wikidata: ${wikidata.label}`, url: wikidata.url });
+  if (geekbench) sources.push({ title: "Geekbench 6 Browser", url: geekbench.cpuSearchUrl });
+
+  const infobox = enWiki?.infobox ?? {};
+  const hasInfobox = Object.keys(infobox).length > 0;
+  const hasWikidataFacts = Boolean(wikidata && wikidata.facts.length > 0);
+  const hasGeekbench = Boolean(geekbench);
+
+  if (!hasInfobox && !hasWikidataFacts && !hasGeekbench) {
+    return {
+      found: false,
+      title: null,
+      rawText: "",
+      sources: [],
+      deterministicProfile: null,
+      homonymModels,
     };
   }
 
   const parts: string[] = [];
-  parts.push(`Canonical Device: ${canonicalName}`);
+  parts.push(`Queried Device: ${canonicalName}`);
   if (enWiki?.title) parts.push(`Wikipedia Title: ${enWiki.title}`);
   if (wikidata?.facts.length) parts.push(`Wikidata Structured Claims:\n${wikidata.facts.join("\n")}`);
   if (geekbench) {
     parts.push(
-      `Geekbench 6 Live Median:\n- Single-Core: ${geekbench.singleCore ?? "N/A"}\n- Multi-Core: ${
-        geekbench.multiCore ?? "N/A"
-      }\n- GPU Compute: ${geekbench.gpuCompute ?? "N/A"} (${geekbench.gpuApi ?? "N/A"})\n- Processor: ${
-        geekbench.processor ?? "N/A"
-      }`
+      `Geekbench 6 Live Median:\n- Matched Models: ${geekbench.matchedModels.join(", ") || "N/A"}\n- Single-Core: ${
+        geekbench.singleCore ?? "N/A"
+      }\n- Multi-Core: ${geekbench.multiCore ?? "N/A"}\n- GPU Compute: ${geekbench.gpuCompute ?? "N/A"} (${
+        geekbench.gpuApi ?? "N/A"
+      })\n- Processor: ${geekbench.processor ?? "N/A"}`
     );
   }
   const infoboxEntries = Object.entries(infobox).slice(0, 35);
@@ -596,143 +443,12 @@ export async function fetchOpenWebDevice(query: string, options: OpenWebOptions 
     parts.push(`English Wikipedia Infobox:\n${infoboxEntries.map(([k, v]) => `- ${k}: ${v}`).join("\n")}`);
   }
 
-  const rawText = parts.join("\n\n").slice(0, 7500);
-  const primaryUrl = enWiki?.url ?? wikidata?.url ?? geekbench?.cpuSearchUrl ?? null;
-
-  const grouped = new Map<string, SpecItem[]>();
-  const seenKeys = new Set<string>();
-
-  const pushItem = (groupName: string, item: SpecItem) => {
-    if (seenKeys.has(item.key)) return;
-    seenKeys.add(item.key);
-    const list = grouped.get(groupName) ?? [];
-    list.push(item);
-    grouped.set(groupName, list);
-  };
-
-  // 1. Live Geekbench 6 measurements first
-  if (geekbench) {
-    for (const gbItem of geekbenchResultToSpecItems(geekbench)) {
-      pushItem("벤치마크 실측 (CPU · GPU · 유지율)", gbItem);
-    }
-    if (geekbench.processor && !infobox.cpu && !infobox.soc && !infobox.processor) {
-      pushItem("연산 · 아키텍처", {
-        key: "chipset",
-        label: "탑재 칩셋 (SoC / CPU)",
-        category: "연산 · 아키텍처",
-        value: geekbench.processor,
-        rawNumber: null,
-        unit: null,
-        dataKind: "fact",
-        lifeTip: "Geekbench 6 실측 제출 기기에서 감지된 프로세서",
-        sourceName: "Geekbench 6 Browser",
-        sourceUrl: geekbench.cpuSearchUrl,
-      });
-    }
-  }
-
-  // 2. English Wikipedia Infobox structured rows
-  for (const mapping of INFOBOX_MAP) {
-    const matchedKey = mapping.keys.find((k) => Boolean(infobox[k]));
-    if (!matchedKey) continue;
-    const val = infobox[matchedKey];
-    const num = mapping.extractNum ? mapping.extractNum(val) : null;
-    pushItem(mapping.group, {
-      key: mapping.specKey,
-      label: mapping.label,
-      category: mapping.group,
-      value: val,
-      rawNumber: num,
-      unit: num !== null ? mapping.unit ?? null : null,
-      dataKind: "fact",
-      lifeTip: null,
-      sourceName: "Wikipedia Infobox",
-      sourceUrl: enWiki?.url ?? primaryUrl,
-    });
-  }
-
-  // 3. Secondary measurements extracted from Infobox values (Hz, nits, f-aperture, hours)
-  for (const item of extractSecondaryMeasurements(infobox, seenKeys, enWiki?.url ?? primaryUrl)) {
-    const list = grouped.get(item.category) ?? [];
-    list.push(item);
-    grouped.set(item.category, list);
-  }
-
-  // 4. Wikidata structured numeric properties (mass, power)
-  if (wikidata?.massGrams && !seenKeys.has("weight_g")) {
-    pushItem("포트 · 무선 · 물리 규격", {
-      key: "weight_g",
-      label: "무게",
-      category: "포트 · 무선 · 물리 규격",
-      value: `${wikidata.massGrams.toLocaleString("ko-KR")}g`,
-      rawNumber: wikidata.massGrams,
-      unit: "g",
-      dataKind: "fact",
-      lifeTip: null,
-      sourceName: "Wikidata (P2067)",
-      sourceUrl: wikidata.url,
-    });
-  }
-  if (wikidata?.powerWatts && !seenKeys.has("power_load_w")) {
-    pushItem("배터리 · 발열 · 전력", {
-      key: "power_load_w",
-      label: "정격 소비전력",
-      category: "배터리 · 발열 · 전력",
-      value: `${wikidata.powerWatts}W`,
-      rawNumber: wikidata.powerWatts,
-      unit: "W",
-      dataKind: "fact",
-      lifeTip: null,
-      sourceName: "Wikidata (P2149)",
-      sourceUrl: wikidata.url,
-    });
-  }
-
-  const brand = infobox.manufacturer ?? infobox.developer ?? infobox.brand ?? null;
-  const releaseDate =
-    infobox.released ?? infobox.release_date ?? infobox.introdate ?? wikidata?.releaseDate ?? null;
-
-  const specGroups: SpecGroup[] = [...grouped.entries()].map(([group, items]) => ({ group, items }));
-
-  let deterministicProfile = sanitizeDeviceProfile(
-    {
-      device: {
-        name: canonicalName,
-        brand,
-        category,
-        categoryLabel: CATEGORY_LABEL[category],
-        releaseDate,
-        priceBands: [],
-        oneLiner: null,
-      },
-      specGroups,
-      checkpoints: [],
-      suggestedRivals: [],
-    },
-    canonicalName
-  );
-
-  // 5. Auto-attach Layer 1 Silicon DB benchmarks if any chip is detected
-  const siliconHint = [options.siliconHint, geekbench?.processor, infobox.soc, infobox.cpu, infobox.processor, infobox.gpu]
-    .filter(Boolean)
-    .join(" ");
-  deterministicProfile = enrichProfileWithSilicon(deterministicProfile, siliconHint);
-
-  if (deterministicProfile.specGroups.length === 0) {
-    return {
-      found: false,
-      title: enWiki?.title ?? wikidata?.label ?? canonicalName,
-      rawText,
-      sources,
-      deterministicProfile: null,
-    };
-  }
-
   return {
     found: true,
     title: enWiki?.title ?? wikidata?.label ?? canonicalName,
-    rawText,
+    rawText: parts.join("\n\n").slice(0, 7500),
     sources,
-    deterministicProfile,
+    deterministicProfile: null,
+    homonymModels,
   };
 }

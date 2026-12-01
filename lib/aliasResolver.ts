@@ -1,3 +1,4 @@
+import { extractIdentityConstraints, isCandidateCompatibleWithQuery } from "./entityGate";
 import type { GenerationOption } from "./types";
 
 export interface AliasResolution {
@@ -22,6 +23,11 @@ const GENERATION_FAMILIES: Record<string, GenerationOption[]> = {
     { label: "14형 · M4 Pro", query: "Apple MacBook Pro 14 (M4 Pro, 2024)" },
     { label: "16형 · M4 Pro", query: "Apple MacBook Pro 16 (M4 Pro, 2024)" },
     { label: "16형 · M4 Max", query: "Apple MacBook Pro 16 (M4 Max, 2024)" },
+  ],
+  mac_mini: [
+    { label: "M4 (2024)", query: "Apple Mac mini (M4, 2024)" },
+    { label: "M4 Pro (2024)", query: "Apple Mac mini (M4 Pro, 2024)" },
+    { label: "M2 (2023)", query: "Apple Mac mini (M2, 2023)" },
   ],
   ipad_pro_11: [
     { label: "Pro 11형 M4", query: "Apple iPad Pro 11 (M4, 2024)" },
@@ -212,6 +218,7 @@ const ALIAS_RULES: AliasRule[] = [
   },
   {
     canonicalName: "Apple Mac mini (M4, 2024)",
+    familyKey: "mac_mini",
     siliconHint: "Apple M4",
     aliases: [
       "맥미니 m4",
@@ -220,6 +227,33 @@ const ALIAS_RULES: AliasRule[] = [
       "mac mini m4",
       "apple mac mini m4",
       "apple mac mini m4 2024",
+    ],
+  },
+  {
+    canonicalName: "Apple Mac mini (M4 Pro, 2024)",
+    familyKey: "mac_mini",
+    siliconHint: "Apple M4 Pro",
+    aliases: [
+      "맥미니 m4 pro",
+      "맥미니 m4 프로",
+      "맥 미니 m4 pro",
+      "맥 미니 m4 프로",
+      "mac mini m4 pro",
+      "apple mac mini m4 pro",
+      "apple mac mini m4 pro 2024",
+    ],
+  },
+  {
+    canonicalName: "Apple Mac mini (M2, 2023)",
+    familyKey: "mac_mini",
+    siliconHint: "Apple M2",
+    aliases: [
+      "맥미니 m2",
+      "맥 미니 m2",
+      "m2 맥미니",
+      "mac mini m2",
+      "apple mac mini m2",
+      "apple mac mini m2 2023",
     ],
   },
   {
@@ -622,9 +656,19 @@ for (const rule of ALIAS_RULES) {
 
 export function resolveDeviceAlias(rawQuery: string): AliasResolution {
   const cleaned = rawQuery.trim();
+  const constraints = extractIdentityConstraints(cleaned);
+
+  // Never resolve a physically contradictory query (e.g., "맥북프로 라이젠") to a real device alias
+  if (constraints.hasBrandContradiction) {
+    return {
+      canonicalName: cleaned,
+      matchedAlias: false,
+    };
+  }
+
   const normalized = normAlias(cleaned);
   const direct = EXACT_ALIAS_MAP.get(normalized);
-  if (direct) {
+  if (direct && isCandidateCompatibleWithQuery(constraints, direct.canonicalName, direct.siliconHint ?? "")) {
     return {
       canonicalName: direct.canonicalName,
       matchedAlias: true,
@@ -638,17 +682,23 @@ export function resolveDeviceAlias(rawQuery: string): AliasResolution {
 
   // Handle "7500F + 4070 Ti" or "Ryzen 7 7500F + 4070 Ti" custom PC normalization
   if (/7500f/i.test(normalized) && /4070\s*ti/i.test(normalized)) {
-    return {
-      canonicalName: "AMD Ryzen 5 7500F + NVIDIA GeForce RTX 4070 Ti 조립 PC",
-      matchedAlias: true,
-      siliconHint: "AMD Ryzen 5 7500F NVIDIA GeForce RTX 4070 Ti",
-    };
+    const comboCanonical = "AMD Ryzen 5 7500F + NVIDIA GeForce RTX 4070 Ti 조립 PC";
+    if (isCandidateCompatibleWithQuery(constraints, comboCanonical)) {
+      return {
+        canonicalName: comboCanonical,
+        matchedAlias: true,
+        siliconHint: "AMD Ryzen 5 7500F NVIDIA GeForce RTX 4070 Ti",
+      };
+    }
   }
 
   // Compact spacing match (e.g. "맥북에어m1" or "아이폰16프로" without space)
   const compact = normalized.replace(/\s+/g, "");
   for (const [k, rule] of EXACT_ALIAS_MAP.entries()) {
-    if (k.replace(/\s+/g, "") === compact) {
+    if (
+      k.replace(/\s+/g, "") === compact &&
+      isCandidateCompatibleWithQuery(constraints, rule.canonicalName, rule.siliconHint ?? "")
+    ) {
       return {
         canonicalName: rule.canonicalName,
         matchedAlias: true,

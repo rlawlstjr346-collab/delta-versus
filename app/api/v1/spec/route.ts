@@ -37,14 +37,19 @@ export async function GET(request: Request) {
 
   if (intent.mode === "single") {
     const resolved = await resolveDeviceProfile(intent.a, { regionSku });
+    const isUnresolved = resolved.pipeline === "unresolved";
     const variantConfig = buildUniversalVariantConfig(resolved.profile);
-    const refurbished = buildRefurbishedGuide(resolved.profile, null);
+    const refurbished = isUnresolved ? null : buildRefurbishedGuide(resolved.profile, null);
+    const headers = isUnresolved
+      ? { ...PUBLIC_API_HEADERS, "Cache-Control": "private, no-store" }
+      : PUBLIC_API_HEADERS;
 
     return NextResponse.json(
       {
         mode: "single",
         regionSku,
         device: resolved.profile.device,
+        ...(resolved.profile.resolution ? { resolution: resolved.profile.resolution } : {}),
         options: {
           cpu: variantConfig.cpuOptions,
           gpu: variantConfig.gpuOptions,
@@ -59,7 +64,7 @@ export async function GET(request: Request) {
           generatedAt: new Date().toISOString(),
         },
       },
-      { status: 200, headers: PUBLIC_API_HEADERS }
+      { status: 200, headers }
     );
   }
 

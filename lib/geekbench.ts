@@ -8,6 +8,7 @@ export interface GeekbenchLiveResult {
   gpuCompute: number | null;
   gpuApi: string | null;
   processor: string | null;
+  matchedModels: string[];
   sampleCount: number;
   cpuSearchUrl: string;
   computeSearchUrl: string;
@@ -48,10 +49,23 @@ function parseGeekbenchCpuHtml(html: string): {
   singleCore: number | null;
   multiCore: number | null;
   processor: string | null;
+  matchedModels: string[];
   sampleCount: number;
 } {
   const singles: number[] = [];
   const multis: number[] = [];
+  const matchedModels: string[] = [];
+  const seenModels = new Set<string>();
+
+  for (const m of html.matchAll(/class=['"][^'"]*list-col-model[^'"]*['"][^>]*>[\s\S]{0,240}?<a[^>]*>([^<]{2,90})<\/a>/gi)) {
+    const modelName = m[1].replace(/\s+/g, " ").trim();
+    const key = modelName.toLowerCase();
+    if (modelName && !seenModels.has(key)) {
+      seenModels.add(key);
+      matchedModels.push(modelName);
+    }
+    if (matchedModels.length >= 6) break;
+  }
 
   // Geekbench 6 search results render blocks containing:
   // Single-Core Score ... <span class="list-col-text-score">2345</span>
@@ -99,6 +113,7 @@ function parseGeekbenchCpuHtml(html: string): {
     singleCore: median(singles),
     multiCore: median(multis),
     processor,
+    matchedModels,
     sampleCount: Math.max(singles.length, multis.length),
   };
 }
@@ -131,7 +146,9 @@ export async function fetchGeekbenchLive(query: string): Promise<GeekbenchLiveRe
   const [cpuHtml, computeHtml] = await Promise.all([fetchHtml(cpuSearchUrl), fetchHtml(computeSearchUrl)]);
   if (!cpuHtml && !computeHtml) return null;
 
-  const cpu = cpuHtml ? parseGeekbenchCpuHtml(cpuHtml) : { singleCore: null, multiCore: null, processor: null, sampleCount: 0 };
+  const cpu = cpuHtml
+    ? parseGeekbenchCpuHtml(cpuHtml)
+    : { singleCore: null, multiCore: null, processor: null, matchedModels: [], sampleCount: 0 };
   const compute = computeHtml ? parseGeekbenchComputeHtml(computeHtml) : { gpuCompute: null, gpuApi: null };
 
   if (cpu.singleCore === null && cpu.multiCore === null && compute.gpuCompute === null) {
@@ -144,6 +161,7 @@ export async function fetchGeekbenchLive(query: string): Promise<GeekbenchLiveRe
     gpuCompute: compute.gpuCompute,
     gpuApi: compute.gpuApi,
     processor: cpu.processor,
+    matchedModels: cpu.matchedModels,
     sampleCount: cpu.sampleCount,
     cpuSearchUrl,
     computeSearchUrl,

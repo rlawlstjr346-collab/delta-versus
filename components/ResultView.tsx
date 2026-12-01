@@ -6,6 +6,7 @@ import { isChinaDomestic } from "@/lib/category";
 import type { SavedVerifiedDevice } from "@/lib/clientDeviceDetect";
 import { compareDevices } from "@/lib/compare";
 import { makeShortDeviceLabel } from "@/lib/constellation";
+import { isVerifiedAppleSiliconProfile } from "@/lib/entityGate";
 import {
   buildRefurbishedGuide,
   partitionCompareAccordionSpecs,
@@ -222,7 +223,7 @@ function resolveGpuDisplay(profile: DeviceProfile | null): { title: string; sub:
       };
     }
     if (cpuOrSoc) {
-      if (cpuOrSoc.kind === "apple_soc") {
+      if (cpuOrSoc.kind === "apple_soc" && isVerifiedAppleSiliconProfile(profile)) {
         const gpuCores = cpuOrSoc.cores?.match(/(\d+(?:~\d+)?코어\s*GPU)/i)?.[1];
         return {
           title: `${cpuOrSoc.name} 통합 GPU${gpuCores ? ` (${gpuCores})` : ""}`,
@@ -640,6 +641,7 @@ export function ResultView({
     const selB = { cpu: activeCpuB, gpu: activeGpuB, sku: activeSkuB };
 
     if (result.mode === "single") {
+      if (result.meta.pipeline[0] === "unresolved") return result;
       if (!selA.cpu && !selA.gpu && !selA.sku) return result;
       const nextProfile = applyUniversalSelectionToProfile(result, selA);
       const nextMarkets = buildUniversalMarketLinks(
@@ -647,7 +649,8 @@ export function ResultView({
         result.device.name,
         result.device.category,
         regionSku,
-        selA
+        selA,
+        nextProfile
       );
       return {
         ...result,
@@ -657,9 +660,13 @@ export function ResultView({
     }
 
     const nextA =
-      selA.cpu || selA.gpu || selA.sku ? applyUniversalSelectionToProfile(result.a, selA) : result.a;
+      result.meta.pipeline[0] !== "unresolved" && (selA.cpu || selA.gpu || selA.sku)
+        ? applyUniversalSelectionToProfile(result.a, selA)
+        : result.a;
     const nextB =
-      selB.cpu || selB.gpu || selB.sku ? applyUniversalSelectionToProfile(result.b, selB) : result.b;
+      result.meta.pipeline[1] !== "unresolved" && (selB.cpu || selB.gpu || selB.sku)
+        ? applyUniversalSelectionToProfile(result.b, selB)
+        : result.b;
     const recomputed = compareDevices(nextA, nextB, regionSku);
     return {
       ...result,
@@ -669,26 +676,44 @@ export function ResultView({
       comparisonRows: recomputed.comparisonRows,
       powerTcoNote: recomputed.powerTcoNote,
       marketLinks: {
-        a: buildUniversalMarketLinks(
-          result.marketLinks.a,
-          result.a.device.name,
-          result.a.device.category,
-          regionSku,
-          selA
-        ),
-        b: buildUniversalMarketLinks(
-          result.marketLinks.b,
-          result.b.device.name,
-          result.b.device.category,
-          regionSku,
-          selB
-        ),
+        a:
+          result.meta.pipeline[0] === "unresolved"
+            ? []
+            : buildUniversalMarketLinks(
+                result.marketLinks.a,
+                nextA.device.name,
+                nextA.device.category,
+                regionSku,
+                selA,
+                nextA
+              ),
+        b:
+          result.meta.pipeline[1] === "unresolved"
+            ? []
+            : buildUniversalMarketLinks(
+                result.marketLinks.b,
+                nextB.device.name,
+                nextB.device.category,
+                regionSku,
+                selB,
+                nextB
+              ),
       },
     };
   }, [result, activeCpuA, activeGpuA, activeSkuA, activeCpuB, activeGpuB, activeSkuB, regionSku]);
 
   const profileA = effectiveResult.mode === "compare" ? effectiveResult.a : effectiveResult;
   const profileB = effectiveResult.mode === "compare" ? effectiveResult.b : null;
+
+  const isUnresolvedA =
+    effectiveResult.meta.pipeline[0] === "unresolved" ||
+    Boolean(profileA.resolution && profileA.resolution.status !== "verified_released");
+  const isUnresolvedB = Boolean(
+    profileB &&
+      (effectiveResult.meta.pipeline[1] === "unresolved" ||
+        (profileB.resolution && profileB.resolution.status !== "verified_released"))
+  );
+  const hasAnyUnresolved = isUnresolvedA || isUnresolvedB;
 
   const shortA = makeShortDeviceLabel(profileA.device.name);
   const shortB = profileB ? makeShortDeviceLabel(profileB.device.name) : null;
@@ -964,6 +989,90 @@ export function ResultView({
 
       {/* Main Single-Sheet Container */}
       <div className="site-wrap ac-sheet-wrap">
+        {hasAnyUnresolved ? (
+          <section className="ac-unresolved-section" aria-label="정식 출시 기기 미확인 안내" data-testid="unresolved-notice">
+            {([
+              isUnresolvedA ? { slot: "A" as const, profile: profileA } : null,
+              isUnresolvedB && profileB ? { slot: "B" as const, profile: profileB } : null,
+            ].filter(Boolean) as Array<{ slot: "A" | "B"; profile: DeviceProfile }>).map(({ slot, profile }) => {
+              const resInfo = profile.resolution;
+              const rawLabel = resInfo?.rawQuery || profile.device.name;
+              const isContradictory = resInfo?.status === "nonexistent_or_contradictory";
+              const reasonText =
+                resInfo?.reason ||
+                "아직 출시되지 않은 세대이거나 모델명 오타일 수 있습니다.";
+              const allSuggestions = resInfo?.suggestions ?? [];
+              const primarySuggestions = allSuggestions.filter((s) => s.kind !== "homonym_other_brand");
+              const homonymSuggestions = allSuggestions.filter((s) => s.kind === "homonym_other_brand");
+
+              const handlePickSuggestion = (targetName: string) => {
+                if (isCompare && profileB) {
+                  if (slot === "A") onCompareWith(targetName, profileB.device.name);
+                  else onCompareWith(profileA.device.name, targetName);
+                } else {
+                  onSelectSingle(targetName);
+                }
+              };
+
+              return (
+                <div key={slot} className="ac-unresolved-block" data-testid={`unresolved-block-${slot.toLowerCase()}`}>
+                  <span className="ac-unresolved-kicker">
+                    {isContradictory ? "브랜드 · 칩셋 조합 미확인" : "정식 출시 기기 미확인"}
+                  </span>
+                  <h1 className="ac-unresolved-title" data-testid="unresolved-heading">
+                    &lsquo;{rawLabel}&rsquo;에 해당하는 정식 출시 기기를 찾을 수 없습니다.
+                  </h1>
+                  <p className="ac-unresolved-reason" data-testid="unresolved-reason">
+                    {reasonText}
+                  </p>
+                  <p className="ac-unresolved-sub">
+                    아직 출시되지 않은 세대이거나 모델명 오타·비호환 칩셋 조합일 수 있습니다. 확인되지 않은 추정 수치나 타사 기기 스펙은 표시하지 않습니다.
+                  </p>
+
+                  {primarySuggestions.length > 0 && (
+                    <div className="ac-unresolved-group" data-testid="unresolved-primary-suggestions">
+                      <h2 className="ac-unresolved-group-title">현재 비교 가능한 정식 출시 모델 바로가기</h2>
+                      <div className="ac-pill-group">
+                        {primarySuggestions.map((item) => (
+                          <button
+                            key={item.name}
+                            type="button"
+                            className="ac-pill ac-unresolved-pill"
+                            onClick={() => handlePickSuggestion(item.name)}
+                            data-testid="unresolved-suggestion-pill"
+                          >
+                            {item.label ?? item.name}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {homonymSuggestions.length > 0 && (
+                    <div className="ac-unresolved-group" data-testid="unresolved-homonym-suggestions">
+                      <h2 className="ac-unresolved-group-title">동명 타사 기기를 찾으셨나요?</h2>
+                      <div className="ac-pill-group">
+                        {homonymSuggestions.map((item) => (
+                          <button
+                            key={item.name}
+                            type="button"
+                            className="ac-pill ac-unresolved-pill-muted"
+                            onClick={() => handlePickSuggestion(item.name)}
+                            data-testid="unresolved-homonym-pill"
+                            title={item.reason}
+                          >
+                            {item.label ?? item.name}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </section>
+        ) : (
+        <>
         {/* ====================================================================
             2. FORMAL DEVICE TITLE + CONFIRMED SPEC SUMMARY + UNIVERSAL SKU PILLS
            ==================================================================== */}
@@ -1749,6 +1858,8 @@ export function ResultView({
             </div>
           )}
         </section>
+        </>
+        )}
       </div>
     </div>
   );

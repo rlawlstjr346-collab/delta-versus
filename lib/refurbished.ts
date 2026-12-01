@@ -1,7 +1,8 @@
 import { extractBenchmarkMetrics, extractCompareBarMetrics, type BenchmarkBarItem, type CompareBarItem } from "./benchmarks/metrics";
-import { isAppleDevice, isChinaDomestic } from "./category";
+import { isChinaDomestic } from "./category";
 import type { SavedVerifiedDevice } from "./clientDeviceDetect";
 import { parsePriceManwon } from "./constellation";
+import { isVerifiedAppleProfile } from "./entityGate";
 import { inferRamMetadata } from "./specPinning";
 import type { CategoryKey, ComparisonRow, DeviceProfile, SpecGroup, SpecItem } from "./types";
 
@@ -130,7 +131,7 @@ export function estimateSavedDeviceUsedManwon(saved: SavedVerifiedDevice | null)
 function buildDomainCheckpoints(profile: DeviceProfile): RefurbCheckItem[] {
   const cat: CategoryKey = profile.device.category;
   const name = profile.device.name;
-  const isApple = isAppleDevice(name);
+  const isApple = isVerifiedAppleProfile(profile);
   const isChina = isChinaDomestic(name);
   const ramItem = findSpec(profile, "ram_gb");
   const nitsItem = findSpec(profile, "brightness_nits");
@@ -307,7 +308,7 @@ export function buildRefurbishedGuide(
   const releaseYear = parseReleaseYear(profile.device.releaseDate, profile.device.name);
   const currentYear = 2026;
   const ageYears = releaseYear !== null ? Math.max(0, Math.min(6, currentYear - releaseYear)) : 1;
-  const isApple = isAppleDevice(profile.device.name);
+  const isApple = isVerifiedAppleProfile(profile);
 
   // Realistic annual depreciation factor (Apple holds slightly stronger resale value)
   const annualDrop = isApple ? 0.065 : 0.095;

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { compareDevices } from "@/lib/compare";
 import { selectEcosystemPeers } from "@/lib/constellationPeers";
 import { parseIntent } from "@/lib/intent";
-import { buildMarketLinks } from "@/lib/markets";
+import { buildMarketLinksForProfile } from "@/lib/markets";
 import { resolveDeviceProfile } from "@/lib/pipeline";
 import type { AnalyzeRequest, CompareResult, RegionSku, SingleResult } from "@/lib/types";
 
@@ -50,16 +50,15 @@ export async function POST(request: Request) {
 
   if (intent.mode === "single") {
     const resolved = await resolveDeviceProfile(intent.a, { regionSku, forceRefresh });
+    const isUnresolved = resolved.pipeline === "unresolved";
     const result: SingleResult = {
       mode: "single",
       regionSku,
       ...resolved.profile,
-      marketLinks: buildMarketLinks(
-        buildMarketQueryForProfile(resolved.profile),
-        resolved.profile.device.category,
-        regionSku
-      ),
-      peers: selectEcosystemPeers(resolved.profile, null, 16),
+      marketLinks: isUnresolved
+        ? []
+        : buildMarketLinksForProfile(resolved.profile, buildMarketQueryForProfile(resolved.profile), regionSku),
+      peers: isUnresolved ? [] : selectEcosystemPeers(resolved.profile, null, 16),
       meta: {
         cached: resolved.cached,
         pipeline: [resolved.pipeline],
@@ -68,7 +67,9 @@ export async function POST(request: Request) {
         notes: resolved.notes,
       },
     };
-    return NextResponse.json(result, { headers: { "Cache-Control": cacheHeader } });
+    return NextResponse.json(result, {
+      headers: { "Cache-Control": isUnresolved ? "private, no-store" : cacheHeader },
+    });
   }
 
   const [resA, resB] = await Promise.all([
@@ -76,6 +77,7 @@ export async function POST(request: Request) {
     resolveDeviceProfile(intent.b, { regionSku, forceRefresh }),
   ]);
 
+  const anyUnresolved = resA.pipeline === "unresolved" || resB.pipeline === "unresolved";
   const { verdict, comparisonRows, powerTcoNote } = compareDevices(resA.profile, resB.profile, regionSku);
 
   const compareResult: CompareResult = {
@@ -87,10 +89,16 @@ export async function POST(request: Request) {
     comparisonRows,
     powerTcoNote,
     marketLinks: {
-      a: buildMarketLinks(buildMarketQueryForProfile(resA.profile), resA.profile.device.category, regionSku),
-      b: buildMarketLinks(buildMarketQueryForProfile(resB.profile), resB.profile.device.category, regionSku),
+      a:
+        resA.pipeline === "unresolved"
+          ? []
+          : buildMarketLinksForProfile(resA.profile, buildMarketQueryForProfile(resA.profile), regionSku),
+      b:
+        resB.pipeline === "unresolved"
+          ? []
+          : buildMarketLinksForProfile(resB.profile, buildMarketQueryForProfile(resB.profile), regionSku),
     },
-    peers: selectEcosystemPeers(resA.profile, resB.profile, 16),
+    peers: anyUnresolved ? [] : selectEcosystemPeers(resA.profile, resB.profile, 16),
     meta: {
       cached: resA.cached && resB.cached,
       pipeline: [resA.pipeline, resB.pipeline],
@@ -100,5 +108,7 @@ export async function POST(request: Request) {
     },
   };
 
-  return NextResponse.json(compareResult, { headers: { "Cache-Control": cacheHeader } });
+  return NextResponse.json(compareResult, {
+    headers: { "Cache-Control": anyUnresolved ? "private, no-store" : cacheHeader },
+  });
 }

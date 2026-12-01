@@ -8,7 +8,8 @@ interface CacheEntry<T = unknown> {
 }
 
 const DEFAULT_CACHE_PATH = ".cache/device-intel.json";
-export const CACHE_VERSION = "v3";
+export const CACHE_KEY_PREFIX = "v2:";
+export const CACHE_VERSION = "v4";
 export const MAX_LRU_ENTRIES = 250;
 
 const lruStore = new Map<string, CacheEntry>();
@@ -257,4 +258,8 @@ export function normalizeCacheKey(raw: string): string {
     .toLowerCase()
     .replace(/[\s\-_/+]+/g, " ")
     .replace(/\s+/g, " ");
+}
+
+export function buildProfileCacheKey(canonicalName: string): string {
+  return `${CACHE_KEY_PREFIX}profile:${CACHE_VERSION}:${normalizeCacheKey(canonicalName)}`;
 }

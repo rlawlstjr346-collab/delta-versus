@@ -1,5 +1,5 @@
 import { applySiliconOverrideToProfile, detectSiliconEntries, findStandaloneSiliconEntry } from "./benchmarks/siliconDb";
-import { isAppleDevice } from "./category";
+import { isVerifiedAppleProfile, isVerifiedAppleSiliconProfile } from "./entityGate";
 import type { DeviceOptionCatalog, DeviceProfile, RamSlotType, SpecItem, SpecPin } from "./types";
 
 const VALID_RAM_GB = new Set([4, 6, 8, 12, 16, 18, 24, 32, 36, 48, 64, 96, 128, 192, 256]);
@@ -242,7 +242,8 @@ export function inferRamMetadata(
     ...profile.specGroups.flatMap((g) => g.items.map((i) => `${i.key}:${i.value ?? ""}`)),
   ].join(" ");
 
-  const isApple = isAppleDevice(name);
+  const isApple = isVerifiedAppleProfile(profile);
+  const isAppleSilicon = isVerifiedAppleSiliconProfile(profile);
   const isWorkstationOrUpgradeableLaptop =
     cat === "laptop" &&
     !isApple &&
@@ -255,14 +256,14 @@ export function inferRamMetadata(
   if (slotType === "unknown") {
     if (cat === "desktop_pc") {
       slotType = "dimm_upgradeable";
-    } else if (isApple || cat === "phone" || cat === "tablet" || cat === "umpc") {
+    } else if (isAppleSilicon || isApple || cat === "phone" || cat === "tablet" || cat === "umpc") {
       slotType = "soldered_fixed";
     } else if (isWorkstationOrUpgradeableLaptop) {
       slotType = "sodimm_upgradeable";
     } else if (cat === "mini_pc") {
-      slotType = /mac\s*mini|mac\s*studio/i.test(name) ? "soldered_fixed" : "sodimm_upgradeable";
+      slotType = isAppleSilicon ? "soldered_fixed" : "sodimm_upgradeable";
     } else if (cat === "laptop") {
-      if (/\b(gram|galaxy\s*book|xps\s*13|surface|zenbook|yoga\s*slim|swift|macbook|lunar\s*lake|258v|256v|226v|228v)\b/i.test(allText)) {
+      if (/\b(gram|galaxy\s*book|xps\s*13|surface|zenbook|yoga\s*slim|swift|lunar\s*lake|258v|256v|226v|228v)\b/i.test(allText)) {
         slotType = "soldered_fixed";
       } else {
         slotType = "sodimm_upgradeable";
@@ -271,11 +272,15 @@ export function inferRamMetadata(
   }
 
   let ramStandard = catalog?.ramStandard ?? "";
+  // Strip leaked Apple unified memory label if the profile is NOT verified Apple Silicon
+  if (ramStandard && !isAppleSilicon && /통합\s*메모리|unified/i.test(ramStandard)) {
+    ramStandard = "";
+  }
   if (!ramStandard) {
     const stdMatch = allText.match(/\b(LPDDR5X(?:-\d{4})?|LPDDR5(?:-\d{4})?|DDR5(?:-\d{4})?|DDR4(?:-\d{4})?)\b/i);
     if (stdMatch) {
       ramStandard = stdMatch[1].toUpperCase();
-    } else if (isApple) {
+    } else if (isAppleSilicon) {
       ramStandard = "통합 메모리 (Unified)";
     } else if (slotType === "sodimm_upgradeable" || slotType === "dimm_upgradeable") {
       ramStandard = "DDR5-5600";
@@ -320,9 +325,9 @@ export function buildMemoryDiagnostic(
   gpuValue?: string | null
 ): MemoryDiagnostic {
   const { slotType, ramStandard, maxRamGb } = inferRamMetadata(profile);
-  const name = profile.device.name;
   const cat = profile.device.category;
-  const isApple = isAppleDevice(name);
+  const isApple = isVerifiedAppleProfile(profile);
+  const isAppleSilicon = isVerifiedAppleSiliconProfile(profile);
   const isIntegratedGpu =
     !gpuValue ||
     /내장|igpu|arc\s*(?:내장|graphics|140v|8-?core)|radeon\s*(?:780m|890m|680m)|통합|apple\s*m\d/i.test(gpuValue);
@@ -337,7 +342,7 @@ export function buildMemoryDiagnostic(
       ? `DIMM 슬롯 · 최대 ${maxRamGb}GB 자가 증설 가능`
       : "DIMM 슬롯 · 자가 증설 가능";
   } else if (slotType === "soldered_fixed") {
-    upgradeNote = isApple
+    upgradeNote = isAppleSilicon
       ? "온보드 통합 메모리 · 출고 후 램 증설 불가"
       : "온보드 납땜 · 출고 후 램 증설 불가";
   }
@@ -348,13 +353,17 @@ export function buildMemoryDiagnostic(
       const osOverhead = isApple ? 2.2 : 3.2;
       const usable = Math.max(2, Number((ramGb - osOverhead).toFixed(1)));
       headroomNote = `OS 점유 제외 실가용 약 ${usable}GB`;
-    } else if (isApple) {
+    } else if (isAppleSilicon) {
       const osOverhead = ramGb <= 8 ? 3.5 : 4.5;
       const usable = Math.max(3, Number((ramGb - osOverhead).toFixed(1)));
       headroomNote =
         ramGb <= 8
           ? `macOS 기본 점유 후 실가용 약 ${usable}GB · 멀티태스킹/AI 시 스왑 주의`
           : `macOS 통합 메모리 실가용 약 ${usable}GB (CPU·GPU 공유)`;
+    } else if (isApple) {
+      const osOverhead = ramGb <= 8 ? 3.5 : 4.5;
+      const usable = Math.max(3, Number((ramGb - osOverhead).toFixed(1)));
+      headroomNote = `macOS 시스템 메모리 실가용 약 ${usable}GB`;
     } else {
       // Windows / Linux laptop, desktop, mini_pc, umpc
       const osOverhead = isIntegratedGpu ? 5.5 : 4.8;

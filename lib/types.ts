@@ -109,11 +109,34 @@ export interface MarketLink {
   url: string;
 }
 
+export type ExistenceStatus =
+  | "verified_released"
+  | "unreleased_or_rumor"
+  | "nonexistent_or_contradictory"
+  | "ambiguous";
+
+export interface UnresolvedSuggestion {
+  name: string;
+  label?: string;
+  kind: "same_family" | "homonym_other_brand" | "closest";
+  reason?: string;
+}
+
+export interface ResolutionInfo {
+  status: ExistenceStatus;
+  rawQuery: string;
+  reason: string;
+  violationCodes?: string[];
+  officialEvidenceSummary?: string | null;
+  suggestions: UnresolvedSuggestion[];
+}
+
 export interface DeviceProfile {
   device: DeviceSummary;
   specGroups: SpecGroup[];
   checkpoints: Checkpoint[];
   suggestedRivals: SuggestedRival[];
+  resolution?: ResolutionInfo;
 }
 
 export type PipelineKind = "seed" | "gemini-grounded" | "gemini-openweb" | "openweb-parser" | "unresolved";
