@@ -49,6 +49,12 @@ const EXTRA_KOREAN_KEYWORDS: Array<{ test: RegExp; tags: string[] }> = [
   { test: /galaxy tab/i, tags: ["갤럭시", "갤럭시탭", "갤럭시 탭", "갤탭", "태블릿"] },
   { test: /galaxy s/i, tags: ["갤럭시", "갤럭시 s", "스마트폰", "울트라"] },
   { test: /lg gram/i, tags: ["그램", "lg 그램", "윈도우 노트북"] },
+  { test: /thinkpad/i, tags: ["씽패", "싱크패드", "씽크패드", "레노버", "윈도우 노트북"] },
+  { test: /x1 carbon/i, tags: ["엑스원", "엑스원 카본", "x1 카본"] },
+  { test: /zenbook/i, tags: ["젠북", "에이수스", "아수스", "윈도우 노트북"] },
+  { test: /zephyrus/i, tags: ["제피러스", "로그", "에이수스", "게이밍 노트북"] },
+  { test: /elitebook/i, tags: ["엘리트북", "hp", "윈도우 노트북"] },
+  { test: /zbook/i, tags: ["지북", "hp", "워크스테이션"] },
   { test: /xiaoxin/i, tags: ["샤오신", "샤오신패드", "레노버 패드", "태블릿"] },
   { test: /legion y700/i, tags: ["리전", "레노버", "y700", "게이밍 태블릿"] },
   { test: /steam deck/i, tags: ["스팀덱", "밸브", "umpc", "핸드헬드"] },
@@ -112,8 +118,11 @@ export function getAutocompleteCatalog(): AutocompleteOption[] {
     const searchTokens = Array.from(new Set(rawTokens.map(normalizeText)));
     const compactTokens = Array.from(new Set(rawTokens.map(compactText)));
 
-    const priceHint = seed.device.priceBands[0]?.text
-      ? seed.device.priceBands[0].text.replace(/\s*\([^)]*\)/g, "").slice(0, 32)
+    const chipSpec = seed.specGroups
+      .flatMap((g) => g.items)
+      .find((i) => i.key === "chipset")?.value;
+    const chipBrief = chipSpec
+      ? chipSpec.replace(/\s*\([^)]*\)/g, "").trim().slice(0, 32)
       : null;
 
     items.push({
@@ -123,7 +132,7 @@ export function getAutocompleteCatalog(): AutocompleteOption[] {
       category: seed.device.category,
       categoryLabel: seed.device.categoryLabel,
       releaseDate: seed.device.releaseDate,
-      subtitle: [seed.device.releaseDate?.slice(0, 4), priceHint].filter(Boolean).join(" · "),
+      subtitle: [seed.device.releaseDate?.slice(0, 4), chipBrief].filter(Boolean).join(" · "),
       searchTokens,
       compactTokens,
       priority: 100,

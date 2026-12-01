@@ -297,14 +297,50 @@ export function WorkbenchClient({ initialEmbed = false }: WorkbenchClientProps) 
           </div>
         )}
 
-        {/* Loading State */}
+        {/* Loading State — Top Search Input Bar NEVER disappears while loading */}
         {loading && !result && (
-          <div className="site-wrap">
-            <section className="loading-strip" aria-live="polite">
-              <span className="loading-spinner" aria-hidden="true" />
-              <span className="loading-text">스펙과 벤치마크 데이터를 불러오고 있습니다...</span>
-            </section>
-          </div>
+          <>
+            {!embedMode && (
+              <div className="ac-selector-bar" data-testid="loading-search-bar">
+                <div className={`site-wrap ac-selector-inner ${inputB.trim() ? "is-compare" : ""}`}>
+                  <div className="ac-selector-slot">
+                    <DeviceSearchInput
+                      variant="sticky"
+                      dotTone="a"
+                      value={inputA}
+                      onChange={setInputA}
+                      onSelectOption={(opt) => runAnalyze(opt.name, inputB, regionSku)}
+                      onSubmitEnter={() => handleFormSubmit()}
+                      placeholder="기준 기기 검색 (예: 씽패 T480, 맥북 에어 M1)"
+                      label="기준 기기"
+                      testId="sticky-input-a"
+                    />
+                  </div>
+                  <div className="ac-selector-slot">
+                    <DeviceSearchInput
+                      variant="sticky"
+                      dotTone={inputB.trim() ? "b" : "none"}
+                      value={inputB}
+                      onChange={setInputB}
+                      onSelectOption={(opt) => {
+                        if (inputA.trim()) runAnalyze(inputA, opt.name, regionSku);
+                      }}
+                      onSubmitEnter={() => handleFormSubmit()}
+                      placeholder="+ 비교 기기 추가 (예: 맥북프로 M4)"
+                      label="비교할 기기"
+                      testId="sticky-input-b"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+            <div className="site-wrap">
+              <section className="loading-strip" aria-live="polite">
+                <span className="loading-spinner" aria-hidden="true" />
+                <span className="loading-text">스펙과 벤치마크 데이터를 불러오고 있습니다...</span>
+              </section>
+            </div>
+          </>
         )}
 
         {/* ====================================================================

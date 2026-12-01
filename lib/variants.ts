@@ -1,5 +1,4 @@
-import { applySiliconOverrideToProfile, detectSiliconEntries, detectStandaloneSiliconKind } from "./benchmarks/siliconDb";
-import { parsePriceManwon } from "./constellation";
+import { applySiliconOverrideToProfile, detectStandaloneSiliconKind } from "./benchmarks/siliconDb";
 import { isVerifiedAppleProfile } from "./entityGate";
 import { buildMarketLinks, PLATFORMS } from "./markets";
 import { buildMemoryDiagnostic, inferRamMetadata } from "./specPinning";
@@ -1100,21 +1099,7 @@ export function getVariantConfig(canonicalName: string): DeviceVariantConfig | n
 export function applySkuToProfile(profile: DeviceProfile, sku: SkuOption | null): DeviceProfile {
   if (!sku) return profile;
   const cloned = structuredClone(profile);
-
-  cloned.device.priceBands = [
-    {
-      label: "신품",
-      text: sku.priceNew,
-      sourceName: profile.device.priceBands[0]?.sourceName ?? null,
-      sourceUrl: profile.device.priceBands[0]?.sourceUrl ?? null,
-    },
-    {
-      label: "중고",
-      text: sku.priceUsed,
-      sourceName: profile.device.priceBands[1]?.sourceName ?? null,
-      sourceUrl: profile.device.priceBands[1]?.sourceUrl ?? null,
-    },
-  ];
+  cloned.device.priceBands = [];
 
   for (const g of cloned.specGroups) {
     for (const item of g.items) {
@@ -1244,11 +1229,17 @@ function shortCpuLabel(fullName: string): string {
 }
 
 function shortGpuLabel(fullName: string): string {
-  if (/내장|igpu/i.test(fullName)) {
+  if (/내장|igpu|uhd\s*\d+|iris\s*xe/i.test(fullName)) {
     if (/arc\s*140v/i.test(fullName)) return "Arc 140V 내장";
+    if (/arc\s*130v/i.test(fullName)) return "Arc 130V 내장";
     if (/arc/i.test(fullName)) return "Intel Arc 내장";
+    if (/uhd\s*(?:graphics\s*)?620/i.test(fullName)) return "UHD 620 내장";
+    if (/uhd/i.test(fullName)) return "Intel UHD 내장";
+    if (/iris\s*xe/i.test(fullName)) return "Iris Xe 내장";
     if (/780m/i.test(fullName)) return "Radeon 780M 내장";
     if (/890m/i.test(fullName)) return "Radeon 890M 내장";
+    if (/880m/i.test(fullName)) return "Radeon 880M 내장";
+    if (/680m/i.test(fullName)) return "Radeon 680M 내장";
     return "내장 그래픽";
   }
   return fullName
@@ -1262,41 +1253,16 @@ function shortGpuLabel(fullName: string): string {
 }
 
 function isIntegratedGpuName(name: string): boolean {
-  return /내장|igpu|arc\s*(?:내장|graphics|140v|8-?core)|radeon\s*(?:780m|880m|890m|680m)/i.test(name);
+  return /내장|igpu|uhd\s*(?:graphics\s*)?\d+|iris\s*xe|arc\s*(?:내장|graphics|1[34]0v|8-?core)|radeon\s*(?:660m|680m|760m|780m|880m|890m|vega)/i.test(
+    name
+  );
 }
 
 /**
- * Formats a concise 1-line price string (never verbose prose paragraphs from LLMs).
+ * Deprecated: estimated/synthetic price strings are disabled in favor of direct real marketplace links.
  */
-export function formatCompactPriceLine(priceBands: Array<{ label: string; text: string }>): string | null {
-  if (!priceBands || priceBands.length === 0) return null;
-  const parts: string[] = [];
-  for (const pb of priceBands.slice(0, 2)) {
-    const raw = pb.text.trim();
-    if (!raw) continue;
-    // Extract concise numeric price range if text is a verbose paragraph (> 36 chars)
-    if (raw.length > 36) {
-      const rangeM = raw.match(/(\d+(?:\.\d+)?)\s*만\s*원대?(?:\s*(?:초반|중반|후반))?\s*(?:에서|~|-|–)\s*(\d+(?:\.\d+)?)\s*만\s*원대?(?:\s*이상)?/);
-      if (rangeM) {
-        parts.push(`${pb.label} 약 ${rangeM[1]}~${rangeM[2]}만원`);
-        continue;
-      }
-      const singleM = raw.match(/(\d+(?:\.\d+)?)\s*만\s*원/);
-      if (singleM) {
-        parts.push(`${pb.label} 약 ${singleM[1]}만원`);
-        continue;
-      }
-      const usdM = raw.match(/\$\s*(\d{1,3}(?:,\d{3})*|\d+)/);
-      if (usdM) {
-        parts.push(`${pb.label} $${usdM[1]}`);
-        continue;
-      }
-      // Skip non-numeric verbose prose entirely
-      continue;
-    }
-    parts.push(raw.startsWith(pb.label) ? raw : `${pb.label} ${raw}`);
-  }
-  return parts.length > 0 ? parts.join(" · ") : null;
+export function formatCompactPriceLine(_priceBands: Array<{ label: string; text: string }>): string | null {
+  return null;
 }
 
 function findSpecInProfile(profile: DeviceProfile, key: string): SpecItem | null {
@@ -1508,29 +1474,17 @@ export function buildUniversalVariantConfig(profile: DeviceProfile): UniversalVa
     .sort((a, b) => Number(b.isIntegrated) - Number(a.isIntegrated))
     .slice(0, 5);
 
-  // RAM SKU options
+  // RAM SKU options (zero estimated prices — actual prices linked directly via KREAM/Bunjang/Daangn/Danawa)
   const ramValues = inferOpenWorldRamOptions(profile, currentRamGb);
-  const basePriceManwon = parsePriceManwon(profile.device.priceBands);
-  const baseRamForPrice = ramValues[0] ?? 16;
 
   const skuOptions: SkuOption[] = ramValues.map((ramGb) => {
     const diag = buildMemoryDiagnostic(profile, ramGb, gpuItem?.value ?? null);
-    let priceNew = "신품 시세 확인";
-    let priceUsed = "중고 시세 확인";
-    if (basePriceManwon !== null && basePriceManwon > 0) {
-      const extraSteps = Math.max(0, Math.round((ramGb - baseRamForPrice) / 16));
-      const estNew = basePriceManwon + extraSteps * 15;
-      const estUsedLow = Math.round(estNew * 0.68);
-      const estUsedHigh = Math.round(estNew * 0.82);
-      priceNew = `신품 약 ${estNew.toLocaleString("ko-KR")}만원`;
-      priceUsed = `중고 약 ${estUsedLow.toLocaleString("ko-KR")}~${estUsedHigh.toLocaleString("ko-KR")}만원`;
-    }
     return {
       id: `ram-${ramGb}g`,
       label: `${ramGb}GB`,
       ramGb,
-      priceNew,
-      priceUsed,
+      priceNew: "",
+      priceUsed: "",
       workloadNote: diag.fullLine,
       identSummary: `${ramGb}GB ${diag.ramStandard}`,
       marketQuery: `${name} ${ramGb}GB`,
@@ -1641,31 +1595,6 @@ export function applyUniversalSelectionToProfile(
       } else {
         next.specGroups.push({ group: "메모리 · 스토리지", items: [newRamItem] });
       }
-    }
-  }
-
-  // Adjust estimated price when discrete GPU option is selected on open-world devices
-  if (selection.gpu && !selection.gpu.isIntegrated && selection.sku) {
-    const baseManwon = parsePriceManwon(next.device.priceBands);
-    const gpuEntry = detectSiliconEntries(selection.gpu.fullName).gpu;
-    if (baseManwon && gpuEntry?.vramGb) {
-      const gpuDelta =
-        gpuEntry.vramGb >= 16 ? 120 : gpuEntry.vramGb >= 12 ? 85 : gpuEntry.vramGb >= 8 ? 45 : 25;
-      const adj = baseManwon + gpuDelta;
-      next.device.priceBands = [
-        {
-          label: "신품",
-          text: `신품 약 ${adj.toLocaleString("ko-KR")}만원`,
-          sourceName: profile.device.priceBands[0]?.sourceName ?? null,
-          sourceUrl: profile.device.priceBands[0]?.sourceUrl ?? null,
-        },
-        {
-          label: "중고",
-          text: `중고 약 ${Math.round(adj * 0.68).toLocaleString("ko-KR")}~${Math.round(adj * 0.82).toLocaleString("ko-KR")}만원`,
-          sourceName: profile.device.priceBands[1]?.sourceName ?? null,
-          sourceUrl: profile.device.priceBands[1]?.sourceUrl ?? null,
-        },
-      ];
     }
   }
 

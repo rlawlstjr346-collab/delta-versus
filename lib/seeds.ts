@@ -1,3 +1,5 @@
+import { expandKoreanShorthand } from "./aliasResolver";
+import { CATALOG_180_PROFILES } from "./benchmarks/catalog180";
 import { MASTER_DEVICE_INDEX } from "./benchmarks/deviceIndex";
 import { CATEGORY_LABEL } from "./category";
 import { extractIdentityConstraints, isCandidateCompatibleWithQuery } from "./entityGate";
@@ -1560,7 +1562,23 @@ const CORE_DEVICE_SEEDS: DeviceProfile[] = [
   },
 ];
 
-export const DEVICE_SEEDS: DeviceProfile[] = [...CORE_DEVICE_SEEDS, ...MASTER_DEVICE_INDEX];
+function dedupeDeviceSeeds(profiles: DeviceProfile[]): DeviceProfile[] {
+  const seen = new Set<string>();
+  const out: DeviceProfile[] = [];
+  for (const p of profiles) {
+    const key = p.device.name.trim().toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(p);
+  }
+  return out;
+}
+
+export const DEVICE_SEEDS: DeviceProfile[] = dedupeDeviceSeeds([
+  ...CORE_DEVICE_SEEDS,
+  ...MASTER_DEVICE_INDEX,
+  ...CATALOG_180_PROFILES,
+]);
 
 function norm(s: string): string {
   return s
@@ -1570,6 +1588,59 @@ function norm(s: string): string {
     .trim();
 }
 
+function compactNorm(s: string): string {
+  return norm(s).replace(/\s+/g, "");
+}
+
+function seedCorpus(seed: DeviceProfile): string {
+  const chipVal = seed.specGroups
+    .flatMap((g) => g.items)
+    .filter((i) => i.key === "chipset" || i.key === "gpu")
+    .map((i) => i.value ?? "")
+    .join(" ");
+  return `${seed.device.brand ?? ""} ${chipVal} ${(seed.device.aliases ?? []).join(" ")}`;
+}
+
+// Precomputed O(1) lookup tables across all 190+ verified master catalog devices
+const SEED_EXACT_MAP = new Map<string, DeviceProfile[]>();
+const SEED_COMPACT_MAP = new Map<string, DeviceProfile[]>();
+const SEED_SHORTHAND_MAP = new Map<string, DeviceProfile[]>();
+
+function registerSeedKey(map: Map<string, DeviceProfile[]>, key: string, seed: DeviceProfile) {
+  if (!key) return;
+  const list = map.get(key);
+  if (!list) {
+    map.set(key, [seed]);
+  } else if (!list.includes(seed)) {
+    list.push(seed);
+  }
+}
+
+for (const seed of DEVICE_SEEDS) {
+  const brand = seed.device.brand ?? "";
+  const strippedBrandName = brand
+    ? seed.device.name.replace(new RegExp(`^${brand}\\s+`, "i"), "").trim()
+    : seed.device.name;
+  const noYearName = seed.device.name.replace(/\s*\([^)]*\b20\d{2}\b[^)]*\)\s*/g, " ").trim();
+  const strippedNoYear = brand
+    ? noYearName.replace(new RegExp(`^${brand}\\s+`, "i"), "").trim()
+    : noYearName;
+
+  const rawKeys = [
+    seed.device.name,
+    strippedBrandName,
+    noYearName,
+    strippedNoYear,
+    ...(seed.device.aliases ?? []),
+  ].filter(Boolean);
+
+  for (const rk of rawKeys) {
+    registerSeedKey(SEED_EXACT_MAP, norm(rk), seed);
+    registerSeedKey(SEED_COMPACT_MAP, compactNorm(rk), seed);
+    registerSeedKey(SEED_SHORTHAND_MAP, expandKoreanShorthand(rk).replace(/\s+/g, ""), seed);
+  }
+}
+
 export function findSeedProfile(query: string): DeviceProfile | null {
   const q = norm(query);
   if (!q) return null;
@@ -1577,35 +1648,30 @@ export function findSeedProfile(query: string): DeviceProfile | null {
   const constraints = extractIdentityConstraints(query);
   if (constraints.hasBrandContradiction) return null;
 
-  const seedCorpus = (seed: DeviceProfile): string => {
-    const chipVal = seed.specGroups
-      .flatMap((g) => g.items)
-      .filter((i) => i.key === "chipset" || i.key === "gpu")
-      .map((i) => i.value ?? "")
-      .join(" ");
-    return `${seed.device.brand ?? ""} ${chipVal} ${(seed.device.aliases ?? []).join(" ")}`;
+  const pickCompatible = (candidates: DeviceProfile[] | undefined): DeviceProfile | null => {
+    if (!candidates) return null;
+    for (const seed of candidates) {
+      if (isCandidateCompatibleWithQuery(constraints, seed.device.name, seedCorpus(seed))) {
+        return structuredClone(seed);
+      }
+    }
+    return null;
   };
 
-  for (const seed of DEVICE_SEEDS) {
-    const candidates = [seed.device.name, ...(seed.device.aliases ?? [])].map(norm);
-    if (candidates.includes(q) && isCandidateCompatibleWithQuery(constraints, seed.device.name, seedCorpus(seed))) {
-      return structuredClone(seed);
-    }
-  }
+  // 1. O(1) exact normalized match
+  const exactHit = pickCompatible(SEED_EXACT_MAP.get(q));
+  if (exactHit) return exactHit;
 
-  // Secondary exact-normalized match for long PC strings or slight formatting differences
-  for (const seed of DEVICE_SEEDS) {
-    const nameN = norm(seed.device.name);
-    if (
-      q.length >= 6 &&
-      (q === nameN || (seed.device.aliases ?? []).some((a) => norm(a) === q)) &&
-      isCandidateCompatibleWithQuery(constraints, seed.device.name, seedCorpus(seed))
-    ) {
-      return structuredClone(seed);
-    }
-  }
+  // 2. O(1) compact no-space match (e.g. "갤북4프로", "그램16", "아이폰15프로")
+  const compactHit = pickCompatible(SEED_COMPACT_MAP.get(q.replace(/\s+/g, "")));
+  if (compactHit) return compactHit;
 
-  // Specific normalized rule for 7500F + 4070 Ti variants (including common typo "Ryzen 7 7500F")
+  // 3. O(1) Korean shorthand normalized match (e.g. "씽패 t14 5세대", "엑스원 카본 11세대", "아패 에어5")
+  const expandedCompact = expandKoreanShorthand(query).replace(/\s+/g, "");
+  const shortHit = pickCompatible(SEED_SHORTHAND_MAP.get(expandedCompact));
+  if (shortHit) return shortHit;
+
+  // 4. Specific normalized rule for 7500F + 4070 Ti legacy seed
   if (/7500f/i.test(q) && /4070\s*ti/i.test(q)) {
     const pcSeed = DEVICE_SEEDS.find((s) => /7500F/.test(s.device.name));
     if (pcSeed && isCandidateCompatibleWithQuery(constraints, pcSeed.device.name, seedCorpus(pcSeed))) {

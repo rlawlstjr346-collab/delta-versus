@@ -39,7 +39,7 @@ export async function GET(request: Request) {
     const resolved = await resolveDeviceProfile(intent.a, { regionSku });
     const isUnresolved = resolved.pipeline === "unresolved";
     const variantConfig = buildUniversalVariantConfig(resolved.profile);
-    const refurbished = isUnresolved ? null : buildRefurbishedGuide(resolved.profile, null);
+    const refurbished = isUnresolved ? null : buildRefurbishedGuide(resolved.profile);
     const headers = isUnresolved
       ? { ...PUBLIC_API_HEADERS, "Cache-Control": "private, no-store" }
       : PUBLIC_API_HEADERS;
@@ -82,12 +82,12 @@ export async function GET(request: Request) {
       a: {
         device: resA.profile.device,
         specGroups: resA.profile.specGroups,
-        refurbished: buildRefurbishedGuide(resA.profile, null),
+        refurbished: buildRefurbishedGuide(resA.profile),
       },
       b: {
         device: resB.profile.device,
         specGroups: resB.profile.specGroups,
-        refurbished: buildRefurbishedGuide(resB.profile, null),
+        refurbished: buildRefurbishedGuide(resB.profile),
       },
       verdict,
       comparisonRows,

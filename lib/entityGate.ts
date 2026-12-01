@@ -76,19 +76,19 @@ const BRAND_CANONICAL_PATTERNS: Array<[string, RegExp]> = [
 const OEM_BRAND_RULES: Array<[string, RegExp]> = [
   [
     "Apple",
-    /\b(apple|iphone|ipad|macbook|mac\s*(?:mini|studio|pro)|imac|airpods|apple\s*watch)\b|애플|아이폰|아이패드|맥북|맥에어|맥\s*미니|맥미니|맥\s*스튜디오|맥스튜디오|맥\s*프로|아이맥|에어팟/i,
+    /\b(apple|iphone|ipad|macbook|mac\s*(?:mini|studio|pro)|imac|airpods|apple\s*watch)\b|애플|아이폰|아이패드|아패|맥북|맥에어|맥프레|맥\s*미니|맥미니|맥\s*스튜디오|맥스튜디오|맥\s*프로|아이맥|에어팟/i,
   ],
   [
     "Samsung",
     /\b(samsung|galaxy|tab\s*s\d+|z\s*fold|z\s*flip)\b|삼성|갤럭시|갤북|갤탭|(?:^|\s)s(?:2\d|[3-9]\d)\s*(?:ultra|plus|\+|edge|울트라|플러스|엣지)/i,
   ],
   ["LG", /\b(lg|gram|ultragear)\b|엘지|그램|울트라기어/i],
-  ["Lenovo", /\b(lenovo|thinkpad|legion|xiaoxin|yoga\s*(?:slim|pro|book|\d))\b|레노버|씽크패드|리전|샤오신/i],
+  ["Lenovo", /\b(lenovo|thinkpad|legion|xiaoxin|yoga\s*(?:slim|pro|book|\d)|t480s?|t490|t14|p14s|p16v|x1\s*carbon)\b|레노버|씽크패드|싱크패드|씽패|엑스원\s*카본|x1\s*카본|리전|샤오신/i],
   ["ASUS", /\b(asus|rog\s*(?:ally|strix|scar|flow|zephyrus)|zenbook|vivobook|zephyrus|tuf\s*gaming)\b|에이수스|아수스|로갈리|로그\s*앨라이|젠북|비보북|제피러스/i],
   ["MSI", /\b(msi|claw\s*\d)\b|클로\s*\d/i],
   ["Valve", /\b(valve|steam\s*deck)\b|밸브|스팀덱/i],
   ["Xiaomi", /\b(xiaomi|redmi|poco)\b|샤오미|레드미|홍미|포코/i],
-  ["HP", /\b(hp|zbook|elitebook|omen|spectre|victus|pavilion)\b/i],
+  ["HP", /\b(hp|zbook|elitebook|omen|spectre|victus|pavilion)\b|엘리트북|지북/i],
   ["Dell", /\b(dell|xps|alienware|precision|latitude|inspiron)\b|에일리언웨어/i],
   ["Microsoft", /\b(microsoft|surface)\b|마이크로소프트|서피스/i],
   ["Google", /\b(google|pixel\s*\d)\b|구글|픽셀\s*\d/i],
@@ -123,22 +123,22 @@ const SILICON_BRAND_RULES: Array<[string, RegExp]> = [
 const FAMILY_RULES: Array<[string, RegExp]> = [
   ["Mac mini", /\bmac\s*mini\b|맥\s*미니|맥미니/i],
   ["MacBook Air", /\bmacbook\s*air\b|맥북\s*에어|맥에어/i],
-  ["MacBook Pro", /\bmacbook\s*pro\b|맥북\s*프로/i],
+  ["MacBook Pro", /\bmacbook\s*pro\b|맥북\s*프로|맥프레/i],
   ["Mac Studio", /\bmac\s*studio\b|맥\s*스튜디오|맥스튜디오/i],
   ["Mac Pro", /\bmac\s*pro\b|맥\s*프로/i],
   ["iMac", /\bimac\b|아이맥/i],
   ["MacBook", /\bmacbook\b|맥북/i],
   ["iPhone", /\biphone\b|아이폰/i],
-  ["iPad Pro", /\bipad\s*pro\b|아이패드\s*프로/i],
-  ["iPad Air", /\bipad\s*air\b|아이패드\s*에어/i],
-  ["iPad mini", /\bipad\s*mini\b|아이패드\s*미니/i],
-  ["iPad", /\bipad\b|아이패드/i],
+  ["iPad Pro", /\bipad\s*pro\b|(?:아이패드|아패)\s*프로/i],
+  ["iPad Air", /\bipad\s*air\b|(?:아이패드|아패)\s*에어/i],
+  ["iPad mini", /\bipad\s*mini\b|(?:아이패드|아패)\s*미니/i],
+  ["iPad", /\bipad\b|아이패드|아패/i],
   ["Galaxy Book", /\bgalaxy\s*book\d*\b|갤럭시\s*북\d*|갤북\d*/i],
   ["Galaxy Tab", /\bgalaxy\s*tab\b|\btab\s*s\d+\b|갤럭시\s*탭|갤탭/i],
   ["Galaxy Z", /\bgalaxy\s*z\b|\bz\s*(?:fold|flip)\b|갤럭시\s*z|폴드\s*\d|플립\s*\d/i],
   ["Galaxy S", /\bgalaxy\s*s\d*\b|갤럭시\s*s\d*|(?:^|\s)s(?:2\d|[3-9]\d)\b/i],
   ["LG gram", /\bgram\b|그램/i],
-  ["ThinkPad", /\bthinkpad\b|씽크패드/i],
+  ["ThinkPad", /\bthinkpad\b|씽크패드|싱크패드|씽패|엑스원\s*카본|x1\s*카본|\b(?:t480s?|t490|t14|p14s|p16v)\b/i],
   ["Legion Go", /\blegion\s*go\b|리전\s*고|리전고/i],
   ["Legion", /\blegion\b|리전/i],
   ["Xiaoxin Pad", /\bxiaoxin\b|샤오신/i],
@@ -344,9 +344,9 @@ export function extractIdentityConstraints(rawQuery: string): IdentityConstraint
     }
   }
 
-  // 12) ThinkPad / Lenovo model codes (P16v, X1, T14, Y700)
-  if (expectedBrand === "Lenovo" || /\bthinkpad|legion|씽크패드|리전/i.test(cleaned)) {
-    const tpModel = cleaned.match(/\b([ptlxze]\d{1,2}[sv]?|y\d{3})\b/i);
+  // 12) ThinkPad / Lenovo model codes (T480, T480s, T490, P16v, P14s, X1, T14, Y700)
+  if (expectedBrand === "Lenovo" || /\bthinkpad|legion|씽크패드|싱크패드|씽패|리전/i.test(cleaned)) {
+    const tpModel = cleaned.match(/\b([ptlxze]\d{1,3}[sv]?|y\d{3})\b/i);
     if (tpModel) {
       expectedGenTokens.push(tpModel[1].toLowerCase());
     }
@@ -821,14 +821,21 @@ const FAMILY_VERIFIED_MODELS: Record<string, string[]> = {
   ],
   "Galaxy Book": [
     "Samsung Galaxy Book5 Pro 14",
-    "Samsung Galaxy Book4 Pro",
+    "Samsung Galaxy Book5 Pro 16",
+    "Samsung Galaxy Book4 Pro 14",
+    "Samsung Galaxy Book4 Ultra 16",
   ],
   "LG gram": [
     "LG gram Pro 16 (2025)",
+    "LG gram 16 (2025)",
+    "LG gram 14 (2025)",
+    "LG gram Pro 17 (2025)",
   ],
   ThinkPad: [
+    "Lenovo ThinkPad T480",
+    "Lenovo ThinkPad X1 Carbon Gen 12",
+    "Lenovo ThinkPad T14 Gen 5",
     "Lenovo ThinkPad P16v Gen 2",
-    "Samsung Galaxy Book5 Pro 14",
   ],
   "ROG Ally": [
     "ASUS ROG Ally X",

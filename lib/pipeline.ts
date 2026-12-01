@@ -40,6 +40,8 @@ export interface ResolveOptions {
   regionSku?: RegionSku;
   forceRefresh?: boolean;
   skipNetwork?: boolean;
+  /** Disabled by default (Stage 15): runtime LLM/openweb scraping is retired in favor of the 0.01s verified static catalog. */
+  allowLiveNetwork?: boolean;
 }
 
 export interface ResolvedDevice {
@@ -276,8 +278,87 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
     };
   }
 
-  // 1. 4-Tier Read-Through Cache (v2 prefix) — Re-verified through Hardware Ontology Gate on read!
+  // 0. 0ms Worker In-Memory LRU Hit (pure synchronous RAM lookup — zero network/D1 latency!)
   if (!options.forceRefresh) {
+    const memHit = getCached<CachedProfileEnvelope>(cacheKey);
+    if (memHit && isProfileQualifiedForCache(memHit, constraints)) {
+      const cloned = attachGenerations(structuredClone(memHit.profile), alias.generations);
+      return {
+        profile: finalizeProfile(cloned),
+        pipeline: memHit.pipeline,
+        model: memHit.model,
+        cached: true,
+        notes: [...notes, ...memHit.notes, "워커 메모리 LRU(0ms) 즉시 응답"],
+      };
+    }
+  }
+
+  // 1. Layer 1 — Instant 0.01s Verified Master Device Catalog (190+ Complete Devices)
+  // Checked BEFORE any async D1/Edge cache I/O so catalog hits are always instantaneous and immune to stale cache.
+  const seed = matchedSeedEarly;
+  if (seed) {
+    let sanitized = sanitizeDeviceProfile(seed, seed.device.name);
+    if (seed.device.aliases) sanitized.device.aliases = seed.device.aliases;
+    sanitized = enrichProfileWithSilicon(sanitized, alias.siliconHint);
+    sanitized = attachGenerations(sanitized, alias.generations);
+
+    const check = validateHardwareOntology(sanitized, constraints);
+    if (check.valid) {
+      sanitized.resolution = {
+        status: "verified_released",
+        rawQuery: cleaned,
+        reason: "검증 마스터 카탈로그 정식 출시 모델 확인",
+        suggestions: [],
+      };
+      const envelope: CachedProfileEnvelope = {
+        profile: sanitized,
+        pipeline: "seed",
+        model: null,
+        notes: [...notes, "정적 검증 마스터 카탈로그 · 실리콘 벤치마크 DB 즉시 매칭 (0.01초)"],
+      };
+      setCached(cacheKey, envelope);
+      return {
+        profile: finalizeProfile(sanitized),
+        pipeline: "seed",
+        model: null,
+        cached: false,
+        notes: envelope.notes,
+      };
+    }
+  }
+
+  // 1b. Layer 1b — Instant 0.01s Standalone Retail GPU / CPU / SoC Promotion (RTX 3060~5090, RX 7600~9070 XT, Ryzen 5600~9950X)
+  const standaloneSilicon = findStandaloneSiliconEntry(canonicalName) ?? findStandaloneSiliconEntry(lookupQuery);
+  if (standaloneSilicon) {
+    const built = buildStandaloneSiliconProfile(standaloneSilicon);
+    const sanitized = attachGenerations(sanitizeDeviceProfile(built, standaloneSilicon.name), alias.generations);
+    const check = validateHardwareOntology(sanitized, constraints);
+    if (check.valid) {
+      sanitized.resolution = {
+        status: "verified_released",
+        rawQuery: cleaned,
+        reason: "검증 실리콘 벤치마크 DB 정식 리테일 단품 확인",
+        suggestions: [],
+      };
+      const envelope: CachedProfileEnvelope = {
+        profile: sanitized,
+        pipeline: "seed",
+        model: null,
+        notes: [...notes, `정적 단품 실리콘 즉시 매칭: ${standaloneSilicon.name} (${standaloneSilicon.arch})`],
+      };
+      setCached(cacheKey, envelope);
+      return {
+        profile: finalizeProfile(sanitized),
+        pipeline: "seed",
+        model: null,
+        cached: false,
+        notes: envelope.notes,
+      };
+    }
+  }
+
+  // 2. Optional Read-Through Cache (only relevant when explicit opt-in live network mode is used)
+  if (!options.forceRefresh && options.allowLiveNetwork) {
     let hit = getCached<CachedProfileEnvelope>(cacheKey);
     let cacheSource = "워커 메모리 LRU(0ms) 즉시 응답";
 
@@ -302,69 +383,6 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
     }
   }
 
-  // 2. Layer 1 — Verified Master Device Index & Silicon Benchmark DB
-  const seed = matchedSeedEarly;
-  if (seed) {
-    let sanitized = sanitizeDeviceProfile(seed, seed.device.name);
-    if (seed.device.aliases) sanitized.device.aliases = seed.device.aliases;
-    sanitized = enrichProfileWithSilicon(sanitized, alias.siliconHint);
-    sanitized = attachGenerations(sanitized, alias.generations);
-
-    const check = validateHardwareOntology(sanitized, constraints);
-    if (check.valid) {
-      sanitized.resolution = {
-        status: "verified_released",
-        rawQuery: cleaned,
-        reason: "검증 마스터 인덱스 정식 출시 모델 확인",
-        suggestions: [],
-      };
-      const envelope: CachedProfileEnvelope = {
-        profile: sanitized,
-        pipeline: "seed",
-        model: null,
-        notes: [...notes, "1계층 실리콘 벤치마크 DB · 검증 마스터 인덱스 매칭"],
-      };
-      void cacheIfQualified(cacheKey, envelope, constraints);
-      return {
-        profile: finalizeProfile(sanitized),
-        pipeline: "seed",
-        model: null,
-        cached: false,
-        notes: envelope.notes,
-      };
-    }
-  }
-
-  // 2b. Layer 1b — Standalone GPU / CPU / SoC 1st-Class Promotion (e.g., RTX 4070 Super, 9800X3D, M4 Pro)
-  const standaloneSilicon = findStandaloneSiliconEntry(canonicalName) ?? findStandaloneSiliconEntry(lookupQuery);
-  if (standaloneSilicon) {
-    const built = buildStandaloneSiliconProfile(standaloneSilicon);
-    const sanitized = attachGenerations(sanitizeDeviceProfile(built, standaloneSilicon.name), alias.generations);
-    const check = validateHardwareOntology(sanitized, constraints);
-    if (check.valid) {
-      sanitized.resolution = {
-        status: "verified_released",
-        rawQuery: cleaned,
-        reason: "검증 실리콘 벤치마크 DB 단품 부품 확인",
-        suggestions: [],
-      };
-      const envelope: CachedProfileEnvelope = {
-        profile: sanitized,
-        pipeline: "seed",
-        model: null,
-        notes: [...notes, `1계층 단품 실리콘 승격: ${standaloneSilicon.name} (${standaloneSilicon.arch})`],
-      };
-      void cacheIfQualified(cacheKey, envelope, constraints);
-      return {
-        profile: finalizeProfile(sanitized),
-        pipeline: "seed",
-        model: null,
-        cached: false,
-        notes: envelope.notes,
-      };
-    }
-  }
-
   const categoryHint = detectCategory(`${lookupQuery} ${canonicalName}`);
   let rejectedStatus: ExistenceStatus = "unreleased_or_rumor";
   let rejectedSummary: string | null = null;
@@ -374,7 +392,9 @@ export async function resolveDeviceProfile(query: string, options: ResolveOption
   let extraHomonyms: UnresolvedSuggestion[] = [];
   let rejectedModel: string | null = null;
 
-  if (!options.skipNetwork) {
+  // Stage 15: Default pipeline NEVER calls slow runtime Gemini/OpenWeb scraping.
+  // Unregistered or unreleased devices return honest unresolved + verified suggestions in <50ms.
+  if (options.allowLiveNetwork && !options.skipNetwork) {
     // 3. Layer 2a — Gemini with Google Search Grounding + Mandatory Existence Verification Schema
     let geminiExplicitlyRejected = false;
 

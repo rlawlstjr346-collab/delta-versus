@@ -82,34 +82,19 @@ describe("14단계 프로덕트 순도 마감 — 100% 정식 출시 시장 기�
     expect(m7Suggestions).toContain("Apple Mac mini (M4, 2024)");
   });
 
-  it("정식 기기('맥북 에어 M1')를 내 기준 기기로 고정하면 타 기기('맥북프로 M4') 조회 시 오차 0% 기변 추가금을 정확히 산출한다", async () => {
+  it("정식 기기('맥북 에어 M1')를 내 기준 기기로 고정하면 가짜 추정 금액 없이 1:1 스펙 비교 전용 스냅샷을 정확히 생성한다", async () => {
     expect(PINNED_DEVICE_STORAGE_KEY).toBe("delta:pinned-market-device:v1");
 
     const airM1 = (await resolveDeviceProfile("맥북 에어 M1")).profile;
-    const mbpM4 = (await resolveDeviceProfile("맥북프로 M4")).profile;
-
-    const airRefurb = buildRefurbishedGuide(airM1, null);
-    const gradeA = airRefurb.grades.find((g) => g.grade === "A급")!;
-    const expectedAirUsed = Math.round((gradeA.minManwon + gradeA.maxManwon) / 2);
-
-    const pinned = createPinnedMarketDevice(airM1, airRefurb, "M1 · 8GB RAM");
+    const pinned = createPinnedMarketDevice(airM1, "M1 · 8GB RAM");
     expect(pinned.name).toBe("Apple MacBook Air 13 (M1, 2020)");
-    expect(pinned.usedManwon).toBe(expectedAirUsed);
+    expect(pinned.brand).toBe("Apple");
+    expect(pinned.optionSummary).toBe("M1 · 8GB RAM");
+    expect(pinned.ramGB).toBe(8);
+    expect("usedManwon" in pinned).toBe(false);
 
-    // Viewing the same pinned device suppresses self-trade-in
-    const selfGuide = buildRefurbishedGuide(airM1, pinned);
-    expect(selfGuide.tradeIn).toBeNull();
-
-    // Viewing MacBook Pro M4 computes exact A-grade target minus exact A-grade pinned device
-    const targetGuide = buildRefurbishedGuide(mbpM4, pinned);
-    expect(targetGuide.tradeIn).not.toBeNull();
-    const targetGradeA = targetGuide.grades.find((g) => g.grade === "A급")!;
-    const expectedTargetUsed = Math.round((targetGradeA.minManwon + targetGradeA.maxManwon) / 2);
-    expect(targetGuide.tradeIn!.myDeviceName).toBe("Apple MacBook Air 13 (M1, 2020)");
-    expect(targetGuide.tradeIn!.myUsedManwon).toBe(expectedAirUsed);
-    expect(targetGuide.tradeIn!.targetUsedManwon).toBe(expectedTargetUsed);
-    expect(targetGuide.tradeIn!.deltaManwon).toBe(expectedTargetUsed - expectedAirUsed);
-    expect(targetGuide.tradeIn!.deltaManwon).toBeGreaterThan(0);
-    expect(targetGuide.tradeIn!.deltaText).toContain("+");
+    const airRefurb = buildRefurbishedGuide(airM1);
+    expect(airRefurb.panelType).toBe("IPS");
+    expect(airRefurb.checkpoints.length).toBeGreaterThanOrEqual(3);
   });
 });

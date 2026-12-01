@@ -3418,6 +3418,18 @@ export const MASTER_DEVICE_INDEX: DeviceProfile[] = [
         group: "디스플레이 · 배터리 · 물리",
         items: [
           {
+            key: "display_size",
+            label: "디스플레이 규격",
+            category: "디스플레이",
+            value: "6.2\" OLED (2340×1080 Dynamic AMOLED 2X, 120Hz)",
+            rawNumber: 6.2,
+            unit: "inch",
+            dataKind: "fact",
+            lifeTip: null,
+            sourceName: "Samsung Official",
+            sourceUrl: "https://www.samsung.com/sec/smartphones/galaxy-s25/",
+          },
+          {
             key: "brightness_nits",
             label: "화면 실측 밝기 (HBM)",
             category: "디스플레이",
@@ -3556,6 +3568,18 @@ export const MASTER_DEVICE_INDEX: DeviceProfile[] = [
       {
         group: "디스플레이 · 배터리 · 물리",
         items: [
+          {
+            key: "display_size",
+            label: "디스플레이 규격",
+            category: "디스플레이",
+            value: "6.7\" OLED (3120×1440 LTPO Dynamic AMOLED 2X, 120Hz)",
+            rawNumber: 6.7,
+            unit: "inch",
+            dataKind: "fact",
+            lifeTip: null,
+            sourceName: "Samsung Official",
+            sourceUrl: "https://www.samsung.com/sec/smartphones/galaxy-s25-edge/",
+          },
           {
             key: "brightness_nits",
             label: "화면 실측 밝기 (HBM)",
@@ -3702,6 +3726,18 @@ export const MASTER_DEVICE_INDEX: DeviceProfile[] = [
         group: "디스플레이 · 배터리 · 물리",
         items: [
           {
+            key: "display_size",
+            label: "디스플레이 규격",
+            category: "디스플레이",
+            value: "6.1\" OLED (2556×1179 Super Retina XDR, 60Hz)",
+            rawNumber: 6.1,
+            unit: "inch",
+            dataKind: "fact",
+            lifeTip: null,
+            sourceName: "Apple Support",
+            sourceUrl: "https://www.apple.com/kr/iphone-16/specs/",
+          },
+          {
             key: "brightness_nits",
             label: "화면 실측 밝기 (HBM)",
             category: "디스플레이",
@@ -3840,6 +3876,18 @@ export const MASTER_DEVICE_INDEX: DeviceProfile[] = [
       {
         group: "디스플레이 · 배터리 · 물리",
         items: [
+          {
+            key: "display_size",
+            label: "디스플레이 규격",
+            category: "디스플레이",
+            value: "6.1\" OLED (2532×1170 Super Retina XDR, 60Hz)",
+            rawNumber: 6.1,
+            unit: "inch",
+            dataKind: "fact",
+            lifeTip: null,
+            sourceName: "Apple Support",
+            sourceUrl: "https://www.apple.com/kr/iphone-16e/specs/",
+          },
           {
             key: "brightness_nits",
             label: "화면 실측 밝기 (HBM)",
@@ -3986,6 +4034,18 @@ export const MASTER_DEVICE_INDEX: DeviceProfile[] = [
         group: "디스플레이 · 배터리 · 물리",
         items: [
           {
+            key: "display_size",
+            label: "디스플레이 규격",
+            category: "디스플레이",
+            value: "6.9\" OLED (2868×1320 Super Retina XDR ProMotion, 120Hz)",
+            rawNumber: 6.9,
+            unit: "inch",
+            dataKind: "fact",
+            lifeTip: null,
+            sourceName: "Apple Support",
+            sourceUrl: "https://www.apple.com/kr/iphone-16-pro/specs/",
+          },
+          {
             key: "brightness_nits",
             label: "화면 실측 밝기 (HBM)",
             category: "디스플레이",
@@ -4125,6 +4185,18 @@ export const MASTER_DEVICE_INDEX: DeviceProfile[] = [
         group: "디스플레이 · 배터리 · 물리",
         items: [
           {
+            key: "display_size",
+            label: "디스플레이 규격",
+            category: "디스플레이",
+            value: "11.0\" IPS (2360×1640 Liquid Retina, 60Hz)",
+            rawNumber: 10.9,
+            unit: "inch",
+            dataKind: "fact",
+            lifeTip: null,
+            sourceName: "Apple Support",
+            sourceUrl: "https://www.apple.com/kr/ipad-air/specs/",
+          },
+          {
             key: "brightness_nits",
             label: "화면 실측 밝기",
             category: "디스플레이",
@@ -4258,6 +4330,18 @@ export const MASTER_DEVICE_INDEX: DeviceProfile[] = [
         group: "디스플레이 · 배터리 · 물리",
         items: [
           {
+            key: "display_size",
+            label: "디스플레이 규격",
+            category: "디스플레이",
+            value: "8.3\" IPS (2266×1488 Liquid Retina, 60Hz)",
+            rawNumber: 8.3,
+            unit: "inch",
+            dataKind: "fact",
+            lifeTip: null,
+            sourceName: "Apple Support",
+            sourceUrl: "https://www.apple.com/kr/ipad-mini/specs/",
+          },
+          {
             key: "brightness_nits",
             label: "화면 실측 밝기",
             category: "디스플레이",
@@ -4384,6 +4468,18 @@ export const MASTER_DEVICE_INDEX: DeviceProfile[] = [
       {
         group: "디스플레이 · 배터리 · 물리",
         items: [
+          {
+            key: "display_size",
+            label: "디스플레이 규격",
+            category: "디스플레이",
+            value: "16.2\" Mini-LED (3456×2234 Liquid Retina XDR, 120Hz)",
+            rawNumber: 16.2,
+            unit: "inch",
+            dataKind: "fact",
+            lifeTip: null,
+            sourceName: "Apple Support",
+            sourceUrl: "https://www.apple.com/kr/macbook-pro/specs/",
+          },
           {
             key: "brightness_nits",
             label: "화면 실측 밝기 (SDR 야외 / HDR)",
@@ -4524,6 +4620,18 @@ export const MASTER_DEVICE_INDEX: DeviceProfile[] = [
         group: "디스플레이 · 배터리 · 물리",
         items: [
           {
+            key: "display_size",
+            label: "디스플레이 규격",
+            category: "디스플레이",
+            value: "16.0\" IPS (2560×1600 WQXGA 안티글레어, 144Hz)",
+            rawNumber: 16,
+            unit: "inch",
+            dataKind: "fact",
+            lifeTip: null,
+            sourceName: "LG Electronics",
+            sourceUrl: "https://www.lge.co.kr/",
+          },
+          {
             key: "brightness_nits",
             label: "화면 실측 밝기",
             category: "디스플레이",
@@ -4650,6 +4758,18 @@ export const MASTER_DEVICE_INDEX: DeviceProfile[] = [
       {
         group: "디스플레이 · 배터리 · 물리",
         items: [
+          {
+            key: "display_size",
+            label: "디스플레이 규격",
+            category: "디스플레이",
+            value: "14.0\" OLED (2880×1800 3K Anti-Reflective AMOLED 2X, 120Hz)",
+            rawNumber: 14,
+            unit: "inch",
+            dataKind: "fact",
+            lifeTip: null,
+            sourceName: "Samsung Official",
+            sourceUrl: "https://www.samsung.com/sec/galaxy-book/",
+          },
           {
             key: "brightness_nits",
             label: "화면 실측 밝기 (SDR / HDR)",
@@ -5087,6 +5207,18 @@ export const MASTER_DEVICE_INDEX: DeviceProfile[] = [
       {
         group: "디스플레이 · 배터리 · 물리",
         items: [
+          {
+            key: "display_size",
+            label: "디스플레이 규격",
+            category: "디스플레이",
+            value: "7.9\" LCD (1920×1080 HDR10 VRR, 120Hz)",
+            rawNumber: 7.9,
+            unit: "inch",
+            dataKind: "fact",
+            lifeTip: null,
+            sourceName: "Nintendo",
+            sourceUrl: "https://www.nintendo.com/kr/hardware/switch2/specs/",
+          },
           {
             key: "brightness_nits",
             label: "화면 밝기 (HDR10)",

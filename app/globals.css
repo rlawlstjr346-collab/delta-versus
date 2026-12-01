@@ -1930,19 +1930,14 @@ a:focus-visible {
   gap: 8px;
 }
 
-/* Refurbished / Used Market Guide (Zero Box-in-Box, 1px Hairlines ONLY) */
+/* Refurbished / Used Market Guide (Zero Box-in-Box, 1px Hairlines ONLY — Hardware Checkpoints) */
 .ac-refurb-block {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
-  column-gap: clamp(24px, 3.6%, 48px);
+  display: block;
   padding: clamp(18px, 2.2vw, 26px) 0;
   border-bottom: 1px solid var(--rule);
-  align-items: start;
 }
 
 .ac-refurb-block.is-compact {
-  grid-template-columns: 1fr;
-  row-gap: 22px;
   padding: clamp(18px, 2.2vw, 24px) 0;
   border-bottom: 0;
 }
@@ -1965,114 +1960,37 @@ a:focus-visible {
   gap: 10px;
 }
 
-.ac-refurb-grades {
-  display: flex;
-  flex-direction: column;
-}
-
-.ac-refurb-grade-row {
+.ac-refurb-checks {
   display: grid;
-  grid-template-columns: minmax(98px, auto) minmax(48px, 1fr) auto;
-  align-items: center;
-  gap: 12px;
-  padding: 11px 0;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: clamp(24px, 3.6%, 48px);
+}
+
+.ac-refurb-block.is-compact .ac-refurb-checks {
+  grid-template-columns: 1fr;
+}
+
+.ac-refurb-check-row {
+  padding: 12px 0;
   border-top: 1px solid var(--rule-apple);
-}
-
-.ac-refurb-grade-row:first-child {
-  border-top: 0;
-  padding-top: 4px;
-}
-
-.ac-refurb-grade-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-
-.ac-grade-tag {
-  font-size: 13.5px;
-  font-weight: 700;
-  color: var(--ink-black);
-  line-height: 1.2;
-}
-
-.ac-grade-sub {
-  font-size: 11.5px;
-  color: var(--ink-muted);
-  white-space: nowrap;
-}
-
-.ac-refurb-grade-bar {
-  min-width: 0;
-}
-
-.ac-refurb-grade-price {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13.5px;
-  color: var(--ink-primary);
-  white-space: nowrap;
-}
-
-.ac-discount-pill {
-  display: inline-flex;
-  align-items: center;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 9999px;
-  background: var(--bg-active-soft);
-  color: var(--ink-secondary);
-  font-size: 11.5px;
-  font-weight: 700;
-}
-
-.ac-refurb-tradein {
-  padding-top: 12px;
-  border-top: 1px solid var(--rule);
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
 
-.ac-tradein-top {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 6px 12px;
-}
-
-.ac-tradein-label {
-  font-size: 12.5px;
-  font-weight: 600;
-  color: var(--ink-secondary);
-}
-
-.ac-tradein-val {
-  font-size: 14.5px;
-  font-weight: 700;
-  color: var(--accent-blue-ink);
-}
-
-.ac-refurb-checks {
-  display: flex;
-  flex-direction: column;
-}
-
-.ac-refurb-check-row {
-  padding: 10px 0;
-  border-top: 1px solid var(--rule-apple);
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.ac-refurb-check-row:first-child {
+.ac-refurb-check-row:nth-child(-n+2) {
   border-top: 0;
-  padding-top: 2px;
+  padding-top: 4px;
+}
+
+.ac-refurb-block.is-compact .ac-refurb-check-row:nth-child(2) {
+  border-top: 1px solid var(--rule-apple);
+  padding-top: 12px;
+}
+
+.ac-refurb-block.is-compact .ac-refurb-check-row:first-child {
+  border-top: 0;
+  padding-top: 4px;
 }
 
 .ac-check-top {
@@ -2307,10 +2225,15 @@ a:focus-visible {
   .ac-single-top-grid,
   .ac-single-grid-3,
   .ac-single-grid-2,
-  .ac-refurb-block,
+  .ac-refurb-checks,
   .ac-col-2.ac-refurb-compare {
     grid-template-columns: 1fr;
     row-gap: 18px;
+  }
+
+  .ac-refurb-check-row:nth-child(2) {
+    border-top: 1px solid var(--rule-apple);
+    padding-top: 12px;
   }
 
   .ac-single-metric-cell {
@@ -2320,11 +2243,6 @@ a:focus-visible {
 
   .ac-single-metric-cell:first-child {
     border-top: 0;
-  }
-
-  .ac-refurb-grade-row {
-    grid-template-columns: minmax(84px, auto) 1fr auto;
-    gap: 8px;
   }
 }
 

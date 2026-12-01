@@ -1,28 +1,11 @@
 import { extractBenchmarkMetrics, extractCompareBarMetrics, type BenchmarkBarItem, type CompareBarItem } from "./benchmarks/metrics";
+import { detectStandaloneSiliconKind } from "./benchmarks/siliconDb";
 import { isChinaDomestic } from "./category";
-import type { SavedVerifiedDevice } from "./clientDeviceDetect";
-import { parsePriceManwon } from "./constellation";
 import { isVerifiedAppleProfile } from "./entityGate";
-import type { PinnedMarketDevice } from "./pinnedDevice";
 import { inferRamMetadata } from "./specPinning";
 import type { CategoryKey, ComparisonRow, DeviceProfile, SpecGroup, SpecItem } from "./types";
 
-export type TradeInSourceDevice = PinnedMarketDevice | SavedVerifiedDevice;
-
-function isPinnedMarketDevice(d: TradeInSourceDevice): d is PinnedMarketDevice {
-  return "usedManwon" in d && typeof d.usedManwon === "number" && "name" in d;
-}
-
-export interface RefurbGradeBand {
-  grade: "S급" | "A급" | "B급";
-  subtitle: string;
-  minManwon: number;
-  maxManwon: number;
-  priceText: string;
-  discountPct: number;
-  discountLabel: string;
-  barPct: number;
-}
+export type PanelTypeKind = "OLED" | "Mini-LED" | "IPS" | "LCD" | "none";
 
 export interface RefurbCheckItem {
   id: string;
@@ -32,21 +15,10 @@ export interface RefurbCheckItem {
   tone: "recommended" | "caution" | "info";
 }
 
-export interface TradeInEstimate {
-  myDeviceName: string;
-  myUsedManwon: number;
-  targetUsedManwon: number;
-  deltaManwon: number;
-  deltaText: string;
-  detailText: string;
-}
-
 export interface RefurbishedGuide {
-  baseNewManwon: number;
   releaseYear: number | null;
-  grades: RefurbGradeBand[];
+  panelType: PanelTypeKind;
   checkpoints: RefurbCheckItem[];
-  tradeIn: TradeInEstimate | null;
 }
 
 function findSpec(profile: DeviceProfile, key: string): SpecItem | null {
@@ -66,151 +38,170 @@ function parseReleaseYear(releaseDate: string | null | undefined, deviceName: st
   return null;
 }
 
-function fallbackBaseNewManwon(profile: DeviceProfile): number {
-  const cat = profile.device.category;
-  const ram = findSpec(profile, "ram_gb")?.rawNumber ?? 16;
-  if (cat === "laptop") {
-    const isWorkstation = /\b(p16|p1\b|precision|zbook|pro\s*16|max\b)\b/i.test(profile.device.name);
-    const base = isWorkstation ? 280 : 175;
-    return base + Math.max(0, Math.round((ram - 16) / 16) * 18);
-  }
-  if (cat === "phone") return 135;
-  if (cat === "tablet") return 110;
-  if (cat === "umpc") return 105;
-  if (cat === "mini_pc") return 95;
-  if (cat === "desktop_pc") return 160;
-  return 120;
-}
-
 /**
- * Estimates resale value (in 만원) for the user's saved verified device (`delta:verified-my-device:v1`).
+ * Strictly classifies a device's real display panel technology from verified spec items.
+ * Guarantees IPS/LCD/Mini-LED devices NEVER receive OLED burn-in inspection checkpoints.
  */
-export function estimateSavedDeviceUsedManwon(saved: SavedVerifiedDevice | null): number | null {
-  if (!saved || !saved.displayName.trim()) return null;
-  const s = `${saved.displayName} ${saved.cpu ?? ""} ${saved.gpu ?? ""}`.toLowerCase();
-  const ram = saved.ramGB ?? 16;
+export function detectDevicePanelType(profile: DeviceProfile): PanelTypeKind {
+  const cat = profile.device.category;
+  if (cat === "mini_pc" || cat === "desktop_pc" || detectStandaloneSiliconKind(profile) !== null) {
+    return "none";
+  }
 
-  // Apple Silicon Macs
-  if (/m4\s*max/.test(s)) return 460;
-  if (/m4\s*pro/.test(s)) return 285;
-  if (/macbook\s*pro.*m4|m4.*macbook\s*pro/.test(s)) return 200;
-  if (/macbook\s*air.*m4|m4.*air/.test(s)) return 145;
-  if (/m3\s*max/.test(s)) return 350;
-  if (/m3\s*pro/.test(s)) return 215;
-  if (/macbook.*m3|\bm3\b/.test(s)) return 125;
-  if (/macbook.*m2|\bm2\b/.test(s)) return 95;
-  if (/macbook.*m1|\bm1\b/.test(s)) return 68;
+  const dispSize = findSpec(profile, "display_size")?.value ?? "";
+  const dispPanel = findSpec(profile, "display_panel")?.value ?? "";
+  const dispPwm = findSpec(profile, "display_pwm_hz")?.value ?? "";
+  const corpus = `${dispPanel} ${dispSize} ${dispPwm}`.trim();
+  const fullFallback = `${corpus} ${profile.device.name} ${profile.device.oneLiner ?? ""}`;
 
-  // Discrete GPUs / Desktops
-  if (/rtx\s*5090/.test(s)) return 320;
-  if (/rtx\s*5080/.test(s)) return 175;
-  if (/rtx\s*5070\s*ti/.test(s)) return 125;
-  if (/rtx\s*5070/.test(s)) return 92;
-  if (/rtx\s*4090/.test(s)) return 245;
-  if (/rtx\s*4080/.test(s)) return 135;
-  if (/rtx\s*4070\s*ti/.test(s)) return 92;
-  if (/rtx\s*4070/.test(s)) return 68;
-  if (/rtx\s*4060/.test(s)) return 42;
-  if (/rtx\s*3080/.test(s)) return 52;
-  if (/rtx\s*3070/.test(s)) return 34;
-  if (/rtx\s*3060/.test(s)) return 25;
+  // Order matters: Mini-LED first (e.g., Liquid Retina XDR), then OLED/AMOLED, then IPS, then LCD/TN
+  if (/mini[\s-]?led|liquid\s*retina\s*xdr/i.test(corpus)) return "Mini-LED";
+  if (/oled|amoled|tandem|super\s*retina\s*xdr|dynamic\s*amoled|ltpo\s*oled|lumina/i.test(corpus)) return "OLED";
+  if (/\bips\b|liquid\s*retina|pixelSense|retina/i.test(corpus)) return "IPS";
+  if (/\blcd\b|\btn\b|\bva\b|\btft\b/i.test(corpus)) return "LCD";
 
-  // Workstation / Laptop CPUs
-  if (/rtx\s*[2345]000\s*ada/.test(s)) return 240;
-  if (/rtx\s*1000\s*ada/.test(s)) return 190;
-  if (/ultra\s*9|hx\s*370|285h|185h/.test(s)) return 155 + Math.max(0, (ram - 16) * 0.7);
-  if (/ultra\s*7|258v|255h|155h|165h|8845hs|7840hs/.test(s)) return 115 + Math.max(0, (ram - 16) * 0.6);
-  if (/i9-?1[34]\d{3}|ryzen\s*9\s*[79]\d{3}/.test(s)) return 130;
-  if (/i7-?1[234]\d{3}|ryzen\s*7\s*[789]\d{3}/.test(s)) return 85;
-  if (/i5-?1[234]\d{3}|ryzen\s*5\s*[57]\d{3}/.test(s)) return 58;
+  if (/mini[\s-]?led/i.test(fullFallback)) return "Mini-LED";
+  if (/oled|amoled/i.test(fullFallback)) return "OLED";
+  if (/\bips\b|lcd/i.test(fullFallback)) return "IPS";
 
-  // Smartphones / Tablets / UMPCs
-  if (/s25\s*ultra|iphone\s*16\s*pro\s*max/.test(s)) return 135;
-  if (/s25|iphone\s*16/.test(s)) return 95;
-  if (/s24\s*ultra|iphone\s*15\s*pro/.test(s)) return 105;
-  if (/ipad\s*pro.*m4/.test(s)) return 125;
-  if (/rog\s*ally\s*x|claw\s*8/.test(s)) return 98;
-  if (/steam\s*deck|rog\s*ally|legion\s*go/.test(s)) return 62;
-
-  return Math.round(65 + Math.max(0, (ram - 8) * 0.8));
+  return "IPS";
 }
 
-function buildDomainCheckpoints(profile: DeviceProfile): RefurbCheckItem[] {
+function buildDisplayCheckpoint(
+  profile: DeviceProfile,
+  panelType: PanelTypeKind,
+  isApple: boolean,
+  isMobile: boolean
+): RefurbCheckItem {
+  const nits = findSpec(profile, "brightness_nits")?.rawNumber ?? null;
+
+  if (panelType === "OLED") {
+    if (isMobile) {
+      return {
+        id: "panel-check",
+        label: "디스플레이 · 생체인증",
+        value: isApple
+          ? "OLED 번인(잔상) · 녹조 · 트루톤 · Face ID 확인"
+          : "OLED 번인(잔상) · 녹조 · 지문인식 확인",
+        note: "회색·흰색 단색 화면에서 상태바/키보드 잔상 및 사설 패널 교체(트루톤·생체인증 미작동) 여부 확인",
+        tone: "caution",
+      };
+    }
+    return {
+      id: "panel-check",
+      label: "디스플레이 패널 검수",
+      value: "OLED 번인(잔상) · 녹조 점검",
+      note: "회색·흰색 단색 화면에서 작업표시줄 잔상·색 균일도·반사방지 코팅 벗겨짐 확인",
+      tone: "caution",
+    };
+  }
+
+  if (panelType === "Mini-LED") {
+    return {
+      id: "panel-check",
+      label: "디스플레이 패널 검수",
+      value: "불량화소 · 빛샘 · 반사방지 코팅 점검",
+      note: "흰색·검정 단색 화면에서 불량화소·로컬디밍 균일도·키보드 자국 및 코팅 손상 확인",
+      tone: "info",
+    };
+  }
+
+  // IPS / LCD
+  if (isMobile) {
+    return {
+      id: "panel-check",
+      label: "디스플레이 패널 · 생체인증",
+      value: "불량화소 · 빛샘 · 화이트스팟 점검",
+      note: isApple
+        ? "IPS/LCD 패널 특성상 모서리 빛샘·황변·화이트스팟 및 Touch ID·트루톤 정상 여부 확인"
+        : "IPS/LCD 패널 특성상 모서리 빛샘·화이트스팟·잔상 및 지문인식 정상 여부 확인",
+      tone: "info",
+    };
+  }
+
+  const lowNitsCaution = nits !== null && nits <= 320;
+  return {
+    id: "panel-check",
+    label: "디스플레이 패널 검수",
+    value: lowNitsCaution
+      ? `불량화소 · 빛샘 · 화이트스팟 점검 (${Math.round(nits)} nits 패널)`
+      : "불량화소 · 빛샘 · 화이트스팟 점검",
+    note: lowNitsCaution
+      ? "보급형 IPS/TN(45% NTSC) 옵션 혼재 가능 · 어두운/흰 단색 화면에서 빛샘·화이트스팟·키보드 자국 확인"
+      : "IPS 패널 특성상 어두운/흰 단색 화면에서 모서리 빛샘·화이트스팟·키보드 자국 및 힌지 유격 확인",
+    tone: lowNitsCaution ? "caution" : "info",
+  };
+}
+
+function buildDomainCheckpoints(profile: DeviceProfile, panelType: PanelTypeKind): RefurbCheckItem[] {
   const cat: CategoryKey = profile.device.category;
   const name = profile.device.name;
   const isApple = isVerifiedAppleProfile(profile);
   const isChina = isChinaDomestic(name);
   const ramItem = findSpec(profile, "ram_gb");
-  const nitsItem = findSpec(profile, "brightness_nits");
   const chargeItem = findSpec(profile, "charging_w");
   const portsItem = findSpec(profile, "ports");
   const ramMeta = inferRamMetadata(profile);
   const ramGb = ramItem?.rawNumber ?? null;
+  const standaloneKind = detectStandaloneSiliconKind(profile);
 
   if (cat === "laptop") {
+    const isPowerBridge = /thinkpad\s*t480\b(?!s)/i.test(name);
     const items: RefurbCheckItem[] = [
       {
         id: "battery-health",
-        label: "배터리 권장 효율",
-        value: "최대 용량 85% 이상 권장",
-        note: isApple
-          ? "설정 > 배터리 성능 상태 · 사이클 300회 미만 매물 우선"
-          : "PowerShell 배터리 리포트 기준 설계 용량 대비 85% 이상 확인",
+        label: "배터리 효율 · 사이클",
+        value: isPowerBridge
+          ? "내장(24Wh) + 외장 탈착식 듀얼 배터리 효율 각각 확인"
+          : "설계 용량 대비 85% 이상 권장",
+        note: isPowerBridge
+          ? "PowerBridge 구조 특성상 내장/외장 배터리 2개 모두 Vantage·배터리 리포트에서 잔여 용량과 부풀음 점검"
+          : isApple
+          ? "설정 > 배터리 성능 상태 · 사이클 300회 미만 매물 우선 확인"
+          : "Windows 배터리 리포트 기준 설계 용량 대비 85% 이상 및 배터리 팽창 여부 확인",
         tone: "recommended",
       },
       ramMeta.slotType === "sodimm_upgradeable"
         ? {
             id: "ram-upgrade",
-            label: "메모리 업그레이드 판정",
-            value: "기본 16GB 구매 후 자가 증설 가성비 우수",
-            note: `SODIMM 2슬롯${ramMeta.maxRamGb ? ` · 최대 ${ramMeta.maxRamGb}GB` : ""} 지원 (32GB 출고 매물 프리미엄 대신 자가 증설 유리)`,
+            label: "메모리 확장성",
+            value: `SODIMM 슬롯 증설 가능${ramMeta.maxRamGb ? ` (최대 ${ramMeta.maxRamGb}GB)` : ""}`,
+            note: `${ramMeta.ramStandard} 슬롯 교체형 — 기본 용량 매물 구매 후 자가 증설 가능`,
             tone: "recommended",
           }
         : {
             id: "ram-upgrade",
-            label: "메모리 업그레이드 판정",
-            value: "출고 후 증설 불가 · 처음부터 목표 RAM 선택 필수",
-            note: `온보드 고정형 (${ramMeta.ramStandard})${ramGb && ramGb <= 8 ? " — 8GB 매물은 향후 재판매·작업 한계 주의" : ""}`,
+            label: "메모리 확장성",
+            value: "온보드 납땜 · 출고 후 증설 불가",
+            note: `온보드 고정형 (${ramMeta.ramStandard})${ramGb && ramGb <= 8 ? " — 8GB 매물은 멀티태스킹 한계 주의" : " — 구매 시 목표 RAM 용량 확정 필수"}`,
             tone: "caution",
           },
+      buildDisplayCheckpoint(profile, panelType, isApple, false),
     ];
 
     const chargeW = chargeItem?.rawNumber ?? null;
-    const hasUsbC = /usb-?c|thunderbolt|썬더볼트|pd/i.test(`${portsItem?.value ?? ""} ${isApple ? "usb-c" : ""}`);
-    items.push({
-      id: "charging-compat",
-      label: "충전 규격 · USB-C PD",
-      value:
-        chargeW && chargeW >= 140
-          ? `정품 ${chargeW}W 어댑터 포함 확인 + USB-C PD 보조 충전`
-          : hasUsbC || !chargeW
-          ? "USB-C PD 충전 지원 (65~100W GaN 어댑터 호환)"
-          : `전용 ${chargeW}W 어댑터 호환 확인`,
-      note:
-        chargeW && chargeW >= 140
-          ? "풀로드 작업 시 USB-C 100W만으로는 성능 제한 가능 · 정품 어댑터 동봉 여부 필수 확인"
-          : "중고 거래 시 정품 충전기·케이블 누락 여부 및 단자 유격 확인",
-      tone: "info",
-    });
+    const portsText = `${portsItem?.value ?? ""} ${isApple ? "usb-c thunderbolt" : ""}`;
+    const hasThunderbolt = /thunderbolt|썬더볼트|tb[345]/i.test(portsText);
+    const hasUsbC = /usb-?c|pd/i.test(portsText) || hasThunderbolt;
+    const isT480Era = /thinkpad\s*(?:t480|t480s|t490|x1\s*carbon\s*gen\s*[67])/i.test(name);
 
-    const nits = nitsItem?.rawNumber ?? null;
-    if (nits !== null && nits <= 320) {
-      items.push({
-        id: "panel-gamut",
-        label: "패널 밝기 · 색역 주의",
-        value: `${Math.round(nits)} nits 기본 패널 — 45% NTSC 여부 확인 필요`,
-        note: "보급형 45% NTSC 패널은 물 빠진 색감 · sRGB 100% 또는 400nits+ 옵션 매물 권장",
-        tone: "caution",
-      });
-    } else {
-      items.push({
-        id: "panel-gamut",
-        label: "디스플레이 · 코팅 검수",
-        value: nits ? `${Math.round(nits)} nits 패널 · 빛샘·코팅 벗겨짐 확인` : "패널 색역(sRGB 100%) · 불량화소 확인",
-        note: "흰/검은 단색 화면에서 키보드 자국·반사방지 코팅 손상 및 힌지 유격 점검",
-        tone: "info",
-      });
-    }
+    items.push({
+      id: "charging-ports",
+      label: "충전 · 포트 단자 점검",
+      value: isT480Era
+        ? "Thunderbolt 3 펌웨어 패치 · USB-C 충전 단자 유격 필수 확인"
+        : chargeW && chargeW >= 140
+        ? `정품 ${chargeW}W 어댑터 동봉 + USB-C PD 보조 충전 확인`
+        : hasUsbC || !chargeW
+        ? "USB-C PD 충전 인식 · 포트 유격 확인"
+        : `전용 ${chargeW}W 어댑터 호환 및 단자 유격 확인`,
+      note: isT480Era
+        ? "8세대 ThinkPad는 구형 Thunderbolt 펌웨어 결함 이력이 있어 USB-C 충전·영상 출력 및 BIOS 잠금(Computrace) 해제 여부 필수 점검"
+        : chargeW && chargeW >= 140
+        ? "고부하 작업 시 USB-C 100W만으로는 출력 제한 가능 · 정품 어댑터 포함 및 단자 유격 확인"
+        : "충전 단자 헐거움·HDMI/USB 전 포트 인식·키보드 입력 및 힌지 유격 점검",
+      tone: isT480Era ? "caution" : "info",
+    });
 
     return items;
   }
@@ -219,18 +210,12 @@ function buildDomainCheckpoints(profile: DeviceProfile): RefurbCheckItem[] {
     const items: RefurbCheckItem[] = [
       {
         id: "battery-health",
-        label: "배터리 권장 효율",
+        label: "배터리 효율 · 사이클",
         value: "최대 성능치 85% 이상 권장",
-        note: "80% 미만 매물은 공식 배터리 교체 비용(약 10~15만원) 감안 필수",
+        note: "80% 미만 매물은 공식 서비스센터 배터리 교체 필요 여부를 미리 감안하세요",
         tone: "recommended",
       },
-      {
-        id: "display-biometric",
-        label: "화면 잔상 · 생체인증",
-        value: isApple ? "OLED 번인 · 트루톤 · Face ID 정상 확인" : "OLED 잔상 · 터치 감도 · 지문인식 확인",
-        note: "사설 수리 패널 교체 시 트루톤/생체인증 미작동 및 방수 성능 저하 주의",
-        tone: "caution",
-      },
+      buildDisplayCheckpoint(profile, panelType, isApple, true),
       isChina
         ? {
             id: "drm-rom",
@@ -241,9 +226,17 @@ function buildDomainCheckpoints(profile: DeviceProfile): RefurbCheckItem[] {
           }
         : {
             id: "carrier-imei",
-            label: "정상해지 · 선택약정 확인",
-            value: "IMEI 도난/분실 조회 · 선택약정 25% 가능 여부",
-            note: cat === "phone" ? "자급제 또는 확정기변 가능 단말기 여부 거래 전 필수 확인" : "Apple Pencil/S펜 필압 및 충전 단자 정상 인식 확인",
+            label: cat === "phone" ? "정상해지 · IMEI 확인" : "충전 단자 · 펜슬 호환",
+            value:
+              cat === "phone"
+                ? "IMEI 도난/분실 조회 · 선택약정 가능 여부"
+                : isApple
+                ? "Apple Pencil 페어링·필압 및 USB-C 단자 유격 확인"
+                : "S펜/스타일러스 필압 및 USB-C 단자 유격 확인",
+            note:
+              cat === "phone"
+                ? "자급제 또는 정상해지(확정기변 가능) 단말기 여부 거래 전 필수 확인"
+                : "모서리 찍힘·휘어짐 여부와 스피커·충전 단자 접촉 불량 점검",
             tone: "info",
           },
     ];
@@ -259,141 +252,125 @@ function buildDomainCheckpoints(profile: DeviceProfile): RefurbCheckItem[] {
         note: "게임패드 테스터에서 좌우 스틱 원형 오차 및 범퍼(LB/RB) 더블클릭 점검",
         tone: "caution",
       },
+      buildDisplayCheckpoint(profile, panelType, false, false),
       {
         id: "battery-health",
         label: "배터리 효율 · 충전 단자",
         value: "설계 용량 대비 85% 이상 · USB-C 유격 확인",
-        note: "고출력(65W) 상시 충전 사용 이력이 많아 포트 헐거움과 배터리 스웰링 확인 필수",
+        note: "고출력 상시 충전 이력이 많아 USB-C 포트 유격과 배터리 팽창 여부 필수 점검",
         tone: "recommended",
       },
       {
         id: "ssd-thermal",
         label: "SSD 교체 이력 · 쿨링 팬",
         value: "자가 SSD 업그레이드 매물은 방열판·나사 마모 확인",
-        note: "MicroSD 슬롯 인식 여부 및 고부하 팬 베어링 잡음 점검",
+        note: "MicroSD 슬롯 정상 인식 및 고부하 팬 베어링 잡음 점검",
         tone: "info",
       },
     ];
   }
 
-  // Desktop PC / Mini PC / Standalone CPU & GPU
+  // Standalone GPU
+  if (standaloneKind === "gpu") {
+    return [
+      {
+        id: "warranty-history",
+        label: "무상 A/S · 부하 이력",
+        value: "시리얼 기준 국내 유통사 잔여 보증기간 확인",
+        note: "장시간 풀로드(채굴·AI 학습) 이력 여부 및 3DMark 20분 스트레스 온도·고주파 점검",
+        tone: "caution",
+      },
+      {
+        id: "ports-pcb",
+        label: "출력 포트 · 봉인 씰",
+        value: "HDMI/DP 전 포트 출력 · 백플레이트 봉인 씰 확인",
+        note: "임의 분해·서멀 재도포 시 공식 A/S 거절 가능성 및 PCB 휨·보조전원 커넥터 변색 확인",
+        tone: "recommended",
+      },
+      {
+        id: "thermal-power",
+        label: "전력 · 쿨링 팬 상태",
+        value: "부하 온도 80℃ 이하 · 팬 베어링 소음 확인",
+        note: "권장 정격 파워서플라이 용량과 케이스 장착 길이 대조 필수",
+        tone: "info",
+      },
+    ];
+  }
+
+  // Standalone CPU
+  if (standaloneKind === "cpu") {
+    return [
+      {
+        id: "warranty-history",
+        label: "정품 보증 · 핀/접점 상태",
+        value: "정품 시리얼 조회 · 하단 접점/핀 휨 여부 확인",
+        note: "멀티팩/벌크 제품은 보증 기간(1년 vs 3년)이 다르므로 시리얼 기준 정품 여부 확인",
+        tone: "recommended",
+      },
+      {
+        id: "socket-ram",
+        label: "소켓 · 메모리 규격 호환",
+        value: "메인보드 소켓 · DDR4/DDR5 호환 대조 필수",
+        note: "사용 중인 메인보드 BIOS 업데이트 지원 여부 및 쿨러 TDP 여유 확인",
+        tone: "info",
+      },
+      {
+        id: "stability-check",
+        label: "안정성 · 온도 검수",
+        value: "Cinebench 멀티 루프 통과 · 코어 온도 편차 확인",
+        note: "오버클럭·전압 인가 이력 여부 및 IHS(히트스프레더) 손상 점검",
+        tone: "caution",
+      },
+    ];
+  }
+
+  // Mini PC / Desktop PC (Mac mini, Mac Studio, etc.)
   return [
     {
-      id: "warranty-history",
-      label: "무상 A/S · 부하 이력",
-      value: "시리얼 기준 유통사 잔여 보증기간 확인",
-      note: "장시간 풀로드(채굴·AI 학습) 이력 여부 및 3DMark 20분 스트레스 온도·고주파 점검",
-      tone: "caution",
+      id: "slot-expand",
+      label: "메모리 확장성",
+      value:
+        ramMeta.slotType === "soldered_fixed"
+          ? "온보드 납땜 · 출고 후 증설 불가"
+          : "메모리 슬롯 · NVMe 확장 상태 확인",
+      note:
+        ramMeta.slotType === "soldered_fixed"
+          ? `온보드 고정형 (${ramMeta.ramStandard}) — 구매 시 목표 RAM 용량 확정 필수`
+          : "HDMI/DP/Thunderbolt 전 포트 출력 및 메모리·SSD 슬롯 정상 인식 테스트",
+      tone: ramMeta.slotType === "soldered_fixed" ? "caution" : "recommended",
     },
     {
-      id: "slot-expand",
-      label: "메모리 · 확장 슬롯",
-      value: ramMeta.slotType === "soldered_fixed" ? "온보드 고정형 · 구매 시 목표 용량 확정 필수" : "메모리 슬롯·단자 전체 인식 테스트",
-      note: "HDMI/DP 전 포트 출력 및 PCIe/NVMe 슬롯 정상 인식 확인",
+      id: "ports-account",
+      label: isApple ? "Apple 계정 잠금 · 포트 점검" : "포트 · 무상 A/S 확인",
+      value: isApple
+        ? "나의 찾기(활성화 잠금) 해제 · 전 포트 인식 확인"
+        : "시리얼 잔여 보증 · HDMI/USB-C 전 포트 출력 확인",
+      note: isApple
+        ? "초기화 후 활성화 잠금·MDM(기업 관리) 등록 여부와 Thunderbolt/HDMI/이더넷 단자 점검"
+        : "장시간 풀로드 온도·팬 소음 및 정품 전원 어댑터 동봉 여부 확인",
       tone: "recommended",
     },
     {
       id: "thermal-power",
-      label: "전력 · 서멀 상태",
-      value: "부하 온도 80℃ 이하 · 팬 베어링 소음 확인",
-      note: "봉인 씰 훼손 시 공식 A/S 거절 가능성 및 권장 정격 파워 용량 대조",
+      label: "발열 · 쿨링 팬 상태",
+      value: "연속 부하 시 팬 베어링 소음 · 먼지 유입 확인",
+      note: "흡기구 먼지 누적이나 고주파(코일 울음) 여부 확인",
       tone: "info",
     },
   ];
 }
 
 /**
- * Generates deterministic refurbished/used market price bands (S/A/B grades),
- * domain-specific inspection checkpoints, and trade-in net upgrade delta.
+ * Generates deterministic hardware-attribute-based refurbished/used inspection checkpoints.
+ * Zero fabricated or estimated prices.
  */
-export function buildRefurbishedGuide(
-  profile: DeviceProfile,
-  pinnedOrSaved: TradeInSourceDevice | null = null
-): RefurbishedGuide {
-  const parsedNew = parsePriceManwon(profile.device.priceBands);
-  const baseNewManwon = parsedNew && parsedNew >= 15 ? parsedNew : fallbackBaseNewManwon(profile);
+export function buildRefurbishedGuide(profile: DeviceProfile): RefurbishedGuide {
   const releaseYear = parseReleaseYear(profile.device.releaseDate, profile.device.name);
-  const currentYear = 2026;
-  const ageYears = releaseYear !== null ? Math.max(0, Math.min(6, currentYear - releaseYear)) : 1;
-  const isApple = isVerifiedAppleProfile(profile);
-
-  // Realistic annual depreciation factor (Apple holds slightly stronger resale value)
-  const annualDrop = isApple ? 0.065 : 0.095;
-  const ageFactor = Math.max(0.45, 1 - ageYears * annualDrop);
-
-  const sLow = Math.max(10, Math.round(baseNewManwon * Math.min(0.92, ageFactor * 0.91)));
-  const sHigh = Math.max(sLow + 3, Math.round(baseNewManwon * Math.min(0.96, ageFactor * 0.96)));
-  const aLow = Math.max(8, Math.round(baseNewManwon * ageFactor * 0.77));
-  const aHigh = Math.max(aLow + 3, Math.round(baseNewManwon * ageFactor * 0.85));
-  const bLow = Math.max(6, Math.round(baseNewManwon * ageFactor * 0.62));
-  const bHigh = Math.max(bLow + 3, Math.round(baseNewManwon * ageFactor * 0.72));
-
-  const makeGrade = (
-    grade: "S급" | "A급" | "B급",
-    subtitle: string,
-    minM: number,
-    maxM: number
-  ): RefurbGradeBand => {
-    const mid = (minM + maxM) / 2;
-    const discountPct = Math.max(4, Math.min(70, Math.round((1 - mid / baseNewManwon) * 100)));
-    return {
-      grade,
-      subtitle,
-      minManwon: minM,
-      maxManwon: maxM,
-      priceText: `${minM.toLocaleString("ko-KR")}~${maxM.toLocaleString("ko-KR")}만원`,
-      discountPct,
-      discountLabel: `-${discountPct}%`,
-      barPct: Math.max(25, Math.min(98, Math.round((mid / baseNewManwon) * 100))),
-    };
-  };
-
-  const grades: RefurbGradeBand[] = [
-    makeGrade("S급", "미개봉 · 리퍼", sLow, sHigh),
-    makeGrade("A급", "외관 우수", aLow, aHigh),
-    makeGrade("B급", "실사용 생활감", bLow, bHigh),
-  ];
-
-  let tradeIn: TradeInEstimate | null = null;
-  if (pinnedOrSaved) {
-    const isPinned = isPinnedMarketDevice(pinnedOrSaved);
-    const myDeviceName = isPinned ? pinnedOrSaved.name : pinnedOrSaved.displayName;
-    const isSameDevice = myDeviceName.trim().toLowerCase() === profile.device.name.trim().toLowerCase();
-
-    if (!isSameDevice) {
-      const myUsedManwon = isPinned
-        ? pinnedOrSaved.usedManwon
-        : estimateSavedDeviceUsedManwon(pinnedOrSaved);
-
-      if (myUsedManwon !== null && myUsedManwon > 0) {
-        const targetUsedManwon = Math.round((aLow + aHigh) / 2);
-        const deltaManwon = targetUsedManwon - myUsedManwon;
-        const absDelta = Math.abs(deltaManwon).toLocaleString("ko-KR");
-        const deltaText =
-          Math.abs(deltaManwon) <= 5
-            ? "추가금 거의 없음 (±5만원 이내)"
-            : deltaManwon > 0
-            ? `예상 추가금 약 +${absDelta}만원`
-            : `예상 차액 약 -${absDelta}만원 (여유)`;
-        const optSuffix = isPinned && pinnedOrSaved.optionSummary ? ` (${pinnedOrSaved.optionSummary})` : "";
-        tradeIn = {
-          myDeviceName,
-          myUsedManwon,
-          targetUsedManwon,
-          deltaManwon,
-          deltaText,
-          detailText: `${myDeviceName}${optSuffix} 예상 매각가 약 ${myUsedManwon.toLocaleString("ko-KR")}만원 차감 · 대상 A급 시세(약 ${targetUsedManwon.toLocaleString("ko-KR")}만원) 기준`,
-        };
-      }
-    }
-  }
-
+  const panelType = detectDevicePanelType(profile);
   return {
-    baseNewManwon,
     releaseYear,
-    grades,
-    checkpoints: buildDomainCheckpoints(profile),
-    tradeIn,
+    panelType,
+    checkpoints: buildDomainCheckpoints(profile, panelType),
   };
 }
 

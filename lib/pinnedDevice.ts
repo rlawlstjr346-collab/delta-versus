@@ -1,5 +1,4 @@
 import { makeShortDeviceLabel } from "./constellation";
-import type { RefurbishedGuide } from "./refurbished";
 import type { CategoryKey, DeviceProfile } from "./types";
 
 export const PINNED_DEVICE_STORAGE_KEY = "delta:pinned-market-device:v1";
@@ -17,10 +16,6 @@ export interface PinnedMarketDevice {
   cpu: string | null;
   gpu: string | null;
   ramGB: number | null;
-  /** Exact A-grade used resale midpoint in 만원 derived from the device's verified RefurbishedGuide */
-  usedManwon: number;
-  /** Formatted A-grade used band text (e.g. "62~72만원") */
-  usedBandText: string;
   pinnedAt: string;
 }
 
@@ -37,19 +32,12 @@ function findSpecValue(profile: DeviceProfile, key: string): { value: string | n
 
 /**
  * Deterministically builds a zero-error `PinnedMarketDevice` snapshot from a verified market
- * `DeviceProfile` and its live-recalculated `RefurbishedGuide` (A-grade midpoint resale value).
+ * `DeviceProfile` strictly for 1:1 spec comparison in the top header bar (zero estimated prices).
  */
 export function createPinnedMarketDevice(
   profile: DeviceProfile,
-  refurbGuide: RefurbishedGuide,
   optionSummary?: string | null
 ): PinnedMarketDevice {
-  const gradeA = refurbGuide.grades.find((g) => g.grade === "A급") ?? refurbGuide.grades[0];
-  const usedManwon = gradeA
-    ? Math.round((gradeA.minManwon + gradeA.maxManwon) / 2)
-    : Math.max(10, Math.round(refurbGuide.baseNewManwon * 0.72));
-  const usedBandText = gradeA?.priceText ?? `약 ${usedManwon.toLocaleString("ko-KR")}만원`;
-
   const chip = findSpecValue(profile, "chipset");
   const gpu = findSpecValue(profile, "gpu");
   const ram = findSpecValue(profile, "ram_gb");
@@ -63,8 +51,6 @@ export function createPinnedMarketDevice(
     cpu: chip.value,
     gpu: gpu.value,
     ramGB: ram.rawNumber ?? profile.device.specPin?.ramGb ?? null,
-    usedManwon,
-    usedBandText,
     pinnedAt: new Date().toISOString(),
   };
 }
@@ -76,7 +62,6 @@ export function createPinnedMarketDevice(
 export function loadPinnedMarketDevice(): PinnedMarketDevice | null {
   if (typeof window === "undefined") return null;
   try {
-    // Always purge deprecated legacy terminal-verified key
     if (window.localStorage.getItem(LEGACY_VERIFIED_DEVICE_STORAGE_KEY) !== null) {
       window.localStorage.removeItem(LEGACY_VERIFIED_DEVICE_STORAGE_KEY);
     }
@@ -84,14 +69,7 @@ export function loadPinnedMarketDevice(): PinnedMarketDevice | null {
     const raw = window.localStorage.getItem(PINNED_DEVICE_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<PinnedMarketDevice>;
-    if (
-      !parsed ||
-      typeof parsed.name !== "string" ||
-      !parsed.name.trim() ||
-      typeof parsed.usedManwon !== "number" ||
-      !Number.isFinite(parsed.usedManwon) ||
-      parsed.usedManwon <= 0
-    ) {
+    if (!parsed || typeof parsed.name !== "string" || !parsed.name.trim()) {
       return null;
     }
 
@@ -107,11 +85,6 @@ export function loadPinnedMarketDevice(): PinnedMarketDevice | null {
       cpu: typeof parsed.cpu === "string" ? parsed.cpu : null,
       gpu: typeof parsed.gpu === "string" ? parsed.gpu : null,
       ramGB: typeof parsed.ramGB === "number" ? parsed.ramGB : null,
-      usedManwon: Math.round(parsed.usedManwon),
-      usedBandText:
-        typeof parsed.usedBandText === "string" && parsed.usedBandText.trim()
-          ? parsed.usedBandText.trim()
-          : `약 ${Math.round(parsed.usedManwon).toLocaleString("ko-KR")}만원`,
       pinnedAt: typeof parsed.pinnedAt === "string" ? parsed.pinnedAt : new Date().toISOString(),
     };
   } catch {

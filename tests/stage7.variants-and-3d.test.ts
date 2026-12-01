@@ -108,8 +108,8 @@ describe("7단계 업그레이드 — 포괄 검색 100% 착지 · 칩/RAM 옵�
     const updated = applySkuToProfile(resolved.profile, opt24);
     const ramSpec = updated.specGroups.flatMap((g) => g.items).find((i) => i.key === "ram_gb");
     expect(ramSpec?.rawNumber).toBe(24);
-    expect(updated.device.priceBands[0].text).toBe(opt24.priceNew);
-    expect(updated.device.priceBands[1].text).toBe(opt24.priceUsed);
+    // Stage 15: estimated price bands are strictly omitted (actual prices linked via real marketplaces)
+    expect(updated.device.priceBands).toEqual([]);
 
     const links = buildOptionMarketLinks([], updated.device.name, updated.device.category, "kr_official", opt24);
     const platforms = links.map((l) => l.platform);

@@ -1,4 +1,5 @@
 import type { DeviceProfile, SpecGroup, SpecItem } from "../types";
+import { EXTRA_SILICON_ENTRIES } from "./siliconExtra";
 
 export type SiliconKind = "apple_soc" | "x86_cpu" | "gpu" | "mobile_ap";
 
@@ -1968,6 +1969,7 @@ export const SILICON_DB: SiliconEntry[] = [
     sourceName: "Geekbench 6 DB / Notebookcheck",
     sourceUrl: "https://www.notebookcheck.net/",
   },
+  ...EXTRA_SILICON_ENTRIES,
 ];
 
 function escapeRegex(s: string): string {

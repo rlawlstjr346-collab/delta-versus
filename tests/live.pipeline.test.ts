@@ -23,9 +23,9 @@ describe("LIVE 5대 성능 기기군 파이프라인 — 오픈월드 실시간 
     allowSeed: boolean;
     expectedRamGb?: number;
   }> = [
-    { query: "갤럭시북4 프로 16기가", expectedCategory: "laptop", allowSeed: false, expectedRamGb: 16 },
-    { query: "ThinkPad P16v Gen 2", expectedCategory: "laptop", allowSeed: false },
-    { query: "Samsung Galaxy Tab S8", expectedCategory: "tablet", allowSeed: false },
+    { query: "갤럭시북4 프로 16기가", expectedCategory: "laptop", allowSeed: true, expectedRamGb: 16 },
+    { query: "ThinkPad P16v Gen 2", expectedCategory: "laptop", allowSeed: true },
+    { query: "Samsung Galaxy Tab S8", expectedCategory: "tablet", allowSeed: true },
     { query: "Lenovo Legion Go S", expectedCategory: "umpc", allowSeed: true },
   ];
 

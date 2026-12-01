@@ -163,6 +163,9 @@ const ALIAS_RULES: AliasRule[] = [
       "맥북 프로 14 m4",
       "맥북프로 m4",
       "맥북 프로 m4",
+      "맥프레 m4",
+      "맥프레 14 m4",
+      "맥프레",
       "m4 맥북프로",
       "m4 맥북 프로",
       "맥북프로",
@@ -338,6 +341,10 @@ const ALIAS_RULES: AliasRule[] = [
       "아이패드미니 7",
       "아이패드 미니 7세대",
       "아이패드 미니 a17 pro",
+      "아패 미니7",
+      "아패 미니 7",
+      "아패 미니 7세대",
+      "아패 미니 a17",
       "ipad mini 7",
       "ipad mini 7th generation",
       "ipad mini a17 pro",
@@ -635,7 +642,145 @@ const ALIAS_RULES: AliasRule[] = [
     canonicalName: "Nintendo Switch 2",
     aliases: ["닌텐도 스위치 2", "스위치 2", "스위치2", "nintendo switch 2", "switch 2"],
   },
+  // Stage 15 Korean shorthand & classic market laptop/tablet rules
+  {
+    canonicalName: "Lenovo ThinkPad T480",
+    siliconHint: "Intel Core i5-8350U",
+    aliases: [
+      "씽패 t480",
+      "싱크패드 t480",
+      "씽크패드 t480",
+      "레노버 t480",
+      "thinkpad t480",
+      "lenovo thinkpad t480",
+      "t480",
+    ],
+  },
+  {
+    canonicalName: "Lenovo ThinkPad T480s",
+    siliconHint: "Intel Core i5-8350U",
+    aliases: ["씽패 t480s", "싱크패드 t480s", "씽크패드 t480s", "thinkpad t480s", "t480s"],
+  },
+  {
+    canonicalName: "Lenovo ThinkPad T490",
+    siliconHint: "Intel Core i5-8265U",
+    aliases: ["씽패 t490", "싱크패드 t490", "씽크패드 t490", "thinkpad t490", "t490"],
+  },
+  {
+    canonicalName: "Lenovo ThinkPad X1 Carbon Gen 12",
+    siliconHint: "Intel Core Ultra 7 155H",
+    aliases: [
+      "엑스원 카본",
+      "엑스원카본",
+      "x1 카본",
+      "x1카본",
+      "씽패 x1 카본",
+      "싱크패드 x1 카본",
+      "씽크패드 x1 카본",
+      "thinkpad x1 carbon",
+      "thinkpad x1 carbon gen 12",
+      "x1 carbon",
+      "x1 carbon gen 12",
+    ],
+  },
+  {
+    canonicalName: "Lenovo ThinkPad P16v Gen 2",
+    siliconHint: "Intel Core Ultra 7 155H",
+    aliases: [
+      "씽패 p16v gen 2",
+      "싱크패드 p16v gen 2",
+      "씽크패드 p16v gen 2",
+      "thinkpad p16v gen 2",
+      "lenovo thinkpad p16v gen 2",
+      "p16v gen 2",
+    ],
+  },
+  {
+    canonicalName: "Samsung Galaxy Book4 Pro 14",
+    siliconHint: "Intel Core Ultra 7 155H",
+    aliases: [
+      "갤북4프로",
+      "갤북4 프로",
+      "갤북 4 프로",
+      "갤럭시북4 프로",
+      "갤럭시북 4 프로",
+      "갤럭시북4프로",
+      "갤북4프로 14",
+      "갤럭시북4 프로 14",
+      "galaxy book4 pro",
+      "galaxy book 4 pro",
+      "galaxy book4 pro 14",
+      "samsung galaxy book4 pro",
+      "samsung galaxy book4 pro 14",
+    ],
+  },
+  {
+    canonicalName: "LG gram 16 (2025)",
+    siliconHint: "Intel Core Ultra 5 225H",
+    aliases: ["그램16", "그램 16", "lg 그램 16", "lg 그램16", "lg gram 16", "gram 16"],
+  },
+  {
+    canonicalName: "LG gram 14 (2025)",
+    siliconHint: "Intel Core Ultra 5 225H",
+    aliases: ["그램14", "그램 14", "lg 그램 14", "lg gram 14", "gram 14"],
+  },
+  {
+    canonicalName: "Lenovo Xiaoxin Pad Pro 12.7 2025",
+    familyKey: "xiaoxin_pad_12_7",
+    siliconHint: "MediaTek Dimensity 8300",
+    aliases: ["샤오신패드", "샤오신 패드", "샤오신패드 프로", "샤오신 패드 프로", "xiaoxin pad", "xiaoxin pad pro"],
+  },
+  {
+    canonicalName: "Valve Steam Deck OLED",
+    siliconHint: "AMD Custom APU 6nm (Sephiroth)",
+    aliases: ["스팀덱", "밸브 스팀덱", "steam deck", "valve steam deck"],
+  },
+  {
+    canonicalName: "Samsung Galaxy Tab S8",
+    siliconHint: "Qualcomm Snapdragon 8 Gen 1",
+    aliases: ["갤럭시 탭 s8", "갤럭시탭 s8", "갤탭 s8", "탭 s8", "galaxy tab s8", "samsung galaxy tab s8"],
+  },
 ];
+
+export function expandKoreanShorthand(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/씽패|싱크패드|씽크패드/g, "thinkpad ")
+    .replace(/엑스원\s*카본|엑스원카본|x1\s*카본|x1카본/g, "thinkpad x1 carbon ")
+    .replace(/갤럭시\s*북|갤북/g, "galaxy book")
+    .replace(/갤럭시\s*탭|갤탭/g, "galaxy tab ")
+    .replace(/아이패드|아패/g, "ipad ")
+    .replace(/맥북\s*에어|맥에어/g, "macbook air ")
+    .replace(/맥북\s*프로|맥프레/g, "macbook pro ")
+    .replace(/맥\s*미니|맥미니/g, "mac mini ")
+    .replace(/맥\s*스튜디오|맥스튜디오/g, "mac studio ")
+    .replace(/아이폰/g, "iphone ")
+    .replace(/갤럭시/g, "galaxy ")
+    .replace(/엘지\s*그램|lg\s*그램|그램/g, "lg gram ")
+    .replace(/샤오신\s*패드|샤오신패드|샤오신/g, "xiaoxin pad ")
+    .replace(/스팀덱/g, "steam deck ")
+    .replace(/로갈리|로그\s*앨라이|로그앨라이/g, "rog ally ")
+    .replace(/리전\s*고|리전고/g, "legion go ")
+    .replace(/리전/g, "legion ")
+    .replace(/제피러스/g, "zephyrus ")
+    .replace(/젠북/g, "zenbook ")
+    .replace(/엘리트북/g, "elitebook ")
+    .replace(/지북/g, "zbook ")
+    .replace(/울트라/g, " ultra ")
+    .replace(/플러스/g, " plus ")
+    .replace(/프로/g, " pro ")
+    .replace(/에어/g, " air ")
+    .replace(/미니/g, " mini ")
+    .replace(/맥스/g, " max ")
+    .replace(/엣지/g, " edge ")
+    .replace(/폴드/g, " fold")
+    .replace(/플립/g, " flip")
+    .replace(/(\d{1,2})\s*세대/g, " gen $1 ")
+    .replace(/[(),]/g, " ")
+    .replace(/[\s\-_+·]+/g, " ")
+    .trim();
+}
 
 function normAlias(raw: string): string {
   return raw
@@ -647,10 +792,18 @@ function normAlias(raw: string): string {
 }
 
 const EXACT_ALIAS_MAP = new Map<string, AliasRule>();
+const COMPACT_ALIAS_MAP = new Map<string, AliasRule>();
+const SHORTHAND_ALIAS_MAP = new Map<string, AliasRule>();
+
 for (const rule of ALIAS_RULES) {
-  EXACT_ALIAS_MAP.set(normAlias(rule.canonicalName), rule);
-  for (const a of rule.aliases) {
-    EXACT_ALIAS_MAP.set(normAlias(a), rule);
+  const keys = [rule.canonicalName, ...rule.aliases];
+  for (const k of keys) {
+    const n = normAlias(k);
+    if (n && !EXACT_ALIAS_MAP.has(n)) EXACT_ALIAS_MAP.set(n, rule);
+    const c = n.replace(/\s+/g, "");
+    if (c && !COMPACT_ALIAS_MAP.has(c)) COMPACT_ALIAS_MAP.set(c, rule);
+    const s = expandKoreanShorthand(k).replace(/\s+/g, "");
+    if (s && !SHORTHAND_ALIAS_MAP.has(s)) SHORTHAND_ALIAS_MAP.set(s, rule);
   }
 }
 
@@ -666,21 +819,41 @@ export function resolveDeviceAlias(rawQuery: string): AliasResolution {
     };
   }
 
-  const normalized = normAlias(cleaned);
-  const direct = EXACT_ALIAS_MAP.get(normalized);
-  if (direct && isCandidateCompatibleWithQuery(constraints, direct.canonicalName, direct.siliconHint ?? "")) {
+  const acceptRule = (rule: AliasRule | undefined): AliasResolution | null => {
+    if (!rule) return null;
+    if (!isCandidateCompatibleWithQuery(constraints, rule.canonicalName, rule.siliconHint ?? "")) {
+      return null;
+    }
     return {
-      canonicalName: direct.canonicalName,
+      canonicalName: rule.canonicalName,
       matchedAlias: true,
-      familyKey: direct.familyKey,
-      generations: direct.familyKey ? GENERATION_FAMILIES[direct.familyKey] : undefined,
-      siliconHint: direct.siliconHint,
-      wikiQuery: direct.wikiQuery,
-      geekbenchQuery: direct.geekbenchQuery,
+      familyKey: rule.familyKey,
+      generations: rule.familyKey ? GENERATION_FAMILIES[rule.familyKey] : undefined,
+      siliconHint: rule.siliconHint,
+      wikiQuery: rule.wikiQuery,
+      geekbenchQuery: rule.geekbenchQuery,
     };
-  }
+  };
 
-  // Handle "7500F + 4070 Ti" or "Ryzen 7 7500F + 4070 Ti" custom PC normalization
+  const normalized = normAlias(cleaned);
+  const direct = acceptRule(EXACT_ALIAS_MAP.get(normalized));
+  if (direct) return direct;
+
+  // Compact spacing match (e.g. "맥북에어m1", "갤북4프로", "아이폰16프로")
+  const compact = normalized.replace(/\s+/g, "");
+  const compactHit = acceptRule(COMPACT_ALIAS_MAP.get(compact));
+  if (compactHit) return compactHit;
+
+  // Korean shorthand normalized match (e.g. "씽패 t480", "아패 미니7", "맥프레 m4", "그램16")
+  const expanded = expandKoreanShorthand(cleaned);
+  const expandedDirect = acceptRule(EXACT_ALIAS_MAP.get(expanded));
+  if (expandedDirect) return expandedDirect;
+
+  const expandedCompact = expanded.replace(/\s+/g, "");
+  const expandedHit = acceptRule(SHORTHAND_ALIAS_MAP.get(expandedCompact));
+  if (expandedHit) return expandedHit;
+
+  // Handle "7500F + 4070 Ti" legacy seed lookup only if explicitly matching
   if (/7500f/i.test(normalized) && /4070\s*ti/i.test(normalized)) {
     const comboCanonical = "AMD Ryzen 5 7500F + NVIDIA GeForce RTX 4070 Ti 조립 PC";
     if (isCandidateCompatibleWithQuery(constraints, comboCanonical)) {
@@ -688,25 +861,6 @@ export function resolveDeviceAlias(rawQuery: string): AliasResolution {
         canonicalName: comboCanonical,
         matchedAlias: true,
         siliconHint: "AMD Ryzen 5 7500F NVIDIA GeForce RTX 4070 Ti",
-      };
-    }
-  }
-
-  // Compact spacing match (e.g. "맥북에어m1" or "아이폰16프로" without space)
-  const compact = normalized.replace(/\s+/g, "");
-  for (const [k, rule] of EXACT_ALIAS_MAP.entries()) {
-    if (
-      k.replace(/\s+/g, "") === compact &&
-      isCandidateCompatibleWithQuery(constraints, rule.canonicalName, rule.siliconHint ?? "")
-    ) {
-      return {
-        canonicalName: rule.canonicalName,
-        matchedAlias: true,
-        familyKey: rule.familyKey,
-        generations: rule.familyKey ? GENERATION_FAMILIES[rule.familyKey] : undefined,
-        siliconHint: rule.siliconHint,
-        wikiQuery: rule.wikiQuery,
-        geekbenchQuery: rule.geekbenchQuery,
       };
     }
   }

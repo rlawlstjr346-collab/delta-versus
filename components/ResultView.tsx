@@ -18,7 +18,6 @@ import {
   applyUniversalSelectionToProfile,
   buildUniversalMarketLinks,
   buildUniversalVariantConfig,
-  formatCompactPriceLine,
   type SkuOption,
   type UniversalCpuOption,
   type UniversalGpuOption,
@@ -210,7 +209,7 @@ function resolveGpuDisplay(profile: DeviceProfile | null): { title: string; sub:
       ? `전용 VRAM ${vramItem.rawNumber}GB`
       : gpu?.vramGb
       ? `전용 VRAM ${gpu.vramGb}GB`
-      : /내장|igpu|arc\s*(?:내장|graphics|140v)|radeon\s*(?:780m|890m|680m)/i.test(gpuItem.value)
+      : /내장|igpu|uhd\s*(?:graphics\s*)?\d+|iris\s*xe|arc\s*(?:내장|graphics|1[34]0v)|radeon\s*(?:660m|680m|760m|780m|880m|890m|vega)/i.test(gpuItem.value)
       ? "시스템 메모리 공유 (내장 그래픽)"
       : gpuItem.lifeTip ?? "그래픽 프로세서 탑재";
     return { title, sub: vramPart };
@@ -300,60 +299,24 @@ interface RefurbishedColumnProps {
   guide: RefurbishedGuide;
   slotTag: "single" | "a" | "b";
   compact?: boolean;
+  deviceShortName?: string;
 }
 
-function RefurbishedColumn({ guide, slotTag, compact = false }: RefurbishedColumnProps) {
+function RefurbishedColumn({ guide, slotTag, compact = false, deviceShortName }: RefurbishedColumnProps) {
   return (
     <div className={`ac-refurb-block ${compact ? "is-compact" : ""}`} data-testid={`refurb-col-${slotTag}`}>
-      {/* 1. Grade Price Bands (S / A / B) + New Price Savings */}
       <div className="ac-refurb-panel">
         <div className="ac-refurb-subhead">
-          <span className="ac-row-label">등급별 예상 시세</span>
-          <span className="ac-src-text tabular">신품 기준 약 {guide.baseNewManwon.toLocaleString("ko-KR")}만원</span>
-        </div>
-
-        <div className="ac-refurb-grades">
-          {guide.grades.map((g) => (
-            <div key={g.grade} className="ac-refurb-grade-row" data-testid={`refurb-grade-${slotTag}-${g.grade}`}>
-              <div className="ac-refurb-grade-meta">
-                <span className="ac-grade-tag">{g.grade}</span>
-                <span className="ac-grade-sub">{g.subtitle}</span>
-              </div>
-              <div className="ac-refurb-grade-bar" aria-hidden="true">
-                <div className="ac-bar-track">
-                  <div
-                    className={`ac-bar-fill ${g.grade === "S급" ? "fill-ink" : g.grade === "A급" ? "fill-b" : "fill-a"}`}
-                    style={{ transform: `scaleX(${g.barPct / 100})` }}
-                  />
-                </div>
-              </div>
-              <div className="ac-refurb-grade-price tabular">
-                <strong>{g.priceText}</strong>
-                <span className="ac-discount-pill">{g.discountLabel}</span>
-              </div>
-            </div>
-          ))}
-        </div>
-
-        {guide.tradeIn && (
-          <div className="ac-refurb-tradein tabular" data-testid={`refurb-tradein-${slotTag}`}>
-            <div className="ac-tradein-top">
-              <span className="ac-tradein-label">{guide.tradeIn.myDeviceName} 처분 시 예상 기변 추가금</span>
-              <strong className="ac-tradein-val">{guide.tradeIn.deltaText}</strong>
-            </div>
-            <div className="ac-sub-line">{guide.tradeIn.detailText}</div>
-          </div>
-        )}
-      </div>
-
-      {/* 2. Domain Inspection Checkpoints (3~4 Factual Rows) */}
-      <div className="ac-refurb-panel">
-        <div className="ac-refurb-subhead">
-          <span className="ac-row-label">리퍼 · 중고 검수 기준</span>
+          <span className="ac-row-label">
+            {deviceShortName ? `${deviceShortName} 검수 기준` : "리퍼 · 중고 검수 기준"}
+          </span>
+          {guide.panelType !== "none" && (
+            <span className="ac-src-text">{guide.panelType} 패널 기준</span>
+          )}
         </div>
         <div className="ac-refurb-checks">
           {guide.checkpoints.map((cp) => (
-            <div key={cp.id} className="ac-refurb-check-row">
+            <div key={cp.id} className="ac-refurb-check-row" data-testid={`refurb-check-${slotTag}-${cp.id}`}>
               <div className="ac-check-top">
                 <span className="ac-check-label">{cp.label}</span>
                 <span className={`ac-check-val tone-${cp.tone}`}>{cp.value}</span>
@@ -426,11 +389,6 @@ function UniversalOptionColumn({
   const hasCpus = config.cpuOptions.length > 1;
   const hasGpus = config.gpuOptions.length > 1;
   const hasSkus = config.skuOptions.length > 0;
-
-  const priceLine =
-    activeSku && !activeSku.priceNew.includes("시세 확인")
-      ? `${activeSku.priceNew} · ${activeSku.priceUsed}`
-      : formatCompactPriceLine(profile.device.priceBands);
 
   const HeadingTag = isHeadingPrimary ? "h1" : "h2";
 
@@ -552,12 +510,6 @@ function UniversalOptionColumn({
               );
             })}
           </div>
-        </div>
-      )}
-
-      {priceLine && (
-        <div className="ac-price-line tabular" data-testid={`sku-summary-${slotTone}`}>
-          {priceLine}
         </div>
       )}
     </div>
@@ -866,12 +818,9 @@ export function ResultView({
     hasBatteryRow || hasValidSpec(weightA) || hasValidSpec(weightB) || hasValidSpec(powerA) || hasValidSpec(powerB)
   );
 
-  // 5. Refurbished & Used Market Guide (live-recomputed on CPU/GPU/RAM switch + zero-error pinned trade-in delta)
-  const refurbA = useMemo(() => buildRefurbishedGuide(profileA, pinnedDevice), [profileA, pinnedDevice]);
-  const refurbB = useMemo(
-    () => (profileB ? buildRefurbishedGuide(profileB, pinnedDevice) : null),
-    [profileB, pinnedDevice]
-  );
+  // 5. Refurbished & Used Hardware Inspection Guide (zero estimated prices)
+  const refurbA = useMemo(() => buildRefurbishedGuide(profileA), [profileA]);
+  const refurbB = useMemo(() => (profileB ? buildRefurbishedGuide(profileB) : null), [profileB]);
 
   const isPinnedA = Boolean(
     pinnedDevice && pinnedDevice.name.toLowerCase() === profileA.device.name.toLowerCase()
@@ -880,12 +829,12 @@ export function ResultView({
     pinnedDevice && profileB && pinnedDevice.name.toLowerCase() === profileB.device.name.toLowerCase()
   );
 
-  function handleTogglePin(targetProfile: DeviceProfile, targetRefurb: RefurbishedGuide, currentlyPinned: boolean, summaryLine: string) {
+  function handleTogglePin(targetProfile: DeviceProfile, currentlyPinned: boolean, summaryLine: string) {
     if (currentlyPinned) {
       onUnpinDevice?.();
       return;
     }
-    const pinned = createPinnedMarketDevice(targetProfile, targetRefurb, summaryLine);
+    const pinned = createPinnedMarketDevice(targetProfile, summaryLine);
     onPinDevice?.(pinned);
   }
 
@@ -1127,7 +1076,7 @@ export function ResultView({
               isPinned={isPinnedA}
               onTogglePin={
                 onPinDevice
-                  ? (summary) => handleTogglePin(profileA, refurbA, isPinnedA, summary)
+                  ? (summary) => handleTogglePin(profileA, isPinnedA, summary)
                   : undefined
               }
               onSelectModelTrim={(q) => {
@@ -1151,7 +1100,7 @@ export function ResultView({
                 isPinned={isPinnedB}
                 onTogglePin={
                   onPinDevice
-                    ? (summary) => handleTogglePin(profileB, refurbB, isPinnedB, summary)
+                    ? (summary) => handleTogglePin(profileB, isPinnedB, summary)
                     : undefined
                 }
                 onSelectModelTrim={(q) => onCompareWith(profileA.device.name, q)}
@@ -1429,8 +1378,8 @@ export function ResultView({
               <div className="ac-row">
                 <div className="ac-row-head">
                   <span className="ac-row-label">
-                    화면 크기 · <TermTooltip term="Hz">주사율(Hz)</TermTooltip> ·{" "}
-                    <TermTooltip term="nits">실측 최대 밝기(nits)</TermTooltip>
+                    화면 크기 · 패널 · <TermTooltip term="Hz">주사율(Hz)</TermTooltip> ·{" "}
+                    <TermTooltip term="nits">최대 밝기(nits)</TermTooltip>
                   </span>
                 </div>
                 <div className={isCompare ? "ac-col-2" : "ac-single-col"}>
@@ -1452,10 +1401,12 @@ export function ResultView({
                           </span>
                         )}
                     </div>
-                    <div className="ac-sub-line tabular">
+                    <div className="ac-sub-line tabular" data-testid="display-sub-a">
                       {[
-                        dispSizeA?.value?.replace(/\s*\([^)]*\)/g, ""),
-                        hzA?.rawNumber ? `${hzA.rawNumber}Hz` : null,
+                        dispSizeA?.value,
+                        hzA?.rawNumber && !(dispSizeA?.value ?? "").includes(`${hzA.rawNumber}Hz`)
+                          ? `${hzA.rawNumber}Hz`
+                          : null,
                         pwmA?.value ? pwmA.value.replace(/\s*\([^)]*\)/g, "") : null,
                       ]
                         .filter(Boolean)
@@ -1481,10 +1432,12 @@ export function ResultView({
                             </span>
                           )}
                       </div>
-                      <div className="ac-sub-line tabular">
+                      <div className="ac-sub-line tabular" data-testid="display-sub-b">
                         {[
-                          dispSizeB?.value?.replace(/\s*\([^)]*\)/g, ""),
-                          hzB?.rawNumber ? `${hzB.rawNumber}Hz` : null,
+                          dispSizeB?.value,
+                          hzB?.rawNumber && !(dispSizeB?.value ?? "").includes(`${hzB.rawNumber}Hz`)
+                            ? `${hzB.rawNumber}Hz`
+                            : null,
                           pwmB?.value ? pwmB.value.replace(/\s*\([^)]*\)/g, "") : null,
                         ]
                           .filter(Boolean)
@@ -1667,14 +1620,14 @@ export function ResultView({
           </section>
         )}
 
-        {/* Section E: 리퍼 · 중고 구매 기준 (Live-Recalculated Grade Prices, Checkpoints, Trade-in Delta) */}
+        {/* Section E: 리퍼 · 중고 구매 기준 (Hardware-Attribute Checkpoints Only — Zero Estimated Prices) */}
         <section className="ac-section" aria-label="리퍼 및 중고 구매 기준" data-testid="sheet-refurbished">
           <h2 className="ac-section-title">리퍼 · 중고 구매 기준</h2>
 
           {isCompare && refurbB ? (
             <div className="ac-col-2 ac-refurb-compare">
-              <RefurbishedColumn guide={refurbA} slotTag="a" compact />
-              <RefurbishedColumn guide={refurbB} slotTag="b" compact />
+              <RefurbishedColumn guide={refurbA} slotTag="a" compact deviceShortName={shortA} />
+              <RefurbishedColumn guide={refurbB} slotTag="b" compact deviceShortName={shortB ?? undefined} />
             </div>
           ) : (
             <RefurbishedColumn guide={refurbA} slotTag="single" />

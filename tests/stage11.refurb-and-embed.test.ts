@@ -47,7 +47,7 @@ describe("11단계 프로덕션 완결 — 아코디언 중복 0건 · 리퍼/�
     expect(new Set(cmpHwKeys).size).toBe(cmpHwKeys.length);
   });
 
-  it("리퍼·중고 구매 기준이 S/A/B 등급별 시세·절감률·도메인 검수 포인트·기변 추가금을 정확히 산출하고 옵션 전환 시 재계산된다", () => {
+  it("리퍼·중고 구매 기준이 실제 패널 종류(IPS vs OLED)·메모리 슬롯·충전 규격에 맞는 도메인 검수 포인트를 정확히 산출한다", () => {
     const workstation = enrichProfileWithSilicon(
       sanitizeDeviceProfile(
         {
@@ -56,7 +56,7 @@ describe("11단계 프로덕션 완결 — 아코디언 중복 0건 · 리퍼/�
             brand: "Lenovo",
             category: "laptop",
             releaseDate: "2024-05",
-            priceBands: [{ label: "신품", text: "약 300만원" }],
+            priceBands: [],
             optionCatalog: {
               cpuOptions: ["Intel Core Ultra 7 155H", "Intel Core Ultra 9 185H"],
               gpuOptions: ["Intel Arc 내장 그래픽", "NVIDIA RTX 1000 Ada", "NVIDIA RTX 2000 Ada"],
@@ -78,6 +78,7 @@ describe("11단계 프로덕션 완결 — 아코디언 중복 0건 · 리퍼/�
               group: "메모리 · 화면",
               items: [
                 { key: "ram_gb", label: "RAM", value: "16GB DDR5-5600", rawNumber: 16, unit: "GB", dataKind: "fact" },
+                { key: "display_size", label: "디스플레이", value: "16.0\" IPS (1920×1200)", rawNumber: 16, unit: "inch", dataKind: "fact" },
                 { key: "brightness_nits", label: "밝기", value: "300 nits", rawNumber: 300, unit: "nits", dataKind: "claimed" },
                 { key: "charging_w", label: "충전", value: "170W", rawNumber: 170, unit: "W", dataKind: "claimed" },
               ],
@@ -88,43 +89,28 @@ describe("11단계 프로덕션 완결 — 아코디언 중복 0건 · 리퍼/�
       )
     );
 
-    const saved = {
-      displayName: "Apple MacBook Air 13 (M1, 2020)",
-      cpu: "Apple M1",
-      gpu: "Apple M1",
-      ramGB: 8,
-      os: "macos",
-      savedAt: "2026-12-01T00:00:00Z",
-    };
+    const guide = buildRefurbishedGuide(workstation);
+    expect(guide.panelType).toBe("IPS");
+    expect(guide.checkpoints.length).toBeGreaterThanOrEqual(3);
 
-    const g16 = buildRefurbishedGuide(workstation, saved);
-    expect(g16.grades.map((g) => g.grade)).toEqual(["S급", "A급", "B급"]);
-    expect(g16.grades[0].minManwon).toBeGreaterThan(g16.grades[1].minManwon);
-    expect(g16.grades[1].minManwon).toBeGreaterThan(g16.grades[2].minManwon);
-    expect(g16.grades[1].discountPct).toBeGreaterThan(0);
-
-    // Workstation laptop checkpoints: SODIMM upgradeable + 300nits 45% NTSC check + battery 85%
-    const checkText = g16.checkpoints.map((c) => `${c.label} ${c.value} ${c.note}`).join(" ");
+    // Workstation IPS laptop checkpoints: SODIMM upgradeable + 300nits IPS light-bleed check + battery 85%, ZERO OLED burn-in
+    const checkText = guide.checkpoints.map((c) => `${c.label} ${c.value} ${c.note}`).join(" ");
     expect(checkText).toContain("85%");
     expect(checkText).toContain("자가 증설");
     expect(checkText).toContain("45% NTSC");
+    expect(checkText).not.toMatch(/OLED\s*(?:잔상|번인)/i);
 
-    // Trade-in delta calculated against saved M1 Air
-    expect(g16.tradeIn).not.toBeNull();
-    expect(g16.tradeIn!.myUsedManwon).toBe(68);
-    expect(g16.tradeIn!.deltaManwon).toBeGreaterThan(0);
-
-    // Switching option to 64GB + RTX 2000 Ada dynamically raises refurbished S/A/B prices
+    // Switching option to 64GB + RTX 2000 Ada recomputes silicon benchmarks without generating fake prices
     const cfg = buildUniversalVariantConfig(workstation);
     const ram64 = cfg.skuOptions.find((s) => s.ramGb === 64)!;
     const rtx2000 = cfg.gpuOptions.find((g) => /RTX 2000/i.test(g.fullName))!;
     const upgraded = applyUniversalSelectionToProfile(workstation, { cpu: null, gpu: rtx2000, sku: ram64 });
-    const gUp = buildRefurbishedGuide(upgraded, saved);
-    expect(gUp.baseNewManwon).toBeGreaterThan(g16.baseNewManwon);
-    expect(gUp.grades[1].minManwon).toBeGreaterThan(g16.grades[1].minManwon);
+    expect(upgraded.device.priceBands).toEqual([]);
+    const gpuBench = upgraded.specGroups.flatMap((g) => g.items).find((i) => i.key === "threemark_timespy")?.rawNumber ?? 0;
+    expect(gpuBench).toBeGreaterThan(7000);
   });
 
-  it("GET /api/v1/spec 엔드포인트가 공개 Cache-Control·CORS 헤더와 리퍼 가이드를 포함한 경량 JSON을 반환한다", async () => {
+  it("GET /api/v1/spec 엔드포인트가 공개 Cache-Control·CORS 헤더와 하드웨어 검수 가이드를 포함한 경량 JSON을 반환한다", async () => {
     const req = new Request("http://localhost:3005/api/v1/spec?q=" + encodeURIComponent("맥북프로 m4 16GB"));
     const res = await specV1Get(req);
     expect(res.status).toBe(200);
@@ -134,12 +120,13 @@ describe("11단계 프로덕션 완결 — 아코디언 중복 0건 · 리퍼/�
     const body = (await res.json()) as {
       mode: string;
       device: { name: string };
-      refurbished: { grades: Array<{ grade: string }> };
+      refurbished: { panelType: string; checkpoints: Array<{ id: string }> };
       options: { sku: unknown[] };
     };
     expect(body.mode).toBe("single");
     expect(body.device.name).toBe("Apple MacBook Pro 14 (M4, 2024)");
-    expect(body.refurbished.grades).toHaveLength(3);
+    expect(body.refurbished.panelType).toBe("Mini-LED");
+    expect(body.refurbished.checkpoints.length).toBeGreaterThanOrEqual(3);
     expect(body.options.sku.length).toBeGreaterThan(0);
 
     const optRes = await specV1Options();

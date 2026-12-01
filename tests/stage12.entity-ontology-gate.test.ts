@@ -236,7 +236,7 @@ describe("12단계 4단계 실존 개체 검증 게이트 (Entity & Ontology Gat
       );
       expect(univMarkets.some((m) => m.platform.includes("아사모"))).toBe(false);
 
-      const refurb = buildRefurbishedGuide(p, null);
+      const refurb = buildRefurbishedGuide(p);
       const refurbText = JSON.stringify(refurb);
       expect(refurbText).not.toContain("Face ID");
       expect(refurbText).not.toContain("트루톤");
@@ -340,9 +340,9 @@ describe("12단계 4단계 실존 개체 검증 게이트 (Entity & Ontology Gat
     expect(s25u.profile.device.name).toBe("Samsung Galaxy S25 Ultra");
     expect(isVerifiedAppleProfile(s25u.profile)).toBe(false);
 
-    // 4. Open-world Lenovo ThinkPad P16v Gen 2 16기가
+    // 4. Verified catalog Lenovo ThinkPad P16v Gen 2 16기가 (instant 0.01s seed)
     const tp = await resolveDeviceProfile("ThinkPad P16v Gen 2 16기가", { forceRefresh: true });
-    expect(["gemini-grounded", "gemini-openweb"]).toContain(tp.pipeline);
+    expect(["seed", "gemini-grounded", "gemini-openweb"]).toContain(tp.pipeline);
     expect(tp.profile.device.name).toMatch(/ThinkPad P16v Gen 2/i);
     expect(tp.profile.device.specPin?.ramGb).toBe(16);
     expect(isVerifiedAppleProfile(tp.profile)).toBe(false);
