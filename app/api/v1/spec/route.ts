@@ -1,5 +1,4 @@
 import { NextResponse } from "next/server";
-import { buildInspectionPoints, buildKreamSearchUrl } from "@/lib/catalog";
 import { resolveDeviceQuery } from "@/lib/resolver";
 import { buildUniversalDanawaUrl, buildUniversalKreamUrl } from "@/lib/universal";
 
@@ -22,16 +21,14 @@ export async function OPTIONS() {
 function buildFoundPayload(
   res: Extract<Awaited<ReturnType<typeof resolveDeviceQuery>>, { status: "found" }>
 ) {
-  const activeTrim = res.device.trims.find((t) => t.id === res.pinnedTrimId) ?? res.device.trims[0];
-  const isLegacy = Boolean(res.universal.legacy);
   return {
     status: "found" as const,
     source: res.source,
     device: res.device,
     universal: res.universal,
-    pinnedTrimId: isLegacy ? activeTrim.id : res.pinnedTrimId,
-    inspectionPoints: isLegacy ? buildInspectionPoints(res.device, activeTrim) : res.universal.checkPoints,
-    kreamUrl: isLegacy ? buildKreamSearchUrl(res.device, activeTrim) : buildUniversalKreamUrl(res.universal),
+    pinnedTrimId: res.pinnedTrimId,
+    inspectionPoints: res.universal.checkPoints,
+    kreamUrl: buildUniversalKreamUrl(res.universal),
     danawaUrl: buildUniversalDanawaUrl(res.universal),
   };
 }
@@ -40,6 +37,7 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const q = (url.searchParams.get("q") ?? url.searchParams.get("a") ?? "").trim();
   const b = (url.searchParams.get("b") ?? "").trim();
+  const forceRefresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
 
   if (!q) {
     return NextResponse.json(
@@ -49,7 +47,7 @@ export async function GET(request: Request) {
   }
 
   if (!b) {
-    const res = await resolveDeviceQuery(q);
+    const res = await resolveDeviceQuery(q, { forceRefresh });
     if (res.status === "not_found") {
       return NextResponse.json(
         { mode: "single", status: "not_found", query: res.query, reason: res.reason, suggestions: res.suggestions },
@@ -61,11 +59,14 @@ export async function GET(request: Request) {
         mode: "single",
         ...buildFoundPayload(res),
       },
-      { status: 200, headers: PUBLIC_HEADERS }
+      { status: 200, headers: forceRefresh ? NO_STORE_HEADERS : PUBLIC_HEADERS }
     );
   }
 
-  const [resA, resB] = await Promise.all([resolveDeviceQuery(q), resolveDeviceQuery(b)]);
+  const [resA, resB] = await Promise.all([
+    resolveDeviceQuery(q, { forceRefresh }),
+    resolveDeviceQuery(b, { forceRefresh }),
+  ]);
   const anyMissing = resA.status === "not_found" || resB.status === "not_found";
 
   return NextResponse.json(
@@ -75,6 +76,6 @@ export async function GET(request: Request) {
       a: resA.status === "found" ? buildFoundPayload(resA) : resA,
       b: resB.status === "found" ? buildFoundPayload(resB) : resB,
     },
-    { status: 200, headers: anyMissing ? NO_STORE_HEADERS : PUBLIC_HEADERS }
+    { status: 200, headers: anyMissing || forceRefresh ? NO_STORE_HEADERS : PUBLIC_HEADERS }
   );
 }

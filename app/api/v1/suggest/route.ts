@@ -1,8 +1,7 @@
 import { NextResponse } from "next/server";
-import { expandKoreanShorthand, searchCatalogAutocomplete } from "@/lib/catalog";
+import { expandKoreanShorthand, HOME_EXAMPLE_QUERIES } from "@/lib/catalog";
 import { searchD1DeviceCache } from "@/lib/resolver";
 import type { SuggestItem } from "@/lib/types";
-import { DOMAIN_LABELS } from "@/lib/types";
 
 const CORS_HEADERS: Record<string, string> = {
   "Cache-Control": "public, max-age=300, s-maxage=3600",
@@ -16,15 +15,12 @@ const SUGGEST_TIMEOUT_MS = 1400;
 const NON_TECH_FILTER_RE =
   /동음이의|disambiguation|\(film\)|\(song\)|\(album\)|\(novel\)|\(band\)|\(actor\)|\(footballer\)|\(singer\)|\(municipality\)|영화\)|음반\)|노래\)|소설\)|가수\)|배우\)|축구/i;
 
-const STARTER_SUGGESTIONS: SuggestItem[] = [
-  { label: "Apple MacBook Pro 14 (M4, 2024)", query: "Apple MacBook Pro 14 (M4, 2024)", subtitle: "MacBook · 2024", source: "verified", categoryLabel: "MacBook" },
-  { label: "Lenovo ThinkPad P16s", query: "ThinkPad P16s", subtitle: "모바일 워크스테이션 · 오픈월드 검색", source: "openworld", categoryLabel: "노트북" },
-  { label: "Sony Alpha 7C II (A7C II)", query: "Sony A7C II", subtitle: "풀프레임 미러리스 · 오픈월드 검색", source: "openworld", categoryLabel: "카메라" },
-  { label: "Apple AirPods Pro 2", query: "AirPods Pro 2", subtitle: "무선 노이즈캔슬링 이어폰 · 오픈월드 검색", source: "openworld", categoryLabel: "오디오" },
-  { label: "NVIDIA GeForce RTX 5080", query: "NVIDIA GeForce RTX 5080", subtitle: "그래픽카드 · 2025", source: "verified", categoryLabel: "그래픽카드" },
-  { label: "LG UltraGear 32GS95UE", query: "LG UltraGear 32GS95UE", subtitle: "4K OLED 게이밍 모니터 · 오픈월드 검색", source: "openworld", categoryLabel: "모니터" },
-  { label: "AMD Ryzen 7 7800X3D", query: "Ryzen 7800X3D", subtitle: "데스크톱 CPU · 오픈월드 검색", source: "openworld", categoryLabel: "CPU" },
-];
+const STARTER_SUGGESTIONS: SuggestItem[] = HOME_EXAMPLE_QUERIES.map((item) => ({
+  label: item.label,
+  query: item.q,
+  subtitle: "오픈월드 실시간 검색",
+  source: "openworld",
+}));
 
 async function fetchJsonFast<T>(url: string): Promise<T | null> {
   const controller = new AbortController();
@@ -33,7 +29,7 @@ async function fetchJsonFast<T>(url: string): Promise<T | null> {
     const res = await fetch(url, {
       signal: controller.signal,
       headers: {
-        "User-Agent": "DELTA-Suggest/3.0 (https://delta-versus.rlawlstjr346.workers.dev)",
+        "User-Agent": "DELTA-Suggest/3.2 (https://delta-versus.rlawlstjr346.workers.dev)",
         Accept: "application/json",
       },
     });
@@ -80,7 +76,6 @@ async function fetchWikidataSuggest(query: string): Promise<SuggestItem[]> {
     const label = hit.label?.trim();
     const desc = hit.description?.trim() ?? "";
     if (!label || NON_TECH_FILTER_RE.test(`${label} ${desc}`)) continue;
-    // Prefer hardware / product / model descriptions when available
     if (desc && /인물|정치인|배우|가수|도시|마을|강|산|역|영화|소설|person|human|film|song|village|river/i.test(desc)) {
       continue;
     }
@@ -120,16 +115,6 @@ export async function GET(request: Request) {
   const expanded = expandKoreanShorthand(q);
   const enQuery = expanded !== q.toLowerCase() ? expanded : q;
 
-  // 1) Local verified base (0ms)
-  const localHits: SuggestItem[] = searchCatalogAutocomplete(q, 5).map((d) => ({
-    label: d.canonicalName,
-    query: d.canonicalName,
-    subtitle: `${DOMAIN_LABELS[d.category]} · ${d.releaseYear}`,
-    source: "verified",
-    categoryLabel: DOMAIN_LABELS[d.category],
-  }));
-
-  // 2) Parallel D1 index + Multilingual Wikipedia / Wikidata OpenSearch
   const [d1Res, koWikiRes, enWikiRes, wdRes] = await Promise.allSettled([
     searchD1DeviceCache(q, 5),
     fetchWikipediaOpenSearch(q, "ko"),
@@ -138,7 +123,6 @@ export async function GET(request: Request) {
   ]);
 
   const combined: SuggestItem[] = [
-    ...localHits,
     ...(d1Res.status === "fulfilled" ? d1Res.value : []),
     ...(koWikiRes.status === "fulfilled" ? koWikiRes.value : []),
     ...(enWikiRes.status === "fulfilled" ? enWikiRes.value : []),

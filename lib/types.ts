@@ -108,7 +108,9 @@ export interface MetricFocusRef {
 }
 
 export interface UniversalHeroMetric {
+  /** Fixed domain slot key (e.g. "multi_score", "brightness_nits", "weight_kg", "battery_wh") */
   id: string;
+  slotKey: string;
   label: string;
   displayValue: string;
   subLabel: string;
@@ -117,11 +119,13 @@ export interface UniversalHeroMetric {
 }
 
 export interface UniversalQuantBar {
+  /** Fixed domain slot key (e.g. "gb6_single", "cb_r23_multi", "gpu_compute") */
   id: string;
+  slotKey: string;
   label: string;
   displayValue: string;
   numericValue: number;
-  /** Calibrated numeric value on the same scale as ceiling (e.g. Metal/4.8 for laptop GPU bar) */
+  /** Calibrated numeric value on the same scale as ceiling */
   barValue?: number;
   unit: string;
   ceiling: number;
@@ -178,9 +182,13 @@ export interface UniversalSpace3D {
   primaryModeLabel: string;
   primaryAxes: [UniversalSpaceAxis, UniversalSpaceAxis, UniversalSpaceAxis];
   primaryCoords: [number, number, number];
+  /** Domain axis [min, max] bounds so solo and compare views sit at true physical scale with 0 peers */
+  primaryBounds?: [[number, number], [number, number], [number, number]];
   secondaryModeLabel?: string;
   secondaryAxes?: [UniversalSpaceAxis, UniversalSpaceAxis, UniversalSpaceAxis];
   secondaryCoords?: [number, number, number];
+  secondaryBounds?: [[number, number], [number, number], [number, number]];
+  /** Always empty in V3.2 pure-focus mode (zero unrequested peer dots) */
   peers: UniversalSpacePeer[];
 }
 
@@ -191,6 +199,8 @@ export interface UniversalDeviceSpec {
   shortName: string;
   brand: string;
   domain: TechDomain;
+  /** Canonical domain slot family ensuring 100% 1:1 row/unit alignment across same-domain comparisons */
+  slotFamily?: string;
   categoryLabel: string;
   releaseYear: number;
   aliases: string[];

@@ -3,23 +3,20 @@ import {
   expandKoreanShorthand,
   extractTrimHints,
   inspectQueryIdentity,
-  matchCatalogDevice,
-  selectPinnedTrimId,
   type QueryGuardResult,
 } from "./catalog";
 import type { ResolveResult, SuggestItem, UniversalDeviceSpec } from "./types";
 import {
-  catalogDeviceToUniversal,
   isUniversalCompatibleWithGuard,
   normalizeUniversalSpec,
   slugifyTech,
   universalToLegacyShim,
 } from "./universal";
 
-export const D1_CACHE_PREFIX = "v6:";
-const D1_SLUG_PREFIX = "v6:slug:";
-const EVIDENCE_TIMEOUT_MS = 2800;
-const GEMINI_GROUNDED_TIMEOUT_MS = 10500;
+export const D1_CACHE_PREFIX = "v7:";
+const D1_SLUG_PREFIX = "v7:slug:";
+const EVIDENCE_TIMEOUT_MS = 2400;
+const GEMINI_GROUNDED_TIMEOUT_MS = 9500;
 const MAX_MEMORY_CACHE = 180;
 
 const memoryCache = new Map<string, UniversalDeviceSpec>();
@@ -45,10 +42,6 @@ export interface CloudflareRuntimeEnv {
   GEMINI_API_KEY?: string;
 }
 
-/**
- * Unified runtime binding accessor for both OpenNext Cloudflare Workers (`getCloudflareContext({ async: true })`)
- * and local Node/Vitest execution (`process.env`).
- */
 export async function getRuntimeEnv(): Promise<CloudflareRuntimeEnv> {
   const out: CloudflareRuntimeEnv = {};
   if (typeof process !== "undefined" && process.env?.GEMINI_API_KEY) {
@@ -61,9 +54,7 @@ export async function getRuntimeEnv(): Promise<CloudflareRuntimeEnv> {
     if (env) {
       if (env.DB) out.DB = env.DB;
       if (env.AI) out.AI = env.AI;
-      if (env.GEMINI_API_KEY && !out.GEMINI_API_KEY) {
-        out.GEMINI_API_KEY = env.GEMINI_API_KEY.trim();
-      } else if (env.GEMINI_API_KEY) {
+      if (env.GEMINI_API_KEY) {
         out.GEMINI_API_KEY = env.GEMINI_API_KEY.trim();
       }
     }
@@ -144,9 +135,6 @@ async function writeD1Universal(aliasKey: string, spec: UniversalDeviceSpec): Pr
   }
 }
 
-/**
- * Searches persisted D1 `v6:slug:` records for instant real-time autocomplete candidates.
- */
 export async function searchD1DeviceCache(query: string, limit = 6): Promise<SuggestItem[]> {
   const q = query.trim().toLowerCase();
   const expanded = expandKoreanShorthand(query).toLowerCase();
@@ -182,12 +170,12 @@ export async function searchD1DeviceCache(query: string, limit = 6): Promise<Sug
     const res = q
       ? await db
           .prepare(
-            "SELECT payload FROM device_cache WHERE cache_key LIKE 'v6:slug:%' AND (lower(cache_key) LIKE ?1 OR lower(payload) LIKE ?1) ORDER BY updated_at DESC LIMIT ?2"
+            "SELECT payload FROM device_cache WHERE cache_key LIKE 'v7:slug:%' AND (lower(cache_key) LIKE ?1 OR lower(payload) LIKE ?1) ORDER BY updated_at DESC LIMIT ?2"
           )
           .bind(pattern, limit * 2)
           .all<{ payload?: string }>()
       : await db
-          .prepare("SELECT payload FROM device_cache WHERE cache_key LIKE 'v6:slug:%' ORDER BY updated_at DESC LIMIT ?1")
+          .prepare("SELECT payload FROM device_cache WHERE cache_key LIKE 'v7:slug:%' ORDER BY updated_at DESC LIMIT ?1")
           .bind(limit)
           .all<{ payload?: string }>();
 
@@ -236,7 +224,6 @@ export function isDefinitelyUnreleased(guard: QueryGuardResult, rawQuery = ""): 
     }
   }
 
-  // Catch standalone impossible future RTX/PlayStation/Switch generations even if guard didn't tag them
   const low = rawQuery.toLowerCase();
   const rtxFuture = low.match(/\brtx\s*([6-9]\d{3})\b/);
   if (rtxFuture) {
@@ -249,9 +236,6 @@ export function isDefinitelyUnreleased(guard: QueryGuardResult, rawQuery = ""): 
   return null;
 }
 
-/**
- * Balanced JSON object extractor resilient against surrounding prose, markdown fences, or trailing commas.
- */
 export function extractJsonObject(raw: string): Record<string, unknown> | null {
   if (!raw || typeof raw !== "string") return null;
 
@@ -262,7 +246,6 @@ export function extractJsonObject(raw: string): Record<string, unknown> | null {
         return parsed as Record<string, unknown>;
       }
     } catch {
-      // Retry removing trailing commas before } or ]
       try {
         const repaired = candidate.replace(/,\s*([}\]])/g, "$1");
         const parsed = JSON.parse(repaired) as unknown;
@@ -276,21 +259,18 @@ export function extractJsonObject(raw: string): Record<string, unknown> | null {
     return null;
   };
 
-  // 1) Fenced JSON block
   const fenceMatch = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
   if (fenceMatch?.[1]) {
     const parsed = tryParse(fenceMatch[1].trim());
     if (parsed) return parsed;
   }
 
-  // 2) Direct trimmed parse
   const trimmed = raw.trim();
   if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
     const parsed = tryParse(trimmed);
     if (parsed) return parsed;
   }
 
-  // 3) Balanced outermost brace scan
   const start = trimmed.indexOf("{");
   if (start === -1) return null;
   let depth = 0;
@@ -299,20 +279,14 @@ export function extractJsonObject(raw: string): Record<string, unknown> | null {
   for (let i = start; i < trimmed.length; i++) {
     const ch = trimmed[i];
     if (inStr) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === '"') {
-        inStr = false;
-      }
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inStr = false;
       continue;
     }
-    if (ch === '"') {
-      inStr = true;
-    } else if (ch === "{") {
-      depth++;
-    } else if (ch === "}") {
+    if (ch === '"') inStr = true;
+    else if (ch === "{") depth++;
+    else if (ch === "}") {
       depth--;
       if (depth === 0) {
         const parsed = tryParse(trimmed.slice(start, i + 1));
@@ -329,7 +303,7 @@ export function extractJsonObject(raw: string): Record<string, unknown> | null {
 }
 
 // ============================================================================
-// OPEN-WORLD PARALLEL EVIDENCE COLLECTOR (Geekbench 6 + KO/EN Wiki + Wikidata)
+// PARALLEL EVIDENCE COLLECTOR (Geekbench 6 + KO/EN Wiki + Wikidata)
 // ============================================================================
 
 async function fetchJsonWithTimeout<T>(url: string, timeoutMs: number): Promise<T | null> {
@@ -339,7 +313,7 @@ async function fetchJsonWithTimeout<T>(url: string, timeoutMs: number): Promise<
     const res = await fetch(url, {
       signal: controller.signal,
       headers: {
-        "User-Agent": "DELTA-SpecEngine/3.0 (https://delta-versus.rlawlstjr346.workers.dev)",
+        "User-Agent": "DELTA-SpecEngine/3.2 (https://delta-versus.rlawlstjr346.workers.dev)",
         Accept: "application/json",
       },
     });
@@ -359,7 +333,7 @@ async function fetchTextWithTimeout(url: string, timeoutMs: number): Promise<str
     const res = await fetch(url, {
       signal: controller.signal,
       headers: {
-        "User-Agent": "DELTA-SpecEngine/3.0 (https://delta-versus.rlawlstjr346.workers.dev)",
+        "User-Agent": "DELTA-SpecEngine/3.2 (https://delta-versus.rlawlstjr346.workers.dev)",
         Accept: "text/html,application/xhtml+xml",
       },
     });
@@ -374,24 +348,22 @@ async function fetchTextWithTimeout(url: string, timeoutMs: number): Promise<str
 
 async function fetchWikiEvidence(query: string, lang: "ko" | "en", timeoutMs: number): Promise<string | null> {
   const openUrl = `https://${lang}.wikipedia.org/w/api.php?action=opensearch&limit=2&namespace=0&format=json&search=${encodeURIComponent(query)}`;
-  const data = await fetchJsonWithTimeout<[string, string[], string[], string[]]>(openUrl, Math.min(timeoutMs, 1400));
+  const data = await fetchJsonWithTimeout<[string, string[], string[], string[]]>(openUrl, Math.min(timeoutMs, 1300));
   const title = data?.[1]?.[0];
   if (!title) return null;
 
   const summaryUrl = `https://${lang}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title)}`;
-  const sum = await fetchJsonWithTimeout<{ title?: string; description?: string; extract?: string }>(
-    summaryUrl,
-    Math.min(timeoutMs, 1200)
-  );
-  if (!sum?.extract) return `${lang.toUpperCase()} Wiki title: ${title}`;
-  return `${lang.toUpperCase()} Wiki [${sum.title ?? title}]: ${sum.extract.slice(0, 320)}`;
+  const sum = await fetchJsonWithTimeout<{ title?: string; extract?: string }>(summaryUrl, Math.min(timeoutMs, 1100));
+  if (!sum?.extract) return `${lang.toUpperCase()} Wiki: ${title}`;
+  return `${lang.toUpperCase()} Wiki [${sum.title ?? title}]: ${sum.extract.slice(0, 300)}`;
 }
 
 async function fetchWikidataEvidence(query: string, timeoutMs: number): Promise<string | null> {
   const url = `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(query)}&language=en&uselang=en&format=json&limit=2`;
-  const data = await fetchJsonWithTimeout<{
-    search?: Array<{ label?: string; description?: string }>;
-  }>(url, Math.min(timeoutMs, 1500));
+  const data = await fetchJsonWithTimeout<{ search?: Array<{ label?: string; description?: string }> }>(
+    url,
+    Math.min(timeoutMs, 1400)
+  );
   const hit = data?.search?.[0];
   if (!hit?.label) return null;
   return `Wikidata [${hit.label}]: ${hit.description ?? ""}`;
@@ -399,15 +371,13 @@ async function fetchWikidataEvidence(query: string, timeoutMs: number): Promise<
 
 async function fetchGeekbenchEvidence(query: string, timeoutMs: number): Promise<string | null> {
   const expanded = expandKoreanShorthand(query);
-  // Only query Geekbench for queries that likely have CPU/SoC/device names
   if (!/[a-z0-9]/i.test(expanded)) return null;
   const url = `https://browser.geekbench.com/v6/cpu/search?q=${encodeURIComponent(expanded)}`;
-  const html = await fetchTextWithTimeout(url, Math.min(timeoutMs, 1800));
+  const html = await fetchTextWithTimeout(url, Math.min(timeoutMs, 1700));
   if (!html) return null;
-  // Extract first result title and single/multi numeric scores
   const scores = [...html.matchAll(/class=['"]score['"][^>]*>\s*(\d{3,5})\s*</gi)].map((m) => Number(m[1]));
   if (scores.length >= 2) {
-    return `Geekbench 6 Search ("${expanded}"): top observed Single ~${scores[0]}, Multi ~${scores[1]}`;
+    return `Geekbench 6 ("${expanded}"): Single ~${scores[0]}, Multi ~${scores[1]}`;
   }
   return null;
 }
@@ -415,39 +385,46 @@ async function fetchGeekbenchEvidence(query: string, timeoutMs: number): Promise
 async function gatherOpenWorldEvidence(rawQuery: string, timeoutMs: number): Promise<string> {
   const expanded = expandKoreanShorthand(rawQuery);
   const enQuery = expanded !== rawQuery.toLowerCase() ? expanded : rawQuery;
-
-  const tasks = [
+  const settled = await Promise.allSettled([
     fetchWikiEvidence(rawQuery, "ko", timeoutMs),
     fetchWikiEvidence(enQuery, "en", timeoutMs),
     fetchWikidataEvidence(enQuery, timeoutMs),
     fetchGeekbenchEvidence(enQuery, timeoutMs),
-  ];
-
-  const settled = await Promise.allSettled(tasks);
-  const lines = settled
+  ]);
+  return settled
     .map((r) => (r.status === "fulfilled" ? r.value : null))
-    .filter((v): v is string => Boolean(v));
-
-  return lines.join("\n");
+    .filter((v): v is string => Boolean(v))
+    .join("\n");
 }
 
 // ============================================================================
-// UNIVERSAL SPEC PROMPT & MULTI-TIER AI EXECUTION (Gemini 2.5 -> Lite -> CF AI)
+// DOMAIN-FIXED COMPACT PROMPT (ZERO PEERS! FAST & 100% ALIGNED SLOTS)
 // ============================================================================
 
 function buildUniversalPrompt(rawQuery: string, evidence: string): string {
   const evidenceBlock = evidence ? `\n[외부 근거]\n${evidence}\n` : "";
 
-  return `세상에 정식 출시된 모든 테크 기기의 공인 실측 제원 JSON 생성기. 검색어: "${rawQuery}"${evidenceBlock}
+  return `전 세계 정식 출시 테크 기기 공인 실측 스펙 JSON 엔진. 검색어: "${rawQuery}"${evidenceBlock}
 규칙:
-1. Google Search와 공식 제조사 제원/벤치마크(Notebookcheck, Geekbench 6, UL 3DMark, DPReview, RTINGS, TechPowerUp)로 실측 수치만 작성. 가격(원/만원/$) 절대 금지.
+1. Google Search와 공식 제조사 제원/공인 벤치마크(Geekbench 6, Cinebench R23, UL 3DMark, Notebookcheck, DPReview, RTINGS, TechPowerUp) 실측 수치만 작성. 가격(원/만원/$) 절대 금지.
 2. 오직 미출시 허구 모델(맥미니 M7, 아이폰 99, RTX 9090)이나 물리적 모순(맥북 라이젠)만 {"status":"not_found"} 반환.
-3. 세부 세대 없는 시리즈명("씽크패드 p16s", "에어팟 프로", "소니 a7c", "LG 그램 16")은 현행 대표 정식 출시 모델로 완성하고 relatedModels에 타 세대/파생 3~4개 기재.
-4. domain에 최적화된 객관적 정량·물리 3D 축 3개(space3d.primaryAxes — 주관적·가격 표현 "음질/가격/가성비/디자인/만족도" 절대 금지, 기기 간 변별력 있는 실측 숫자 수치만 사용)와 동급 대표 실존 기기 6개(space3d.peers) 좌표를 반드시 포함. (무게·TDP는 higherIsBetter:false)
-5. 중국어·일본어 한자 절대 금지(오직 한국어·영문·숫자만 사용). 마크다운/설명/줄바꿈 없이 공백을 최소화한 **1줄(minified) 순수 JSON 객체 하나**만 간결하게 출력. 각 설명 문자열은 28자 이내로 압축.
+3. 세부 세대 없는 시리즈명("씽크패드 p16s", "소니 a7c", "에어팟 프로")은 현행 대표 정식 출시 모델로 채우고 relatedModels에 타 세대/파생 3~4개 기재.
+4. 주변 비교 피어(peers)는 절대 생성하지 마라(오직 검색 기기 1개 정보만 반환).
+5. domain에 따라 아래 고정 metrics 숫자 키와 물리 단위를 100% 정확히 지켜 채워라(절대 단위 혼용 금지, 절대 임의 숫자/고정 예시값 복사 금지 — 반드시 "${rawQuery}" 기기 본연의 실제 공식 제원과 벤치마크 수치를 기입하라!):
+   - mac / laptop: gb6_single(점), cb_r23_multi(점), gpu_compute(Geekbench 6 Metal 또는 OpenCL 점 — SSD 속도 금지!), brightness_nits(nits), weight_kg(kg 소수 2자리), battery_wh(물리 Wh 숫자 — '시간' 금지!)
+   - desktop: gb6_single(점), cb_r23_multi(점), gpu_compute(GB6 GPU 점), weight_kg(kg), tdp_w(W)
+   - phone / tablet: gb6_single(점), gb6_multi(점), gpu_compute(GB6 GPU/Metal 점), brightness_nits(nits), weight_g(g), battery_mah(mAh)
+   - camera: sensor_mp(MP), burst_fps(fps), weight_g(g), cipa_shots(매), ibis_stops(스톱)
+   - audio: battery_hours(ANC ON 시간), driver_mm(mm), weight_g(g), bt_version(버전 숫자), anc_db(dB)
+   - monitor: refresh_hz(Hz), brightness_nits(nits), response_ms(ms), screen_inch(인치), ppi_density(PPI)
+   - wearable: battery_hours(시간), brightness_nits(nits), weight_g(g), water_m(m), case_mm(mm)
+   - console / umpc: gb6_single(점), cb_r23_multi(점), gpu_compute(3DMark Time Spy 점), brightness_nits(nits), weight_g(g), battery_wh(Wh)
+   - gpu: timespy_gpu(3DMark Time Spy 그래픽 점), opencl_score(GB6 OpenCL 점), vram_gb(GB), tdp_w(W), bandwidth_gbps(GB/s)
+   - cpu: gb6_single(점), cb_r23_multi(점), tdp_w(W), boost_ghz(GHz), l3_cache_mb(MB)
+6. specs 객체의 모든 항목은 절대 빈칸 금지. 중국어·일본어 한자 절대 금지(한국어·영문·숫자만). 마크다운/줄바꿈 없는 **1줄(minified) 순수 JSON 객체 하나**만 출력.
 
-스키마(1줄 JSON):
-{"status":"verified_released","device":{"slug":"kebab-id","canonicalName":"Official Brand Model","shortName":"Short Name","brand":"Brand","domain":"mac|laptop|desktop|phone|tablet|umpc|console|camera|audio|monitor|wearable|gpu|cpu|other","categoryLabel":"한글 세부 카테고리","releaseYear":2024,"aliases":["별칭"],"relatedModels":["타세대1","타세대2","타세대3"],"trims":[{"id":"t1","label":"대표 구성"}],"heroMetrics":[{"id":"m1","label":"핵심1","displayValue":"값","subLabel":"요약","quant":{"numericValue":100,"unit":"단위","higherIsBetter":true}},{"id":"m2","label":"핵심2","displayValue":"값","subLabel":"요약","quant":{"numericValue":100,"unit":"단위","higherIsBetter":true}},{"id":"m3","label":"무게/전력","displayValue":"값","subLabel":"요약","quant":{"numericValue":500,"unit":"g","higherIsBetter":false}},{"id":"m4","label":"핵심4","displayValue":"값","subLabel":"요약","quant":{"numericValue":50,"unit":"h","higherIsBetter":true}}],"quantBars":[{"id":"b1","label":"지표1","displayValue":"값","numericValue":100,"unit":"pts","ceiling":140,"higherIsBetter":true,"source":"출처"},{"id":"b2","label":"지표2","displayValue":"값","numericValue":100,"unit":"pts","ceiling":140,"higherIsBetter":true,"source":"출처"},{"id":"b3","label":"지표3","displayValue":"값","numericValue":100,"unit":"pts","ceiling":140,"higherIsBetter":true,"source":"출처"}],"specGroups":[{"id":"g1","title":"핵심 하드웨어","rows":[{"key":"k1","label":"항목","value":"값"},{"key":"k2","label":"항목","value":"값"}]},{"id":"g2","title":"화면·광학·음향","rows":[{"key":"k3","label":"항목","value":"값"},{"key":"k4","label":"항목","value":"값"}]},{"id":"g3","title":"배터리·연결","rows":[{"key":"k5","label":"항목","value":"값"},{"key":"k6","label":"항목","value":"값"}]}],"checkPoints":[{"id":"cp1","label":"검수1","value":"핵심 포인트","detail":"리퍼/중고 점검법","tone":"caution"},{"id":"cp2","label":"검수2","value":"핵심 포인트","detail":"점검법","tone":"positive"},{"id":"cp3","label":"검수3","value":"핵심 포인트","detail":"점검법","tone":"neutral"}],"space3d":{"primaryModeLabel":"핵심 체급 3D","primaryAxes":[{"label":"X축","unit":"단위","higherIsBetter":true},{"label":"Y축","unit":"단위","higherIsBetter":true},{"label":"Z축","unit":"g","higherIsBetter":false}],"primaryCoords":[33,86,514],"peers":[{"slug":"p1","canonicalName":"비교기기1","shortName":"짧은명1","x":33,"y":88,"z":658},{"slug":"p2","canonicalName":"비교기기2","shortName":"짧은명2","x":61,"y":90,"z":515},{"slug":"p3","canonicalName":"비교기기3","shortName":"짧은명3","x":24,"y":82,"z":461},{"slug":"p4","canonicalName":"비교기기4","shortName":"짧은명4","x":24,"y":84,"z":710},{"slug":"p5","canonicalName":"비교기기5","shortName":"짧은명5","x":40,"y":85,"z":557},{"slug":"p6","canonicalName":"비교기기6","shortName":"짧은명6","x":24,"y":79,"z":486}]},"sources":["제조사 공식","벤치마크 DB"]}}`;
+스키마(실제 기기 값으로 치환할 것):
+{"status":"verified_released","device":{"slug":"kebab-id","canonicalName":"Official Brand Model Name","shortName":"Short Name","brand":"Brand","domain":"mac|laptop|desktop|phone|tablet|umpc|console|camera|audio|monitor|wearable|gpu|cpu","categoryLabel":"한글 세부 카테고리","releaseYear":<출시연도정수>,"aliases":["별칭"],"relatedModels":["타세대1","타세대2","타세대3"],"trims":[{"id":"t1","label":"대표 출고 사양"}],"metrics":{"<위 5번의 domain 고정 키들>":<실측숫자>},"specs":{"processor":"실제 칩셋 · 코어 구성","graphics":"실제 GPU 코어/모델","memory_storage":"실제 RAM 용량·규격·SSD·확장성","display_panel":"실제 크기·해상도·패널 종류","display_refresh":"실제 주사율·색역","charging_power":"실제 충전 규격·어댑터 W","ports_wireless":"실제 주요 포트·Wi-Fi·블루투스"},"checkPoints":[{"id":"cp1","label":"검수1","value":"핵심 포인트","detail":"리퍼/중고 점검 방법","tone":"caution"},{"id":"cp2","label":"검수2","value":"핵심 포인트","detail":"점검 방법","tone":"positive"},{"id":"cp3","label":"검수3","value":"핵심 포인트","detail":"점검 방법","tone":"neutral"}],"sources":["제조사 공식 제원","공인 벤치마크 출처"]}}`;
 }
 
 async function callGeminiGrounded(
@@ -460,13 +437,11 @@ async function callGeminiGrounded(
   const timer = setTimeout(() => controller.abort(), Math.max(1500, timeoutMs));
 
   try {
-    // NEVER set responseSchema or responseMimeType alongside tools:[{google_search:{}}] (causes HTTP 400!)
     const generationConfig: Record<string, unknown> = {
       temperature: 0.1,
-      maxOutputTokens: 3200,
+      maxOutputTokens: 2048,
     };
     if (model === "gemini-2.5-flash") {
-      // Disable hidden thinking tokens so grounded JSON returns in 2~4s without truncating output
       generationConfig.thinkingConfig = { thinkingBudget: 0 };
     }
 
@@ -491,8 +466,7 @@ async function callGeminiGrounded(
     if (!parsed) return { status: "error" };
     if (parsed.status === "not_found") return { status: "not_found" };
 
-    const devicePayload = parsed.device ?? parsed;
-    const normalized = normalizeUniversalSpec(devicePayload);
+    const normalized = normalizeUniversalSpec(parsed.device ?? parsed);
     if (!normalized) return { status: "error" };
     return { status: "ok", spec: normalized };
   } catch {
@@ -514,11 +488,11 @@ async function callWorkersAiFallback(
           {
             role: "system",
             content:
-              "Return ONLY a single valid minified JSON object matching the schema. Use strictly Korean and English/numbers only — NEVER output Chinese or Japanese characters.",
+              "Return ONLY a single valid minified JSON object matching the exact metrics/specs schema. Use strictly Korean and English/numbers only — NEVER output Chinese or Japanese characters or prices.",
           },
           { role: "user", content: prompt },
         ],
-        max_tokens: 2600,
+        max_tokens: 1800,
         temperature: 0.1,
       })) as { response?: string | Record<string, unknown> };
 
@@ -544,20 +518,16 @@ async function queryOpenWorldUniversal(
   const ai = env.AI ?? null;
   if (!apiKey && !ai) return null;
 
-  // Run parallel open-world evidence collection (Geekbench 6 + KO/EN Wiki + Wikidata, 2.8s cap)
-  // concurrently with Google Search Grounded Gemini so total wall-clock stays ~3~6s instead of stacking sequentially!
   const evidencePromise = gatherOpenWorldEvidence(rawQuery, EVIDENCE_TIMEOUT_MS);
 
   if (apiKey) {
     const directPrompt = buildUniversalPrompt(rawQuery, "");
-    // Try gemini-2.5-flash-lite with Google Search Grounding (returns HTTP 200 in 2.5~5.5s on minified JSON)
     const liteRes = await callGeminiGrounded("gemini-2.5-flash-lite", apiKey, directPrompt, GEMINI_GROUNDED_TIMEOUT_MS);
     if (liteRes.status === "not_found") return null;
     if (liteRes.status === "ok" && isUniversalCompatibleWithGuard(liteRes.spec, guard)) {
       return { spec: liteRes.spec, source: "gemini" };
     }
 
-    // Secondary Gemini fallback (gemini-2.5-flash) enriched with parallel-gathered evidence
     const evidence = await evidencePromise;
     const enrichedPrompt = buildUniversalPrompt(rawQuery, evidence);
     const flashRes = await callGeminiGrounded("gemini-2.5-flash", apiKey, enrichedPrompt, 4200);
@@ -567,7 +537,6 @@ async function queryOpenWorldUniversal(
     }
   }
 
-  // Backup inference path: Cloudflare Workers AI enriched with parallel Geekbench + Wiki/Wikidata evidence
   if (ai) {
     const evidence = await evidencePromise;
     const enrichedPrompt = buildUniversalPrompt(rawQuery, evidence);
@@ -583,14 +552,14 @@ async function queryOpenWorldUniversal(
 
 export interface ResolveQueryOptions {
   skipNetwork?: boolean;
+  forceRefresh?: boolean;
 }
 
 /**
- * DELTA. V3 Open-World Universal Resolver:
- * 1) Hard contradiction / fictional future generation gate (0ms)
- * 2) Verified local catalog base (0ms)
- * 3) Cloudflare D1 `v6:` persistent cache (alias + slug keys, ~10ms)
- * 4) Parallel Evidence (Geekbench 6 + KO/EN Wiki/Wikidata, 2.4s) + Grounded Gemini 2.5 Flash -> Flash-Lite -> Workers AI (~9s budget)
+ * DELTA. V3.2 Pure 100% Open-World Resolver (ZERO static device catalog seeds!):
+ * 0) Hard contradiction / fictional future generation gate (0ms)
+ * 1) Cloudflare D1 `v7:` persistent cache (bypassed when `forceRefresh: true`)
+ * 2) Parallel Evidence + Grounded Gemini 2.5 Flash-Lite -> Flash -> Workers AI backup
  */
 export async function resolveDeviceQuery(
   rawQuery: string,
@@ -608,7 +577,6 @@ export async function resolveDeviceQuery(
 
   const guard = inspectQueryIdentity(cleaned);
 
-  // 0) Hard contradiction / custom PC block (0ms)
   if (guard.contradictory) {
     return {
       status: "not_found",
@@ -618,20 +586,6 @@ export async function resolveDeviceQuery(
     };
   }
 
-  // 1) Tier 1: 0ms Verified Local Catalog Base
-  const catalogHit = matchCatalogDevice(cleaned);
-  if (catalogHit) {
-    const universal = catalogDeviceToUniversal(catalogHit.device);
-    return {
-      status: "found",
-      source: "catalog",
-      device: catalogHit.device,
-      universal,
-      pinnedTrimId: catalogHit.pinnedTrimId,
-    };
-  }
-
-  // 1b) Hard fictional future generation block (0ms)
   const unreleasedReason = isDefinitelyUnreleased(guard, cleaned);
   if (unreleasedReason) {
     return {
@@ -648,20 +602,20 @@ export async function resolveDeviceQuery(
   const slugGuessKey = buildD1SlugKey(cleaned);
   const lookupKeys = Array.from(new Set([aliasKey, rawKey, slugGuessKey]));
 
-  // 2) Tier 2: Cloudflare D1 `v6:` persistent cache (~10ms)
-  const d1Hit = await readD1Universal(lookupKeys);
-  if (d1Hit && isUniversalCompatibleWithGuard(d1Hit, guard)) {
-    const legacy = universalToLegacyShim(d1Hit);
-    return {
-      status: "found",
-      source: "d1",
-      device: legacy,
-      universal: d1Hit,
-      pinnedTrimId: d1Hit.legacy ? selectPinnedTrimId(d1Hit.legacy, hint) : d1Hit.trims[0]?.id ?? "standard",
-    };
+  if (!options.forceRefresh) {
+    const d1Hit = await readD1Universal(lookupKeys);
+    if (d1Hit && isUniversalCompatibleWithGuard(d1Hit, guard)) {
+      const legacy = universalToLegacyShim(d1Hit);
+      return {
+        status: "found",
+        source: "d1",
+        device: legacy,
+        universal: d1Hit,
+        pinnedTrimId: d1Hit.trims[0]?.id ?? "standard",
+      };
+    }
   }
 
-  // 3) Tier 3: Open-World Grounded Resolver (Geekbench + Wiki + Gemini 2.5 Flash -> Lite -> Workers AI)
   if (!options.skipNetwork) {
     const resolved = await queryOpenWorldUniversal(cleaned, guard);
     if (resolved) {
@@ -680,7 +634,6 @@ export async function resolveDeviceQuery(
     }
   }
 
-  // 4) Honest not_found
   return {
     status: "not_found",
     query: cleaned,

@@ -3,11 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   buildCatalogSuggestions,
-  getCatalogDeviceBySlug,
-  getSuggestedCompareRivals,
+  HOME_EXAMPLE_QUERIES,
   inspectQueryIdentity,
-  matchCatalogDevice,
-  searchCatalogAutocomplete,
 } from "@/lib/catalog";
 import { compareNumericMetric, type NumericDiffResult } from "@/lib/diff";
 import type {
@@ -19,11 +16,9 @@ import type {
   UniversalQuantBar,
   UniversalSpecGroup,
 } from "@/lib/types";
-import { DOMAIN_LABELS } from "@/lib/types";
 import {
   buildUniversalDanawaUrl,
   buildUniversalKreamUrl,
-  catalogDeviceToUniversal,
   inferMetricFocus3D,
   resolveActiveUniversalView,
 } from "@/lib/universal";
@@ -33,32 +28,21 @@ interface RefurbWorkbenchProps {
   initialEmbed?: boolean;
 }
 
-const DEFAULT_EMBED_LEGACY = getCatalogDeviceBySlug("macbook-pro-14-m4")!;
-const DEFAULT_EMBED_UNIVERSAL = catalogDeviceToUniversal(DEFAULT_EMBED_LEGACY);
-
-const HOME_SOLO_PILLS: Array<{ label: string; q: string }> = [
-  { label: "MacBook Pro 14 M4", q: "Apple MacBook Pro 14 (M4, 2024)" },
-  { label: "ThinkPad P16s", q: "ThinkPad P16s" },
-  { label: "Sony A7C II", q: "Sony A7C II" },
-  { label: "AirPods Pro 2", q: "AirPods Pro 2" },
-  { label: "GeForce RTX 5080", q: "NVIDIA GeForce RTX 5080" },
-];
-
 const HOME_COMPARE_LINKS: Array<{ label: string; a: string; b: string }> = [
   {
-    label: "MacBook Pro M2 Pro vs M4",
-    a: "Apple MacBook Pro 14 (M2 Pro, 2023)",
-    b: "Apple MacBook Pro 14 (M4, 2024)",
+    label: "MacBook Pro M2 vs Air 15 M4",
+    a: "Apple MacBook Pro 13 (M2, 2022)",
+    b: "Apple MacBook Air 15 (M4, 2025)",
   },
   {
-    label: "MacBook Air M1 vs M4",
-    a: "Apple MacBook Air 13 (M1, 2020)",
-    b: "Apple MacBook Air 13 (M4, 2025)",
+    label: "MacBook Pro 14 M4 vs ThinkPad P16v",
+    a: "Apple MacBook Pro 14 (M4, 2024)",
+    b: "Lenovo ThinkPad P16v Gen 2",
   },
   {
-    label: "iPhone 13 Pro vs 16 Pro",
-    a: "Apple iPhone 13 Pro",
-    b: "Apple iPhone 16 Pro",
+    label: "iPhone 16 Pro vs Galaxy S25 Ultra",
+    a: "Apple iPhone 16 Pro",
+    b: "Samsung Galaxy S25 Ultra",
   },
 ];
 
@@ -67,7 +51,6 @@ type KreamTabKey = "price" | "spec" | "space3d" | "inspect";
 function compareQuant(qA?: QuantMeta | null, qB?: QuantMeta | null): NumericDiffResult | null {
   if (!qA || !qB) return null;
   if (qA.numericValue === null || qB.numericValue === null) return null;
-  // Require compatible units (or both unitless / score pts)
   const uA = (qA.unit || "").toLowerCase();
   const uB = (qB.unit || "").toLowerCase();
   if (uA !== uB && !(uA === "pts" && uB === "") && !(uA === "" && uB === "pts")) {
@@ -76,31 +59,37 @@ function compareQuant(qA?: QuantMeta | null, qB?: QuantMeta | null): NumericDiff
   return compareNumericMetric(qA.numericValue, qB.numericValue, {
     higherIsBetter: qA.higherIsBetter,
     unit: qA.unit === "pts" ? "" : qA.unit,
-    spaceBeforeUnit: qA.spaceBeforeUnit,
     suffix: qA.suffix,
-    useMultiplierOnExactMultiple: qA.useMultiplierOnExactMultiple,
     tolerance: qA.tolerance,
   });
 }
 
 function compareQuantBars(bA?: UniversalQuantBar | null, bB?: UniversalQuantBar | null): NumericDiffResult | null {
   if (!bA || !bB) return null;
+  if (bA.slotKey !== bB.slotKey) return null;
   const valA = bA.barValue ?? bA.numericValue;
   const valB = bB.barValue ?? bB.numericValue;
-  const sameUnit = bA.unit.toLowerCase() === bB.unit.toLowerCase();
-  if (!sameUnit) return null;
+  if (bA.unit.toLowerCase() !== bB.unit.toLowerCase()) return null;
   return compareNumericMetric(valA, valB, {
     higherIsBetter: bA.higherIsBetter,
     unit: bA.unit === "pts" ? "" : bA.unit,
-    spaceBeforeUnit: bA.unit.length >= 2 && bA.unit !== "pts" && bA.unit !== "Hz" && bA.unit !== "GB",
   });
+}
+
+function sideToneClass(side: "a" | "b", diff: NumericDiffResult | null): string {
+  if (!diff) return "";
+  const state = side === "a" ? diff.aState : diff.bState;
+  if (state === "winner") return "is-winner";
+  if (state === "loser") return "is-loser";
+  return "is-tie";
 }
 
 function barToneClass(side: "a" | "b", diff: NumericDiffResult | null): string {
   if (!diff) return "is-winner";
-  if (diff.isTie) return "is-tie";
-  const won = side === "a" ? diff.aBetter : diff.bBetter;
-  return won ? "is-winner" : "is-loser";
+  const state = side === "a" ? diff.aState : diff.bState;
+  if (state === "winner") return "is-winner";
+  if (state === "loser") return "is-loser";
+  return "is-tie";
 }
 
 function renderDeltaBadge(side: "a" | "b", diff: NumericDiffResult | null) {
@@ -141,25 +130,11 @@ function DeviceAutocompleteInput({
   onSubmitEnter,
 }: AutocompleteInputProps) {
   const [open, setOpen] = useState(false);
-  // Start at -1 so pressing Enter ALWAYS runs open-world search for the exact typed text unless user arrowed down!
   const [activeIdx, setActiveIdx] = useState(-1);
   const [remoteItems, setRemoteItems] = useState<SuggestItem[]>([]);
   const [isSuggesting, setIsSuggesting] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
-  const localItems = useMemo<SuggestItem[]>(() => {
-    const trimmed = value.trim();
-    if (!trimmed) return [];
-    return searchCatalogAutocomplete(trimmed, 5).map((d) => ({
-      label: d.canonicalName,
-      query: d.canonicalName,
-      subtitle: `${DOMAIN_LABELS[d.category]} · ${d.releaseYear}`,
-      source: "verified",
-      categoryLabel: DOMAIN_LABELS[d.category],
-    }));
-  }, [value]);
-
-  // Live open-world autocomplete via /api/v1/suggest (D1 index + KO/EN Wikipedia + Wikidata)
   useEffect(() => {
     if (!open) {
       setIsSuggesting(false);
@@ -194,18 +169,7 @@ function DeviceAutocompleteInput({
     };
   }, [value, open]);
 
-  const options = useMemo<SuggestItem[]>(() => {
-    const merged: SuggestItem[] = [];
-    const seen = new Set<string>();
-    for (const item of [...localItems, ...remoteItems]) {
-      const k = item.label.toLowerCase().replace(/[^a-z0-9가-힣]+/g, "");
-      if (!k || seen.has(k)) continue;
-      seen.add(k);
-      merged.push(item);
-      if (merged.length >= 7) break;
-    }
-    return merged;
-  }, [localItems, remoteItems]);
+  const options = remoteItems;
 
   useEffect(() => {
     setActiveIdx(-1);
@@ -336,28 +300,22 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
   const [editingSlot, setEditingSlot] = useState<"A" | "B" | null>(null);
   const [slotInput, setSlotInput] = useState("");
 
-  // Resolved states
-  const [stateA, setStateA] = useState<ResolveResult | null>(
-    initialEmbed
-      ? {
-          status: "found",
-          source: "catalog",
-          device: DEFAULT_EMBED_LEGACY,
-          universal: DEFAULT_EMBED_UNIVERSAL,
-          pinnedTrimId: DEFAULT_EMBED_LEGACY.trims[0].id,
-        }
-      : null
-  );
+  // Resolved states (100% open-world search, zero hardcoded seeds)
+  const [stateA, setStateA] = useState<ResolveResult | null>(null);
   const [stateB, setStateB] = useState<ResolveResult | null>(null);
-  const [trimIdA, setTrimIdA] = useState<string>(initialEmbed ? DEFAULT_EMBED_LEGACY.trims[0].id : "");
+  const [queryA, setQueryA] = useState<string>("");
+  const [queryB, setQueryB] = useState<string>("");
+  const [trimIdA, setTrimIdA] = useState<string>("");
   const [trimIdB, setTrimIdB] = useState<string>("");
   const [loading, setLoading] = useState(false);
   const [loadingMode, setLoadingMode] = useState<"solo" | "compare">("solo");
   const [loadingStep, setLoadingStep] = useState<0 | 1 | 2>(0);
   const [loadingQueryLabel, setLoadingQueryLabel] = useState("");
   const [stageFocus, setStageFocus] = useState<StageFocusSpec | null>(null);
+  const [showStickyCompare, setShowStickyCompare] = useState(false);
 
   const shellRef = useRef<HTMLDivElement | null>(null);
+  const compareHeaderRef = useRef<HTMLDivElement | null>(null);
 
   // Advance live analysis stage indicator while `/api/v1/spec` is fetching
   useEffect(() => {
@@ -411,87 +369,86 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
     setViewMode("home");
     setStateA(null);
     setStateB(null);
+    setQueryA("");
+    setQueryB("");
     setTrimIdA("");
     setTrimIdB("");
     setShowComparePicker(false);
     setEditingSlot(null);
     setKreamPreview(false);
+    setStageFocus(null);
+    setShowStickyCompare(false);
     setNavSearchInput("");
     syncUrl("", "", false);
   }, [syncUrl]);
 
-  const resolveSingle = useCallback(async (rawQuery: string): Promise<ResolveResult> => {
-    const clean = rawQuery.trim();
-    const guard = inspectQueryIdentity(clean);
-    if (guard.contradictory) {
+  const resolveSingle = useCallback(
+    async (rawQuery: string, forceRefresh = false): Promise<ResolveResult> => {
+      const clean = rawQuery.trim();
+      const guard = inspectQueryIdentity(clean);
+      if (guard.contradictory) {
+        return {
+          status: "not_found",
+          query: clean,
+          reason: guard.reason ?? "입력한 기기의 정식 출시 정보를 찾을 수 없습니다.",
+          suggestions: buildCatalogSuggestions(clean),
+        };
+      }
+
+      const qs = `q=${encodeURIComponent(clean)}${forceRefresh ? "&refresh=1" : ""}`;
+      const res = await fetch(`/api/v1/spec?${qs}`, {
+        method: "GET",
+        cache: forceRefresh ? "no-store" : "default",
+        headers: { Accept: "application/json" },
+      });
+      if (!res.ok) {
+        return {
+          status: "not_found",
+          query: clean,
+          reason: "기기 정보를 조회하지 못했습니다. 아래 대표 기기로 조회해 보세요.",
+          suggestions: buildCatalogSuggestions(clean),
+        };
+      }
+      const json = (await res.json()) as {
+        status?: string;
+        source?: "catalog" | "d1" | "gemini" | "workers-ai";
+        device?: ResolveResult extends { status: "found" } ? ResolveResult["device"] : never;
+        universal?: UniversalDeviceSpec;
+        pinnedTrimId?: string;
+        query?: string;
+        reason?: string;
+        suggestions?: ReturnType<typeof buildCatalogSuggestions>;
+      };
+
+      if (json.status === "found" && json.universal && json.device) {
+        return {
+          status: "found",
+          source: json.source ?? "gemini",
+          device: json.device,
+          universal: json.universal,
+          pinnedTrimId: json.pinnedTrimId ?? json.universal.trims[0]?.id ?? "standard",
+        };
+      }
+
       return {
         status: "not_found",
-        query: clean,
-        reason: guard.reason ?? "입력한 기기의 정식 출시 정보를 찾을 수 없습니다.",
-        suggestions: buildCatalogSuggestions(clean),
+        query: json.query ?? clean,
+        reason: json.reason ?? "정식 출시 기기를 확인하지 못했습니다.",
+        suggestions: json.suggestions ?? buildCatalogSuggestions(clean),
       };
-    }
-
-    const localHit = matchCatalogDevice(clean);
-    if (localHit) {
-      return {
-        status: "found",
-        source: "catalog",
-        device: localHit.device,
-        universal: catalogDeviceToUniversal(localHit.device),
-        pinnedTrimId: localHit.pinnedTrimId,
-      };
-    }
-
-    const res = await fetch(`/api/v1/spec?q=${encodeURIComponent(clean)}`, {
-      method: "GET",
-      headers: { Accept: "application/json" },
-    });
-    if (!res.ok) {
-      return {
-        status: "not_found",
-        query: clean,
-        reason: "기기 정보를 조회하지 못했습니다. 아래 대표 기기로 조회해 보세요.",
-        suggestions: buildCatalogSuggestions(clean),
-      };
-    }
-    const json = (await res.json()) as {
-      status?: string;
-      source?: "catalog" | "d1" | "gemini" | "workers-ai";
-      device?: ResolveResult extends { status: "found" } ? ResolveResult["device"] : never;
-      universal?: UniversalDeviceSpec;
-      pinnedTrimId?: string;
-      query?: string;
-      reason?: string;
-      suggestions?: ReturnType<typeof buildCatalogSuggestions>;
-    };
-
-    if (json.status === "found" && json.universal && json.device) {
-      return {
-        status: "found",
-        source: json.source ?? "gemini",
-        device: json.device,
-        universal: json.universal,
-        pinnedTrimId: json.pinnedTrimId ?? json.universal.trims[0]?.id ?? "standard",
-      };
-    }
-
-    return {
-      status: "not_found",
-      query: json.query ?? clean,
-      reason: json.reason ?? "정식 출시 기기를 확인하지 못했습니다.",
-      suggestions: json.suggestions ?? buildCatalogSuggestions(clean),
-    };
-  }, []);
+    },
+    []
+  );
 
   const runLookup = useCallback(
-    async (rawA: string, rawB: string, opts: { skipPush?: boolean } = {}) => {
+    async (rawA: string, rawB: string, opts: { skipPush?: boolean; forceRefresh?: boolean } = {}) => {
       const qA = rawA.trim();
       const qB = rawB.trim();
       if (!qA && !qB) return;
 
       const finalA = qA || qB;
       const finalB = qA ? qB : "";
+      const forceRefresh = Boolean(opts.forceRefresh);
 
       setViewMode("sheet");
       setShowComparePicker(false);
@@ -499,51 +456,22 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
       setCompareAddInput("");
       setNavSearchInput("");
       setStageFocus(null);
+      setQueryA(finalA);
+      setQueryB(finalB);
       if (!opts.skipPush) syncUrl(finalA, finalB, false);
 
-      // 0ms instant catalog hit
-      const hitA = matchCatalogDevice(finalA);
-      const hitB = finalB ? matchCatalogDevice(finalB) : null;
-      if (hitA && (!finalB || hitB)) {
-        setStateA({
-          status: "found",
-          source: "catalog",
-          device: hitA.device,
-          universal: catalogDeviceToUniversal(hitA.device),
-          pinnedTrimId: hitA.pinnedTrimId,
-        });
-        setTrimIdA(hitA.pinnedTrimId);
-
-        if (hitB) {
-          setStateB({
-            status: "found",
-            source: "catalog",
-            device: hitB.device,
-            universal: catalogDeviceToUniversal(hitB.device),
-            pinnedTrimId: hitB.pinnedTrimId,
-          });
-          setTrimIdB(hitB.pinnedTrimId);
-        } else {
-          setStateB(null);
-          setTrimIdB("");
-        }
-        setLoading(false);
-        return;
-      }
-
-      const isCompareLookup = Boolean(finalB);
-      setLoadingMode(isCompareLookup ? "compare" : "solo");
-      setLoadingQueryLabel(isCompareLookup ? finalB : finalA);
-      if (!isCompareLookup) {
-        // Immediately transition to live analysis stage without freezing on stale previous device
+      const isCompareAdd = Boolean(finalB && stateA?.status === "found" && !forceRefresh);
+      setLoadingMode(isCompareAdd ? "compare" : "solo");
+      setLoadingQueryLabel(isCompareAdd ? finalB : finalB ? `${finalA} vs ${finalB}` : finalA);
+      if (!isCompareAdd) {
         setStateA(null);
         setStateB(null);
       }
       setLoading(true);
       try {
         const [resA, resB] = await Promise.all([
-          resolveSingle(finalA),
-          finalB ? resolveSingle(finalB) : Promise.resolve(null),
+          resolveSingle(finalA, forceRefresh),
+          finalB ? resolveSingle(finalB, forceRefresh) : Promise.resolve(null),
         ]);
         setStateA(resA);
         if (resA.status === "found") {
@@ -560,27 +488,28 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
         setLoadingQueryLabel("");
       }
     },
-    [resolveSingle, syncUrl]
+    [resolveSingle, syncUrl, stateA]
   );
 
-  // Read URL params (`?q=`, `?a=&b=`, `?embed=1`, `?kream=1`) on mount & popstate
+  // Read URL params (`?q=`, `?a=&b=`, `?embed=1`, `?kream=1`, `?refresh=1`) on mount & popstate
   useEffect(() => {
     const readUrl = () => {
       const params = new URLSearchParams(window.location.search);
       const isEmbed = initialEmbed || params.get("embed") === "1" || params.get("embed") === "true";
       if (isEmbed) setEmbedMode(true);
       if (params.get("kream") === "1") setKreamPreview(true);
+      const refresh = params.get("refresh") === "1" || params.get("refresh") === "true";
 
       const a = (params.get("a") ?? "").trim();
       const b = (params.get("b") ?? "").trim();
       const q = (params.get("q") ?? "").trim();
 
       if (a && b) {
-        void runLookup(a, b, { skipPush: true });
+        void runLookup(a, b, { skipPush: true, forceRefresh: refresh });
       } else if (q || a) {
-        void runLookup(q || a, "", { skipPush: true });
+        void runLookup(q || a, "", { skipPush: true, forceRefresh: refresh });
       } else if (isEmbed) {
-        setViewMode("sheet");
+        void runLookup("Apple MacBook Pro 14 (M4, 2024)", "", { skipPush: true });
       } else {
         setViewMode("home");
       }
@@ -588,7 +517,8 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
     readUrl();
     window.addEventListener("popstate", readUrl);
     return () => window.removeEventListener("popstate", readUrl);
-  }, [initialEmbed, runLookup]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialEmbed]);
 
   const universalA = stateA && stateA.status === "found" ? stateA.universal : null;
   const universalB = stateB && stateB.status === "found" ? stateB.universal : null;
@@ -607,24 +537,35 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
     (stateA !== null && stateA.status === "not_found") ||
     (stateB !== null && stateB.status === "not_found");
 
-  // Suggested compare rivals (from 3D peers first, then catalog rivals)
+  // Show sticky compare bar ONLY AFTER main compare device header has completely scrolled above viewport!
+  useEffect(() => {
+    if (!isCompare || typeof window === "undefined") {
+      setShowStickyCompare(false);
+      return;
+    }
+    const headerEl = compareHeaderRef.current;
+    if (!headerEl || typeof IntersectionObserver === "undefined") {
+      setShowStickyCompare(false);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        setShowStickyCompare(!entry.isIntersecting && entry.boundingClientRect.bottom <= 0);
+      },
+      { threshold: 0 }
+    );
+    io.observe(headerEl);
+    return () => io.disconnect();
+  }, [isCompare, universalA, universalB, kreamPreview]);
+
+  // Suggested compare chips from relatedModels (100% open-world, zero hardcoded catalog!)
   const rivalChips = useMemo<Array<{ label: string; query: string }>>(() => {
     if (!universalA) return [];
-    const peerPicks = universalA.space3d.peers.slice(0, 4).map((p) => ({
-      label: p.shortName,
-      query: p.canonicalName,
-    }));
-    if (peerPicks.length >= 2) return peerPicks;
-    if (universalA.legacy) {
-      return getSuggestedCompareRivals(universalA.legacy, 4).map((d) => ({
-        label: d.shortName,
-        query: d.canonicalName,
-      }));
-    }
     return universalA.relatedModels.slice(0, 4).map((m) => ({ label: m, query: m }));
   }, [universalA]);
 
-  // Unified Sources
   const allSources = useMemo(() => {
     const set = new Set<string>();
     universalA?.sources.forEach((s) => set.add(s));
@@ -632,7 +573,68 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
     return Array.from(set).join(" · ");
   }, [universalA, universalB]);
 
-  // Paired spec groups for 1:1 compare (supports matching PC groups AND heterogeneous open-world groups)
+  // Strict slotKey-aligned 1:1 Hero Metrics pairing
+  const pairedHeroMetrics = useMemo<
+    Array<{ mA: UniversalHeroMetric | null; mB: UniversalHeroMetric | null; diff: NumericDiffResult | null }>
+  >(() => {
+    if (!viewA) return [];
+    if (!isCompare || !viewB) {
+      return viewA.heroMetrics.slice(0, 4).map((m) => ({ mA: m, mB: null, diff: null }));
+    }
+    const mapB = new Map(viewB.heroMetrics.map((m) => [m.slotKey, m]));
+    const usedB = new Set<string>();
+    return [0, 1, 2, 3]
+      .map((idx) => {
+        const mA = viewA.heroMetrics[idx] ?? null;
+        let mB: UniversalHeroMetric | null = null;
+        if (mA && mapB.has(mA.slotKey)) {
+          mB = mapB.get(mA.slotKey)!;
+          usedB.add(mB.slotKey);
+        } else {
+          const fallbackB = viewB.heroMetrics[idx] ?? null;
+          if (fallbackB && !usedB.has(fallbackB.slotKey)) {
+            mB = fallbackB;
+            usedB.add(fallbackB.slotKey);
+          }
+        }
+        const sameSlot = Boolean(mA && mB && mA.slotKey === mB.slotKey);
+        const diff = sameSlot ? compareQuant(mA?.quant, mB?.quant) : null;
+        return { mA, mB, diff };
+      })
+      .filter((p) => p.mA || p.mB);
+  }, [viewA, viewB, isCompare]);
+
+  // Strict slotKey-aligned 1:1 Quant Bars pairing
+  const pairedQuantBars = useMemo<
+    Array<{ bA: UniversalQuantBar | null; bB: UniversalQuantBar | null; diff: NumericDiffResult | null }>
+  >(() => {
+    if (!viewA) return [];
+    if (!isCompare || !viewB) {
+      return viewA.quantBars.map((b) => ({ bA: b, bB: null, diff: null }));
+    }
+    const mapB = new Map(viewB.quantBars.map((b) => [b.slotKey, b]));
+    const usedB = new Set<string>();
+    const len = Math.max(viewA.quantBars.length, viewB.quantBars.length);
+    return Array.from({ length: len })
+      .map((_, idx) => {
+        const bA = viewA.quantBars[idx] ?? null;
+        let bB: UniversalQuantBar | null = null;
+        if (bA && mapB.has(bA.slotKey)) {
+          bB = mapB.get(bA.slotKey)!;
+          usedB.add(bB.slotKey);
+        } else {
+          const fallbackB = viewB.quantBars[idx] ?? null;
+          if (fallbackB && !usedB.has(fallbackB.slotKey)) {
+            bB = fallbackB;
+            usedB.add(fallbackB.slotKey);
+          }
+        }
+        const diff = compareQuantBars(bA, bB);
+        return { bA, bB, diff };
+      })
+      .filter((p) => p.bA || p.bB);
+  }, [viewA, viewB, isCompare]);
+
   const pairedSpecGroups = useMemo<
     Array<{ title: string; groupA: UniversalSpecGroup | null; groupB: UniversalSpecGroup | null }>
   >(() => {
@@ -672,7 +674,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
     const el = document.getElementById("sec-stage-anchor");
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    if (rect.top < 12 || rect.bottom > window.innerHeight - 20) {
+    if (rect.top < 72 || rect.bottom > window.innerHeight - 20) {
       el.scrollIntoView({ behavior: "smooth", block: "nearest" });
     }
   }, []);
@@ -680,12 +682,12 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
   const handleToggleHeroFocus = useCallback(
     (mA: UniversalHeroMetric, mB?: UniversalHeroMetric | null) => {
       if (!universalA) return;
-      const focusKey = `hero:${mA.id}`;
+      const focusKey = `hero:${mA.slotKey}`;
       if (stageFocus?.metricId === focusKey) {
         setStageFocus(null);
         return;
       }
-      const ref = mA.focus3d ?? inferMetricFocus3D(mA.label, mA.quant.unit, universalA.space3d);
+      const ref = mA.focus3d ?? inferMetricFocus3D(mA.slotKey, mA.quant.unit, universalA.space3d);
       const useDyn =
         Boolean(ref.dynamicY) &&
         mA.quant.numericValue !== null &&
@@ -712,12 +714,12 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
   const handleToggleBarFocus = useCallback(
     (bA: UniversalQuantBar, bB?: UniversalQuantBar | null) => {
       if (!universalA) return;
-      const focusKey = `bar:${bA.id}`;
+      const focusKey = `bar:${bA.slotKey}`;
       if (stageFocus?.metricId === focusKey) {
         setStageFocus(null);
         return;
       }
-      const ref = bA.focus3d ?? inferMetricFocus3D(bA.label, bA.unit, universalA.space3d);
+      const ref = bA.focus3d ?? inferMetricFocus3D(bA.slotKey, bA.unit, universalA.space3d);
       const useDyn = Boolean(ref.dynamicY) && bA.numericValue > 0;
       setStageFocus({
         metricId: focusKey,
@@ -745,7 +747,9 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
   if (viewMode === "home" && !embedMode) {
     return (
       <div ref={shellRef} className="ac-home-shell" data-testid="ac-home-screen">
-        {loading && <div className="ac-top-progress" role="progressbar" aria-label="스펙 검색 진행 중" data-testid="top-progress-bar" />}
+        {loading && (
+          <div className="ac-top-progress" role="progressbar" aria-label="스펙 검색 진행 중" data-testid="top-progress-bar" />
+        )}
         <div className="ac-home-wrap">
           <div className="ac-home-wordmark" data-testid="ac-wordmark">
             DELTA<span className="ac-wordmark-dot">.</span>
@@ -755,7 +759,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
             테크 기기 성능, 실측 데이터로 정확히 읽다.
           </h1>
           <p className="ac-home-sub">
-            노트북 · 스마트폰 · 카메라 · 오디오 · 모니터 · GPU까지 — 모델명 하나로 공인 실측 스펙과 동급 3D 체급을 한눈에 확인하세요.
+            노트북 · 스마트폰 · 카메라 · 오디오 · 모니터 · GPU까지 — 모델명 하나로 공인 실측 스펙과 3D 체급을 한눈에 확인하세요.
           </p>
 
           <form
@@ -789,9 +793,8 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
             </div>
           </form>
 
-          {/* Row 1: Diverse Multi-Category Example Chips */}
           <div className="ac-home-pills" aria-label="카테고리별 대표 기기 바로보기">
-            {HOME_SOLO_PILLS.map((item) => (
+            {HOME_EXAMPLE_QUERIES.map((item) => (
               <button
                 key={item.label}
                 type="button"
@@ -803,7 +806,6 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
             ))}
           </div>
 
-          {/* Row 2: Representative 1:1 Compare Links */}
           <nav className="ac-home-compare-links" aria-label="대표 1:1 비교 바로보기">
             <span className="ac-home-compare-kicker">대표 1:1 비교 바로보기:</span>
             {HOME_COMPARE_LINKS.map((p) => (
@@ -909,7 +911,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
         viewA && (
           <>
             {/* ============================================================
-                A. COMPACT DEVICE HEADER + RELATED GENERATION CHIPS + TRIM SELECT
+                A. DEVICE HEADER + [실시간 재검색 ↻] + RELATED CHIPS + TRIM SELECT
                ============================================================ */}
             {!isCompare ? (
               <div className="ac-solo-header" data-testid="ac-solo-header">
@@ -919,12 +921,22 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                       <span className="ac-head-tag">
                         {universalA.categoryLabel} · {universalA.brand} · {universalA.releaseYear}년 출시
                       </span>
+                      {!embedMode && (
+                        <button
+                          type="button"
+                          className="ac-refresh-btn"
+                          onClick={() => void runLookup(queryA || universalA.canonicalName, "", { forceRefresh: true })}
+                          data-testid="refresh-spec-btn"
+                          title="캐시 우회 실시간 재검색"
+                        >
+                          실시간 재검색 ↻
+                        </button>
+                      )}
                     </div>
                     <h1 className="ac-device-title is-solo" data-testid="device-title-primary">
                       {universalA.canonicalName}
                     </h1>
 
-                    {/* One-click Generation / Derivative Switcher Chips */}
                     {universalA.relatedModels.length > 0 && (
                       <div className="ac-related-row" aria-label="세대 및 파생 모델 전환" data-testid="related-models-row">
                         <span className="ac-related-label">다른 세대 · 파생</span>
@@ -992,7 +1004,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                     </div>
                     {rivalChips.length > 0 && (
                       <div className="ac-picker-rivals">
-                        <span className="ac-picker-label">동급 추천 비교</span>
+                        <span className="ac-picker-label">세대 · 파생 빠른 비교</span>
                         <div className="ac-picker-chips">
                           {rivalChips.map((rival) => (
                             <button
@@ -1011,26 +1023,41 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                 )}
               </div>
             ) : (
-              <div className="ac-header-block" data-testid="ac-device-header">
+              <div ref={compareHeaderRef} className="ac-header-block" data-testid="ac-device-header">
                 <div className="ac-grid is-2col">
                   {/* Column A */}
                   <div className="ac-head-col">
                     <div className="ac-head-meta">
                       <span className="ac-head-tag">
-                        <i className="ac-dot-inline is-a" aria-hidden="true" />
                         기기 A · {universalA.categoryLabel}
                       </span>
                       {!embedMode && (
-                        <button
-                          type="button"
-                          className="ac-inline-link"
-                          onClick={() => {
-                            setEditingSlot(editingSlot === "A" ? null : "A");
-                            setSlotInput("");
-                          }}
-                        >
-                          {editingSlot === "A" ? "취소" : "기기 변경 ›"}
-                        </button>
+                        <div className="ac-head-actions">
+                          <button
+                            type="button"
+                            className="ac-refresh-btn"
+                            onClick={() =>
+                              void runLookup(
+                                queryA || universalA.canonicalName,
+                                queryB || universalB?.canonicalName || "",
+                                { forceRefresh: true }
+                              )
+                            }
+                            data-testid="refresh-spec-btn"
+                          >
+                            실시간 재검색 ↻
+                          </button>
+                          <button
+                            type="button"
+                            className="ac-inline-link"
+                            onClick={() => {
+                              setEditingSlot(editingSlot === "A" ? null : "A");
+                              setSlotInput("");
+                            }}
+                          >
+                            {editingSlot === "A" ? "취소" : "기기 변경 ›"}
+                          </button>
+                        </div>
                       )}
                     </div>
 
@@ -1079,8 +1106,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                   {universalB && viewB && (
                     <div className="ac-head-col">
                       <div className="ac-head-meta">
-                        <span className="ac-head-tag is-b">
-                          <i className="ac-dot-inline is-b" aria-hidden="true" />
+                        <span className="ac-head-tag">
                           기기 B · {universalB.categoryLabel}
                         </span>
                         {!embedMode && (
@@ -1152,7 +1178,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
               </div>
             )}
 
-            {/* Inline Live Compare Analysis Banner when fetching 2nd uncached device */}
+            {/* Inline Live Compare Analysis Banner */}
             {loading && loadingMode === "compare" && (
               <div className="ac-compare-loading-banner" data-testid="ac-compare-loading-banner" aria-live="polite">
                 <div className="ac-analysis-status">
@@ -1179,7 +1205,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
             )}
 
             {/* ============================================================
-                B. INLINE APPLE GALLERY #F5F5F7 3D STAGE + ONE-GLANCE 4-COL KPI BAR
+                B. PURE 1-OR-2 DEVICE 3D STAGE (#F5F5F7, ZERO PEER CLUTTER)
                ============================================================ */}
             <div id="sec-stage-anchor" className="ac-stage-band">
               <SpecStage3D
@@ -1189,37 +1215,11 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                 secondaryTrimId={viewB?.trim.id ?? null}
                 focus={stageFocus}
                 onClearFocus={() => setStageFocus(null)}
-                onSelectCompareQuery={(peerQuery) => {
-                  void runLookup(universalA.canonicalName, peerQuery);
-                }}
               />
             </div>
 
-            {/* C. NATIVE IN-FLOW `position: sticky; top: 0` 52px COMPARE BAR (z-index: 60, ZERO OVERLAP) */}
-            {isCompare && universalB && viewB && (
-              <div
-                className="ac-sticky-bar"
-                style={{
-                  WebkitBackdropFilter: "saturate(180%) blur(20px)",
-                  backdropFilter: "saturate(180%) blur(20px)",
-                }}
-                data-testid="ac-sticky-bar"
-              >
-                <div className="ac-grid is-2col">
-                  <div className="ac-sticky-col">
-                    <span className="ac-sticky-title">{universalA.shortName}</span>
-                    <span className="ac-sticky-trim tabular">{viewA.trim.label}</span>
-                  </div>
-                  <div className="ac-sticky-col">
-                    <span className="ac-sticky-title">{universalB.shortName}</span>
-                    <span className="ac-sticky-trim tabular">{viewB.trim.label}</span>
-                  </div>
-                </div>
-              </div>
-            )}
-
             {/* ============================================================
-                D. ONE-GLANCE 4-COL BIG CALLOUT BAR (`요약`) — CLICK TO FOCUS 3D AXIS
+                C. ONE-GLANCE 4-COL BIG CALLOUT BAR — WINNER BLUE / LOSER GRAY + PURE %
                ============================================================ */}
             <section className="ac-section ac-section-summary" aria-labelledby="sec-summary" data-testid="sec-summary">
               <div className="ac-section-head-row">
@@ -1231,91 +1231,86 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
 
               {!isCompare ? (
                 <div className="ac-solo-kpi-grid" data-testid="solo-kpi-4col">
-                  {viewA.heroMetrics.slice(0, 4).map((m, idx) => {
-                    const isActive = stageFocus?.metricId === `hero:${m.id}`;
+                  {pairedHeroMetrics.map(({ mA }, idx) => {
+                    if (!mA) return null;
+                    const isActive = stageFocus?.metricId === `hero:${mA.slotKey}`;
                     return (
                       <button
-                        key={m.id}
+                        key={mA.slotKey}
                         type="button"
                         className={`ac-callout-cell is-interactive ${isActive ? "is-focused" : ""}`}
-                        onClick={() => handleToggleHeroFocus(m, null)}
+                        onClick={() => handleToggleHeroFocus(mA, null)}
                         aria-pressed={isActive}
                         data-testid={`hero-metric-card-${idx}`}
                         data-active={isActive ? "true" : "false"}
                       >
                         <div className="ac-callout-kicker-row">
-                          <span className="ac-callout-kicker">{m.label}</span>
+                          <span className="ac-callout-kicker">{mA.label}</span>
                           {isActive && <span className="ac-3d-badge">3D 기준</span>}
                         </div>
-                        <div className="ac-big-num is-compact-solo tabular">{m.displayValue}</div>
-                        <p className="ac-callout-sub">{m.subLabel}</p>
+                        <div className="ac-big-num is-compact-solo tabular">{mA.displayValue}</div>
+                        <p className="ac-callout-sub">{mA.subLabel}</p>
                       </button>
                     );
                   })}
                 </div>
               ) : (
-                viewB && (
-                  <div className="ac-compare-callout-stack">
-                    {[0, 1, 2, 3].map((idx) => {
-                      const mA = viewA.heroMetrics[idx];
-                      const mB = viewB.heroMetrics[idx];
-                      if (!mA && !mB) return null;
-                      const diff = compareQuant(mA?.quant, mB?.quant);
-                      const isActive = Boolean(mA && stageFocus?.metricId === `hero:${mA.id}`);
-                      return (
-                        <div
-                          key={idx}
-                          role="button"
-                          tabIndex={0}
-                          className={`ac-callout-row ac-grid is-2col is-interactive ${isActive ? "is-focused" : ""}`}
-                          onClick={() => mA && handleToggleHeroFocus(mA, mB)}
-                          onKeyDown={(e) => {
-                            if ((e.key === "Enter" || e.key === " ") && mA) {
-                              e.preventDefault();
-                              handleToggleHeroFocus(mA, mB);
-                            }
-                          }}
-                          aria-pressed={isActive}
-                          data-testid={`hero-metric-card-${idx}`}
-                          data-active={isActive ? "true" : "false"}
-                        >
-                          <div className="ac-callout-cell">
-                            {mA && (
-                              <>
-                                <div className={`ac-big-num tabular ${diff?.aBetter ? "is-winner" : ""}`}>
-                                  <span>{mA.displayValue}</span>
-                                  {renderDeltaBadge("a", diff)}
-                                  {isActive && <span className="ac-3d-badge">3D 기준</span>}
-                                </div>
-                                <p className="ac-callout-sub">
-                                  {mA.label} · {mA.subLabel}
-                                </p>
-                              </>
-                            )}
-                          </div>
-                          <div className="ac-callout-cell">
-                            {mB && (
-                              <>
-                                <div className={`ac-big-num tabular ${diff?.bBetter ? "is-winner" : ""}`}>
-                                  <span>{mB.displayValue}</span>
-                                  {renderDeltaBadge("b", diff)}
-                                </div>
-                                <p className="ac-callout-sub">
-                                  {mB.label} · {mB.subLabel}
-                                </p>
-                              </>
-                            )}
-                          </div>
+                <div className="ac-compare-callout-stack">
+                  {pairedHeroMetrics.map(({ mA, mB, diff }, idx) => {
+                    const isActive = Boolean(mA && stageFocus?.metricId === `hero:${mA.slotKey}`);
+                    return (
+                      <div
+                        key={mA?.slotKey ?? mB?.slotKey ?? idx}
+                        role="button"
+                        tabIndex={0}
+                        className={`ac-callout-row ac-grid is-2col is-interactive ${isActive ? "is-focused" : ""}`}
+                        onClick={() => mA && handleToggleHeroFocus(mA, mB)}
+                        onKeyDown={(e) => {
+                          if ((e.key === "Enter" || e.key === " ") && mA) {
+                            e.preventDefault();
+                            handleToggleHeroFocus(mA, mB);
+                          }
+                        }}
+                        aria-pressed={isActive}
+                        data-testid={`hero-metric-card-${idx}`}
+                        data-active={isActive ? "true" : "false"}
+                      >
+                        <div className="ac-callout-cell">
+                          {mA && (
+                            <>
+                              <div className={`ac-big-num tabular ${sideToneClass("a", diff)}`}>
+                                <span>{mA.displayValue}</span>
+                                {renderDeltaBadge("a", diff)}
+                                {isActive && <span className="ac-3d-badge">3D 기준</span>}
+                              </div>
+                              <p className="ac-callout-sub">
+                                {mA.label} · {mA.subLabel}
+                              </p>
+                            </>
+                          )}
                         </div>
-                      );
-                    })}
-                  </div>
-                )
+                        <div className="ac-callout-cell">
+                          {mB && (
+                            <>
+                              <div className={`ac-big-num tabular ${sideToneClass("b", diff)}`}>
+                                <span>{mB.displayValue}</span>
+                                {renderDeltaBadge("b", diff)}
+                              </div>
+                              <p className="ac-callout-sub">
+                                {mB.label} · {mB.subLabel}
+                              </p>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </section>
 
             {/* ============================================================
-                E. QUANTITATIVE GAUGE BARS (`벤치마크 · 정량 체급`) — CLICK TO FOCUS 3D
+                D. QUANTITATIVE GAUGE BARS — WINNER BLUE / LOSER GRAY + PURE %
                ============================================================ */}
             <section className="ac-section" aria-labelledby="sec-bench" data-testid="sec-bench">
               <div className="ac-section-head-row">
@@ -1327,124 +1322,119 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
 
               {!isCompare ? (
                 <div className="ac-solo-bench-grid">
-                  {viewA.quantBars.map((bar, idx) => {
-                    const val = bar.barValue ?? bar.numericValue;
-                    const pct = Math.min(100, Math.max(8, Math.round((val / Math.max(bar.ceiling, val, 1)) * 100)));
-                    const isActive = stageFocus?.metricId === `bar:${bar.id}`;
+                  {pairedQuantBars.map(({ bA }, idx) => {
+                    if (!bA) return null;
+                    const val = bA.barValue ?? bA.numericValue;
+                    const pct = Math.min(100, Math.max(8, Math.round((val / Math.max(bA.ceiling, val, 1)) * 100)));
+                    const isActive = stageFocus?.metricId === `bar:${bA.slotKey}`;
                     return (
                       <button
-                        key={bar.id}
+                        key={bA.slotKey}
                         type="button"
                         className={`ac-bench-col is-interactive ${isActive ? "is-focused" : ""}`}
-                        onClick={() => handleToggleBarFocus(bar, null)}
+                        onClick={() => handleToggleBarFocus(bA, null)}
                         aria-pressed={isActive}
                         data-testid={`quant-bar-card-${idx}`}
                         data-active={isActive ? "true" : "false"}
                       >
                         <div className="ac-callout-kicker-row">
-                          <h3 className="ac-row-label">{bar.label}</h3>
+                          <h3 className="ac-row-label">{bA.label}</h3>
                           {isActive && <span className="ac-3d-badge">3D 기준</span>}
                         </div>
                         <div className="ac-bench-head tabular">
-                          <span className="ac-bench-score is-winner">{bar.displayValue}</span>
+                          <span className="ac-bench-score is-winner">{bA.displayValue}</span>
                         </div>
                         <div className="ac-bar-track">
                           <div className="ac-bar-fill is-winner" style={{ width: `${pct}%` }} />
                         </div>
-                        <span className="ac-bench-src">{bar.source}</span>
+                        <span className="ac-bench-src">{bA.source}</span>
                       </button>
                     );
                   })}
                 </div>
               ) : (
-                viewB && (
-                  <div className="ac-section-stack">
-                    {Array.from({ length: Math.max(viewA.quantBars.length, viewB.quantBars.length) }).map((_, idx) => {
-                      const bA = viewA.quantBars[idx] ?? null;
-                      const bB = viewB.quantBars[idx] ?? null;
-                      if (!bA && !bB) return null;
-                      const diff = compareQuantBars(bA, bB);
-                      const sharedCeiling = Math.max(
-                        bA?.ceiling ?? 1,
-                        bB?.ceiling ?? 1,
-                        bA?.barValue ?? bA?.numericValue ?? 1,
-                        bB?.barValue ?? bB?.numericValue ?? 1
-                      );
-                      const pctA = bA
-                        ? Math.min(100, Math.max(8, Math.round(((bA.barValue ?? bA.numericValue) / sharedCeiling) * 100)))
-                        : 0;
-                      const pctB = bB
-                        ? Math.min(100, Math.max(8, Math.round(((bB.barValue ?? bB.numericValue) / sharedCeiling) * 100)))
-                        : 0;
-                      const rowLabel =
-                        bA && bB && bA.label !== bB.label ? `${bA.label} / ${bB.label}` : bA?.label ?? bB?.label ?? "";
-                      const isActive = Boolean(bA && stageFocus?.metricId === `bar:${bA.id}`);
+                <div className="ac-section-stack">
+                  {pairedQuantBars.map(({ bA, bB, diff }, idx) => {
+                    const sharedCeiling = Math.max(
+                      bA?.ceiling ?? 1,
+                      bB?.ceiling ?? 1,
+                      bA?.barValue ?? bA?.numericValue ?? 1,
+                      bB?.barValue ?? bB?.numericValue ?? 1
+                    );
+                    const pctA = bA
+                      ? Math.min(100, Math.max(8, Math.round(((bA.barValue ?? bA.numericValue) / sharedCeiling) * 100)))
+                      : 0;
+                    const pctB = bB
+                      ? Math.min(100, Math.max(8, Math.round(((bB.barValue ?? bB.numericValue) / sharedCeiling) * 100)))
+                      : 0;
+                    const rowLabel =
+                      bA && bB && bA.label !== bB.label ? `${bA.label} / ${bB.label}` : bA?.label ?? bB?.label ?? "";
+                    const isActive = Boolean(bA && stageFocus?.metricId === `bar:${bA.slotKey}`);
 
-                      return (
-                        <div
-                          key={idx}
-                          role="button"
-                          tabIndex={0}
-                          className={`ac-spec-group is-interactive ${isActive ? "is-focused" : ""}`}
-                          onClick={() => bA && handleToggleBarFocus(bA, bB)}
-                          onKeyDown={(e) => {
-                            if ((e.key === "Enter" || e.key === " ") && bA) {
-                              e.preventDefault();
-                              handleToggleBarFocus(bA, bB);
-                            }
-                          }}
-                          aria-pressed={isActive}
-                          data-testid={`quant-bar-card-${idx}`}
-                          data-active={isActive ? "true" : "false"}
-                        >
-                          <div className="ac-callout-kicker-row">
-                            <h3 className="ac-row-label">{rowLabel}</h3>
-                            {isActive && <span className="ac-3d-badge">3D 기준</span>}
+                    return (
+                      <div
+                        key={bA?.slotKey ?? bB?.slotKey ?? idx}
+                        role="button"
+                        tabIndex={0}
+                        className={`ac-spec-group is-interactive ${isActive ? "is-focused" : ""}`}
+                        onClick={() => bA && handleToggleBarFocus(bA, bB)}
+                        onKeyDown={(e) => {
+                          if ((e.key === "Enter" || e.key === " ") && bA) {
+                            e.preventDefault();
+                            handleToggleBarFocus(bA, bB);
+                          }
+                        }}
+                        aria-pressed={isActive}
+                        data-testid={`quant-bar-card-${idx}`}
+                        data-active={isActive ? "true" : "false"}
+                      >
+                        <div className="ac-callout-kicker-row">
+                          <h3 className="ac-row-label">{rowLabel}</h3>
+                          {isActive && <span className="ac-3d-badge">3D 기준</span>}
+                        </div>
+                        <div className="ac-grid is-2col">
+                          <div className="ac-bench-col">
+                            {bA && (
+                              <>
+                                <div className="ac-bench-head tabular">
+                                  <span className={`ac-bench-score ${sideToneClass("a", diff)}`}>
+                                    {bA.displayValue}
+                                  </span>
+                                  {renderDeltaBadge("a", diff)}
+                                </div>
+                                <div className="ac-bar-track">
+                                  <div className={`ac-bar-fill ${barToneClass("a", diff)}`} style={{ width: `${pctA}%` }} />
+                                </div>
+                                <span className="ac-bench-src">{bA.source}</span>
+                              </>
+                            )}
                           </div>
-                          <div className="ac-grid is-2col">
-                            <div className="ac-bench-col">
-                              {bA && (
-                                <>
-                                  <div className="ac-bench-head tabular">
-                                    <span className={`ac-bench-score ${diff?.aBetter ? "is-winner" : ""}`}>
-                                      {bA.displayValue}
-                                    </span>
-                                    {renderDeltaBadge("a", diff)}
-                                  </div>
-                                  <div className="ac-bar-track">
-                                    <div className={`ac-bar-fill ${barToneClass("a", diff)}`} style={{ width: `${pctA}%` }} />
-                                  </div>
-                                  <span className="ac-bench-src">{bA.source}</span>
-                                </>
-                              )}
-                            </div>
-                            <div className="ac-bench-col">
-                              {bB && (
-                                <>
-                                  <div className="ac-bench-head tabular">
-                                    <span className={`ac-bench-score ${diff?.bBetter ? "is-winner" : ""}`}>
-                                      {bB.displayValue}
-                                    </span>
-                                    {renderDeltaBadge("b", diff)}
-                                  </div>
-                                  <div className="ac-bar-track">
-                                    <div className={`ac-bar-fill ${barToneClass("b", diff)}`} style={{ width: `${pctB}%` }} />
-                                  </div>
-                                  <span className="ac-bench-src">{bB.source}</span>
-                                </>
-                              )}
-                            </div>
+                          <div className="ac-bench-col">
+                            {bB && (
+                              <>
+                                <div className="ac-bench-head tabular">
+                                  <span className={`ac-bench-score ${sideToneClass("b", diff)}`}>
+                                    {bB.displayValue}
+                                  </span>
+                                  {renderDeltaBadge("b", diff)}
+                                </div>
+                                <div className="ac-bar-track">
+                                  <div className={`ac-bar-fill ${barToneClass("b", diff)}`} style={{ width: `${pctB}%` }} />
+                                </div>
+                                <span className="ac-bench-src">{bB.source}</span>
+                              </>
+                            )}
                           </div>
                         </div>
-                      );
-                    })}
-                  </div>
-                )
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </section>
 
             {/* ============================================================
-                F. DOMAIN-ADAPTIVE SPEC GROUPS (3~4 CLEAN SECTIONS)
+                E. DOMAIN-FIXED SPEC GROUPS (ZERO BLANK CELLS)
                ============================================================ */}
             {pairedSpecGroups.map(({ title, groupA, groupB }, gIdx) => (
               <section key={`${title}-${gIdx}`} className="ac-section" aria-labelledby={`sec-spec-${gIdx}`}>
@@ -1483,7 +1473,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                             <div className="ac-spec-val">
                               {rA && (
                                 <>
-                                  <div className={`tabular ${diff?.aBetter ? "is-winner-inline" : ""}`}>{rA.value}</div>
+                                  <div className={`tabular ${diff ? sideToneClass("a", diff) : ""}`}>{rA.value}</div>
                                   <div className="ac-delta-strip">{renderDeltaBadge("a", diff)}</div>
                                   {rA.sub && <p className="ac-spec-sub">{rA.sub}</p>}
                                 </>
@@ -1492,7 +1482,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                             <div className="ac-spec-val">
                               {rB && (
                                 <>
-                                  <div className={`tabular ${diff?.bBetter ? "is-winner-inline" : ""}`}>{rB.value}</div>
+                                  <div className={`tabular ${diff ? sideToneClass("b", diff) : ""}`}>{rB.value}</div>
                                   <div className="ac-delta-strip">{renderDeltaBadge("b", diff)}</div>
                                   {rB.sub && <p className="ac-spec-sub">{rB.sub}</p>}
                                 </>
@@ -1508,7 +1498,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
             ))}
 
             {/* ============================================================
-                G. HARDWARE & REFURB INSPECTION CHECKPOINTS (3 ITEMS)
+                F. HARDWARE & REFURB INSPECTION CHECKPOINTS (3 ITEMS)
                ============================================================ */}
             <section className="ac-section" aria-labelledby="sec-inspect" data-testid="refurb-inspection">
               <h2 id="sec-inspect" className="ac-section-title">
@@ -1564,7 +1554,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
             </section>
 
             {/* ============================================================
-                H. FOOTER LINKS (DANAWA + KREAM, HIDDEN IN /embed)
+                G. FOOTER LINKS (DANAWA + KREAM, HIDDEN IN /embed)
                ============================================================ */}
             {!embedMode && (
               <footer className="ac-footer" data-testid="ac-footer">
@@ -1632,7 +1622,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
       data-mode={isCompare ? "compare" : "solo"}
       data-testid="ac-compare-sheet"
     >
-      {/* VIEWPORT-TOP 2px APPLE BLUE PROGRESS BAR (position: sticky, zero position: fixed) */}
+      {/* VIEWPORT-TOP 2px APPLE BLUE PROGRESS BAR */}
       {loading && (
         <div className="ac-top-progress" role="progressbar" aria-label="스펙 검색 진행 중" data-testid="top-progress-bar" />
       )}
@@ -1683,15 +1673,40 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
               <span className="ac-kream-switch-label">KREAM 탑재 뷰</span>
             </button>
           </div>
-          {loading && <div className="ac-loading-line" role="progressbar" aria-label="기기 정보 조회 중" />}
         </header>
+      )}
+
+      {/* 1b. ZERO-FLOW STICKY COMPARE BAR — ONLY VISIBLE AFTER MAIN COMPARE HEADER SCROLLS OUT OF VIEW */}
+      {isCompare && universalA && universalB && viewA && viewB && !kreamPreview && (
+        <div className={`ac-sticky-anchor ${showStickyCompare ? "is-visible" : ""}`} aria-hidden={!showStickyCompare}>
+          <div
+            className="ac-sticky-bar"
+            style={{
+              WebkitBackdropFilter: "saturate(180%) blur(16px)",
+              backdropFilter: "saturate(180%) blur(16px)",
+            }}
+            data-testid="ac-sticky-bar"
+          >
+            <div className="ac-container">
+              <div className="ac-grid is-2col">
+                <div className="ac-sticky-col">
+                  <span className="ac-sticky-title">{universalA.shortName}</span>
+                  <span className="ac-sticky-trim tabular">{viewA.trim.label}</span>
+                </div>
+                <div className="ac-sticky-col">
+                  <span className="ac-sticky-title">{universalB.shortName}</span>
+                  <span className="ac-sticky-trim tabular">{viewB.trim.label}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* 2. MAIN SHEET — EITHER DIRECT APPLE SHEET OR KREAM DETAIL TAB EMBED PREVIEW */}
       {kreamPreview && !embedMode && universalA ? (
         <main className="kr-preview-shell" data-testid="kream-preview-frame">
           <div className="kr-preview-wrap">
-            {/* Minimal KREAM Tech Product Detail Chrome */}
             <div className="kr-chrome-bar">
               <div className="kr-chrome-left">
                 <span className="kr-logo">KREAM</span>
@@ -1711,7 +1726,6 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
               </div>
             </div>
 
-            {/* KREAM Product Top Info Strip (Zero fabricated prices!) */}
             <div id="sec-kream-price" className="kr-product-head">
               <div className="kr-product-meta">
                 <span className="kr-brand-link">{universalA.brand}</span>
@@ -1740,7 +1754,6 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
               </div>
             </div>
 
-            {/* KREAM 4-Tab Bar */}
             <div className="kr-tab-bar" role="tablist" aria-label="KREAM 상품 상세 탭">
               {(
                 [
@@ -1765,7 +1778,6 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
               ))}
             </div>
 
-            {/* Embedded Live DELTA. Spec Sheet */}
             <div className="kr-embed-surface">
               <div className="kr-embed-inner">{renderSpecSheetBody()}</div>
               <div className="kr-embed-codebar tabular">

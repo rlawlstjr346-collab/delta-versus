@@ -12,7 +12,8 @@
   --accent-blue: #0071e3;
   --accent-link: #0066cc;
   --bar-loser: #c7c7cc;
-  --bar-tie: #86868b;
+  --bar-tie: #8e8e93;
+  --bar-track: #efeff4;
   --rule: #d2d2d7;
   --rule-soft: #e8e8ed;
   --sheet-width: 980px;
@@ -507,23 +508,38 @@ a {
 }
 
 /* ============================================================================
-   3. NATIVE IN-FLOW `position: sticky; top: 0` COMPARE BAR (z-index: 60)
+   3. ZERO-FLOW STICKY COMPARE BAR (`position: sticky; top: 0`, z-index: 65)
+   Hidden while the main compare header is visible; fades in cleanly once scrolled past.
    ============================================================================ */
-.ac-sticky-bar {
+.ac-sticky-anchor {
   position: sticky;
   top: 0;
-  z-index: 60;
+  z-index: 65;
+  height: 0;
+  overflow: visible;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 180ms var(--ease-ui);
+}
+
+.ac-sticky-anchor.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.ac-sticky-bar {
+  width: 100%;
   height: 52px;
-  margin-bottom: 10px;
-  background: rgba(255, 255, 255, 0.90);
-  -webkit-backdrop-filter: saturate(180%) blur(20px);
-  backdrop-filter: saturate(180%) blur(20px);
+  background: rgba(255, 255, 255, 0.96);
+  -webkit-backdrop-filter: saturate(180%) blur(16px);
+  backdrop-filter: saturate(180%) blur(16px);
   border-bottom: 1px solid var(--rule);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);
   display: flex;
   align-items: center;
 }
 
-.ac-sticky-bar > .ac-grid {
+.ac-sticky-bar > .ac-container {
   width: 100%;
 }
 
@@ -598,6 +614,11 @@ a {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+.ac-solo-title-col .ac-head-meta {
+  justify-content: flex-start;
+  gap: 10px;
 }
 
 .ac-solo-controls {
@@ -767,6 +788,28 @@ a {
   color: var(--ink-primary);
 }
 
+.ac-refresh-btn {
+  border: 1px solid var(--rule-soft);
+  background: var(--surface-gallery);
+  border-radius: 980px;
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  transition: border-color 150ms var(--ease-ui), color 150ms var(--ease-ui), background-color 150ms var(--ease-ui);
+}
+
+.ac-refresh-btn:hover {
+  background: var(--bg);
+  border-color: var(--accent-blue);
+  color: var(--accent-blue);
+}
+
 .ac-dot-inline {
   width: 7px;
   height: 7px;
@@ -855,6 +898,7 @@ a {
    ============================================================================ */
 .ac-stage-band {
   margin-bottom: 18px;
+  scroll-margin-top: 72px;
 }
 
 .ac-stage {
@@ -1090,12 +1134,14 @@ a {
   display: flex;
   flex-direction: column;
   row-gap: 18px;
+  scroll-margin-top: 72px;
 }
 
 .ac-section.ac-section-summary {
   border-top: 0;
   padding: 6px 0 26px;
   row-gap: 14px;
+  scroll-margin-top: 72px;
 }
 
 .ac-sticky-bar + .ac-section {
@@ -1207,6 +1253,15 @@ a {
   color: var(--accent-blue);
 }
 
+.ac-big-num.is-loser {
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+
+.ac-big-num.is-tie {
+  color: var(--ink-primary);
+}
+
 .ac-callout-sub {
   margin: 6px 0 0;
   font-size: 13px;
@@ -1269,6 +1324,19 @@ a {
   color: var(--ink-primary);
 }
 
+.ac-spec-val .is-winner {
+  color: var(--accent-blue);
+  font-weight: 600;
+}
+
+.ac-spec-val .is-loser {
+  color: var(--ink-muted);
+}
+
+.ac-spec-val .is-tie {
+  color: var(--ink-primary);
+}
+
 .ac-inspect-title {
   font-size: 15.5px;
   font-weight: 600;
@@ -1310,12 +1378,21 @@ a {
   color: var(--accent-blue);
 }
 
+.ac-bench-score.is-loser {
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+
+.ac-bench-score.is-tie {
+  color: var(--ink-primary);
+}
+
 .ac-bar-track {
   width: 100%;
   max-width: 360px;
   height: 6px;
   border-radius: 999px;
-  background: var(--rule-soft);
+  background: var(--bar-track);
   overflow: hidden;
 }
 
@@ -2111,7 +2188,8 @@ a {
 
   .ac-head-tag,
   .ac-inline-link,
-  .ac-close-compare-btn {
+  .ac-close-compare-btn,
+  .ac-refresh-btn {
     white-space: nowrap;
     font-size: 11.5px;
   }
@@ -2120,7 +2198,8 @@ a {
     gap: 6px;
   }
 
-  .ac-close-compare-btn {
+  .ac-close-compare-btn,
+  .ac-refresh-btn {
     height: 22px;
     padding: 0 7px;
   }

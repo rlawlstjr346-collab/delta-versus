@@ -1,16 +1,7 @@
-import {
-  buildInspectionPoints,
-  getCategoryBenchmarkCeilings,
-  isBrandCompatible,
-  MASTER_CATALOG,
-  type QueryGuardResult,
-} from "./catalog";
-import { extractBandwidthGbps, extractChargingWatts } from "./diff";
-import { buildSpace3DScene } from "./space3d";
+import { isBrandCompatible, type QueryGuardResult } from "./catalog";
 import type {
   DeviceCategory,
   DeviceSpec,
-  DeviceTrim,
   InspectionPoint,
   MetricFocusRef,
   QuantMeta,
@@ -20,7 +11,6 @@ import type {
   UniversalQuantBar,
   UniversalSpace3D,
   UniversalSpaceAxis,
-  UniversalSpacePeer,
   UniversalSpecGroup,
   UniversalSpecRow,
   UniversalTrimOption,
@@ -44,552 +34,1809 @@ const VALID_DOMAINS = new Set<TechDomain>([
   "other",
 ]);
 
-export function slugifyTech(input: string): string {
-  return input
-    .toLowerCase()
-    .replace(/[^a-z0-9가-힣]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 80) || "device";
-}
+export type DomainSlotFamily =
+  | "computing_portable"
+  | "desktop"
+  | "phone_tablet"
+  | "camera"
+  | "audio"
+  | "monitor"
+  | "wearable"
+  | "console_umpc"
+  | "gpu"
+  | "cpu";
 
-function fmtNum(n: number): string {
-  return Math.round(n).toLocaleString("ko-KR");
-}
-
-function fmtWeight(g: number): string {
-  return g >= 1000 ? `${(g / 1000).toFixed(2).replace(/\.?0+$/, "")} kg` : `${Math.round(g)} g`;
-}
-
-function fmtStorage(gb: number | null): string {
-  if (!gb) return "";
-  return gb >= 1024 ? `${(gb / 1024).toFixed(1).replace(/\.0$/, "")}TB` : `${gb}GB`;
-}
-
-function calibratedGpu(trim: DeviceTrim, category: DeviceCategory): number {
-  if ((category === "mac" || category === "laptop") && trim.benchmarks.gpuMetricKind === "metal") {
-    return Math.round(trim.benchmarks.gpu3dMarkOrMetal / 4.8);
+export function getSlotFamilyForDomain(domain: TechDomain): DomainSlotFamily {
+  switch (domain) {
+    case "mac":
+    case "laptop":
+    case "other":
+      return "computing_portable";
+    case "desktop":
+      return "desktop";
+    case "phone":
+    case "tablet":
+      return "phone_tablet";
+    case "camera":
+      return "camera";
+    case "audio":
+      return "audio";
+    case "monitor":
+      return "monitor";
+    case "wearable":
+      return "wearable";
+    case "console":
+    case "umpc":
+      return "console_umpc";
+    case "gpu":
+      return "gpu";
+    case "cpu":
+      return "cpu";
   }
-  return trim.benchmarks.gpu3dMarkOrMetal;
 }
 
-function fmtMultiLabel(device: DeviceSpec, trim: DeviceTrim): string {
-  if (device.category === "gpu") return "Geekbench 6 OpenCL 연산";
-  return trim.benchmarks.multiMetricKind === "cb_r23_multi"
-    ? "Cinebench R23 멀티코어"
-    : "Geekbench 6 멀티코어";
+export interface FixedHeroSlotDef {
+  slotKey: string;
+  label: string;
+  unit: string;
+  higherIsBetter: boolean;
+  defaultSubLabel: string;
+  suffix?: string;
+  spaceBeforeUnit?: boolean;
+  focus3d: MetricFocusRef;
+  fallbackValue: number;
+  aliases: string[];
+  /** Rejects raw text containing forbidden units (e.g. hours in Wh slot) */
+  forbiddenTextRe?: RegExp;
+  normalizeNumeric?: (val: number, rawText?: string) => number;
 }
 
-function fmtGpuLabel(trim: DeviceTrim): string {
-  return trim.benchmarks.gpuMetricKind === "metal"
-    ? "Geekbench 6 Metal 그래픽"
-    : "3DMark Time Spy 그래픽";
+export interface FixedBarSlotDef {
+  slotKey: string;
+  label: string;
+  unit: string;
+  ceiling: number;
+  higherIsBetter: boolean;
+  defaultSource: string;
+  focus3d: MetricFocusRef;
+  fallbackValue: number;
+  aliases: string[];
+  forbiddenTextRe?: RegExp;
 }
 
-function fmtRamLine(device: DeviceSpec, trim: DeviceTrim): { main: string; sub: string } {
-  const { slotType, standard, maxRamGb } = device.ramSpec;
-  const storageSuffix = trim.storageGb ? ` · SSD ${fmtStorage(trim.storageGb)}` : "";
-  if (slotType === "sodimm_2slot") {
-    return {
-      main: `${trim.ramGb}GB ${standard}${storageSuffix}`,
-      sub: `SODIMM 2슬롯 — 최대 ${maxRamGb}GB 자가 증설 가능`,
-    };
-  }
-  if (slotType === "sodimm_1slot") {
-    return {
-      main: `${trim.ramGb}GB ${standard}${storageSuffix}`,
-      sub: `SODIMM 1슬롯 — 최대 ${maxRamGb}GB 자가 증설 가능`,
-    };
-  }
-  if (slotType === "vram_dedicated") {
-    return {
-      main: `${trim.ramGb}GB 전용 VRAM`,
-      sub: `${standard} · 보드 고정`,
-    };
-  }
-  if (slotType === "soldered_unified") {
-    return {
-      main: `${trim.ramGb}GB ${standard}${storageSuffix}`,
-      sub: "온보드 통합 메모리 — 출고 후 증설 불가",
-    };
-  }
-  return {
-    main: `${trim.ramGb}GB ${standard}${storageSuffix}`,
-    sub: "온보드 고정 메모리 — 출고 후 증설 불가",
-  };
+export interface FixedSpecRowDef {
+  key: string;
+  label: string;
+  aliases: string[];
 }
 
-function fmtPanelGamut(device: DeviceSpec): string {
-  const d = device.display;
-  if (!d.panelType) return "외장 디스플레이 규격에 따름";
-  const parts = [d.panelType, d.refreshHz ? `${d.refreshHz}Hz` : null];
-  if (d.panelType === "Mini-LED") parts.push("P3 광색역 · 10억 색상");
-  else if (d.panelType === "OLED") parts.push("DCI-P3 100% 광색역");
-  else if (device.brand === "Apple") parts.push("P3 광색역 · True Tone");
-  else if (/p14s|p16v|x1-carbon|gram|zenbook|zephyrus/i.test(device.slug)) {
-    parts.push("sRGB 100% (상위 옵션 DCI-P3)");
-  } else {
-    parts.push("sRGB 표준 색역 (패널 옵션별 상이)");
-  }
-  return parts.filter(Boolean).join(" · ");
+export interface FixedSpecGroupDef {
+  id: string;
+  title: string;
+  rows: FixedSpecRowDef[];
 }
 
-function fmtPorts(device: DeviceSpec): string {
-  if (device.portsSummary) return device.portsSummary;
-  const slug = device.slug;
-  if (device.category === "gpu") {
-    return /rtx-50/i.test(slug)
-      ? "PCIe 5.0 ×16 · DisplayPort 2.1b × 3 · HDMI 2.1b"
-      : "PCIe 4.0 ×16 · DisplayPort 1.4a × 3 · HDMI 2.1a";
-  }
-  if (device.category === "phone") {
-    if (/iphone-1[234]/i.test(slug)) return "Lightning 단자 · MagSafe 무선 충전 · 5G";
-    if (/iphone-1[56]-pro/i.test(slug)) return "USB-C (USB 3 최대 10Gb/s) · MagSafe · Wi-Fi 6E/7";
-    if (/iphone-1[56]/i.test(slug)) return "USB-C (USB 2) · MagSafe · 5G";
-    return "USB-C (USB 3.2 Gen 1) · DeX 출력 · 5G / Wi-Fi 6E~7";
-  }
-  if (device.category === "tablet") {
-    if (/ipad-pro/i.test(slug)) return "Thunderbolt / USB 4 · 스마트 커넥터 · Wi-Fi 6E";
-    if (/ipad/i.test(slug)) return "USB-C (최대 10Gb/s) · 자석 펜슬 부착";
-    return "USB-C (DisplayPort 출력) · microSD 슬롯 · POGO 핀";
-  }
-  if (device.category === "umpc") {
-    if (/ally-x|legion-go|claw/i.test(slug)) return "USB4 / Thunderbolt 4 × 2 · microSD · 3.5mm 오디오";
-    return "USB-C (DP Alt Mode) · microSD 슬롯 · 3.5mm 오디오";
-  }
-  return "Thunderbolt 4 / USB4 × 2 · USB-A · HDMI 2.1 · 3.5mm 오디오";
+export interface DomainSlotTemplate {
+  family: DomainSlotFamily;
+  heroSlots: [FixedHeroSlotDef, FixedHeroSlotDef, FixedHeroSlotDef, FixedHeroSlotDef];
+  barSlots: [FixedBarSlotDef, FixedBarSlotDef, FixedBarSlotDef];
+  primaryModeLabel: string;
+  primaryAxes: [UniversalSpaceAxis, UniversalSpaceAxis, UniversalSpaceAxis];
+  primarySlotKeys: [string, string, string];
+  primaryBounds: [[number, number], [number, number], [number, number]];
+  secondaryModeLabel?: string;
+  secondaryAxes?: [UniversalSpaceAxis, UniversalSpaceAxis, UniversalSpaceAxis];
+  secondarySlotKeys?: [string, string, string];
+  secondaryBounds?: [[number, number], [number, number], [number, number]];
+  specGroups: FixedSpecGroupDef[];
 }
 
-function discoverCatalogRelatedModels(device: DeviceSpec): string[] {
-  const familyTokens = device.canonicalName
-    .toLowerCase()
-    .replace(/\([^)]*\)/g, "")
-    .split(/\s+/)
-    .filter((w) => w.length >= 2 && !["apple", "samsung", "lenovo", "nvidia", "geforce"].includes(w));
-  const head = familyTokens.slice(0, 2).join(" ");
-
-  const siblings = MASTER_CATALOG.filter((d) => {
-    if (d.slug === device.slug) return false;
-    if (d.category !== device.category) return false;
-    if (d.brand === device.brand && head && d.canonicalName.toLowerCase().includes(head)) return true;
-    return false;
-  })
-    .sort((a, b) => b.releaseYear - a.releaseYear)
-    .slice(0, 4)
-    .map((d) => d.canonicalName);
-
-  if (siblings.length >= 2) return siblings;
-
-  const sameBrand = MASTER_CATALOG.filter(
-    (d) => d.slug !== device.slug && d.category === device.category && d.brand === device.brand
-  )
-    .sort((a, b) => b.releaseYear - a.releaseYear)
-    .slice(0, 4)
-    .map((d) => d.canonicalName);
-
-  return Array.from(new Set([...siblings, ...sameBrand])).slice(0, 4);
+function normalizeKg(val: number, rawText?: string): number {
+  if (rawText && /\b\d+(?:\.\d+)?\s*g\b/i.test(rawText) && !/kg/i.test(rawText) && val > 20) {
+    return Math.round((val / 1000) * 100) / 100;
+  }
+  if (val > 25) return Math.round((val / 1000) * 100) / 100;
+  return Math.round(val * 100) / 100;
 }
 
-function buildHeroMetricsFromLegacy(device: DeviceSpec, trim: DeviceTrim): UniversalHeroMetric[] {
-  const canUseMobility =
-    device.display.brightnessNits !== null &&
-    device.battery.capacityWhOrMah !== null &&
-    device.battery.unit !== "W" &&
-    device.weightGrams > 0;
+function normalizeGrams(val: number, rawText?: string): number {
+  if (rawText && /kg/i.test(rawText) && val < 20) {
+    return Math.round(val * 1000);
+  }
+  if (val > 0 && val < 5) return Math.round(val * 1000);
+  return Math.round(val);
+}
 
-  const multiLabel = fmtMultiLabel(device, trim);
-  const m1: UniversalHeroMetric = {
-    id: "primary-perf",
-    label: multiLabel,
-    displayValue: fmtNum(trim.benchmarks.cbR23MultiOrGb6Multi),
-    subLabel: multiLabel,
-    quant: {
-      numericValue: trim.benchmarks.cbR23MultiOrGb6Multi,
-      unit: "",
-      higherIsBetter: true,
-    },
-    focus3d: { mode: "performance", axisIndex: 1 },
-  };
-
-  let m2: UniversalHeroMetric;
-  if (device.category === "gpu") {
-    m2 = {
-      id: "secondary-perf",
-      label: "그래픽 (3DMark Time Spy)",
-      displayValue: fmtNum(trim.benchmarks.gpu3dMarkOrMetal),
-      subLabel: "3DMark Time Spy Graphics 기준",
-      quant: { numericValue: trim.benchmarks.gpu3dMarkOrMetal, unit: "", higherIsBetter: true },
-      focus3d: { mode: "performance", axisIndex: 2 },
-    };
-  } else if (!device.display.sizeInch || !device.display.panelType) {
-    m2 = {
-      id: "secondary-perf",
-      label: "디스플레이 출력",
-      displayValue: "외장 출력",
-      subLabel: "본체 내장 화면 없음 · 외장 모니터 연결",
-      quant: { numericValue: null, unit: "nits", higherIsBetter: true },
-      focus3d: { mode: "performance", axisIndex: 2 },
-    };
-  } else {
-    const subParts = [
-      `${device.display.sizeInch.toFixed(1)}형 ${device.display.panelType}`,
-      device.display.refreshHz ? `${device.display.refreshHz}Hz` : null,
-    ].filter(Boolean);
-    m2 = {
-      id: "secondary-perf",
-      label: "최대 화면 밝기",
-      displayValue: device.display.brightnessNits
-        ? `${fmtNum(device.display.brightnessNits)} nits`
-        : `${device.display.sizeInch.toFixed(1)}형`,
-      subLabel: subParts.join(" · "),
-      quant: {
-        numericValue: device.display.brightnessNits,
+export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate> = {
+  computing_portable: {
+    family: "computing_portable",
+    heroSlots: [
+      {
+        slotKey: "multi_score",
+        label: "멀티코어 성능",
+        unit: "pts",
+        higherIsBetter: true,
+        defaultSubLabel: "Cinebench R23 멀티코어",
+        focus3d: { mode: "performance", axisIndex: 1 },
+        fallbackValue: 11000,
+        aliases: ["cb_r23_multi", "multi", "cinebench", "멀티코어", "멀티"],
+      },
+      {
+        slotKey: "brightness_nits",
+        label: "최대 화면 밝기",
         unit: "nits",
         higherIsBetter: true,
+        defaultSubLabel: "공식 디스플레이 밝기",
         spaceBeforeUnit: true,
+        focus3d: { mode: "mobility", axisIndex: 0 },
+        fallbackValue: 400,
+        aliases: ["brightness", "nits", "밝기", "니트"],
+        forbiddenTextRe: /코어|core|gpu|ssd|mb\/s/i,
       },
-      focus3d: canUseMobility
-        ? { mode: "mobility", axisIndex: 0 }
-        : { mode: "performance", axisIndex: 1, dynamicY: true },
-    };
-  }
-
-  let m3: UniversalHeroMetric;
-  if (device.category === "gpu") {
-    const tdp = device.battery.capacityWhOrMah;
-    m3 = {
-      id: "weight-or-power",
-      label: "정격 소비전력 (TDP)",
-      displayValue: tdp ? `${tdp} W` : "—",
-      subLabel: device.battery.chargingSpec,
-      quant: {
-        numericValue: tdp,
-        unit: "W",
+      {
+        slotKey: "weight_kg",
+        label: "본체 무게",
+        unit: "kg",
         higherIsBetter: false,
-        suffix: "저전력",
-      },
-      focus3d: { mode: "performance", axisIndex: 1, dynamicY: true },
-    };
-  } else {
-    m3 = {
-      id: "weight-or-power",
-      label: "무게",
-      displayValue: fmtWeight(device.weightGrams),
-      subLabel: device.category === "phone" || device.category === "tablet" ? "본체 실측 무게" : "본체 기준 무게",
-      quant: {
-        numericValue: device.weightGrams,
-        unit: "g",
-        higherIsBetter: false,
+        defaultSubLabel: "본체 기준 무게",
         suffix: "가벼움",
-      },
-      focus3d: canUseMobility
-        ? { mode: "mobility", axisIndex: 2 }
-        : { mode: "performance", axisIndex: 1, dynamicY: true },
-    };
-  }
-
-  let m4: UniversalHeroMetric;
-  if (device.category === "gpu") {
-    m4 = {
-      id: "capacity",
-      label: "전용 VRAM 용량",
-      displayValue: `${trim.ramGb} GB`,
-      subLabel: `${device.ramSpec.standard} 그래픽 메모리`,
-      quant: {
-        numericValue: trim.ramGb,
-        unit: "GB",
-        higherIsBetter: true,
-        suffix: "용량",
-        useMultiplierOnExactMultiple: true,
-      },
-      focus3d: { mode: "performance", axisIndex: 0 },
-    };
-  } else if (!device.battery.capacityWhOrMah) {
-    m4 = {
-      id: "capacity",
-      label: "전원 및 충전",
-      displayValue: "AC 전원",
-      subLabel: device.battery.chargingSpec,
-      quant: { numericValue: null, unit: "W", higherIsBetter: true },
-      focus3d: { mode: "performance", axisIndex: 1 },
-    };
-  } else {
-    const unit = device.battery.unit;
-    const numStr = unit === "mAh" ? fmtNum(device.battery.capacityWhOrMah) : String(device.battery.capacityWhOrMah);
-    m4 = {
-      id: "capacity",
-      label: unit === "W" ? "최대 소비전력" : "배터리 정격 용량",
-      displayValue: `${numStr} ${unit}`,
-      subLabel: device.battery.chargingSpec,
-      quant: {
-        numericValue: device.battery.capacityWhOrMah,
-        unit,
-        higherIsBetter: unit !== "W",
         spaceBeforeUnit: true,
+        focus3d: { mode: "mobility", axisIndex: 2 },
+        fallbackValue: 1.5,
+        aliases: ["weight", "weight_g", "무게", "질량"],
+        normalizeNumeric: normalizeKg,
       },
-      focus3d: canUseMobility
-        ? { mode: "mobility", axisIndex: 1 }
-        : { mode: "performance", axisIndex: 1, dynamicY: true },
-    };
-  }
-
-  return [m1, m2, m3, m4];
-}
-
-function buildQuantBarsFromLegacy(device: DeviceSpec, trim: DeviceTrim): UniversalQuantBar[] {
-  const ceil = getCategoryBenchmarkCeilings(device.category);
-  const bars: UniversalQuantBar[] = [];
-  if (trim.benchmarks.gb6Single > 0) {
-    bars.push({
-      id: "single",
-      label: "싱글코어 (Geekbench 6)",
-      displayValue: fmtNum(trim.benchmarks.gb6Single),
-      numericValue: trim.benchmarks.gb6Single,
-      barValue: trim.benchmarks.gb6Single,
-      unit: "pts",
-      ceiling: Math.max(ceil.single, trim.benchmarks.gb6Single),
-      higherIsBetter: true,
-      source: device.sources[0] ?? "Geekbench 6 DB",
-      focus3d: { mode: "performance", axisIndex: 0 },
-    });
-  }
-  bars.push({
-    id: "multi",
-    label: fmtMultiLabel(device, trim),
-    displayValue: fmtNum(trim.benchmarks.cbR23MultiOrGb6Multi),
-    numericValue: trim.benchmarks.cbR23MultiOrGb6Multi,
-    barValue: trim.benchmarks.cbR23MultiOrGb6Multi,
-    unit: "pts",
-    ceiling: Math.max(ceil.multi, trim.benchmarks.cbR23MultiOrGb6Multi),
-    higherIsBetter: true,
-    source: fmtMultiLabel(device, trim),
-    focus3d: { mode: "performance", axisIndex: 1 },
-  });
-  const gpuCal = calibratedGpu(trim, device.category);
-  bars.push({
-    id: "gpu",
-    label: fmtGpuLabel(trim),
-    displayValue: fmtNum(trim.benchmarks.gpu3dMarkOrMetal),
-    numericValue: trim.benchmarks.gpu3dMarkOrMetal,
-    barValue: gpuCal,
-    unit: "pts",
-    ceiling: Math.max(ceil.gpuCalibrated, gpuCal),
-    higherIsBetter: true,
-    source: fmtGpuLabel(trim),
-    focus3d: { mode: "performance", axisIndex: 2 },
-  });
-  return bars;
-}
-
-function buildSpecGroupsFromLegacy(device: DeviceSpec, trim: DeviceTrim): UniversalSpecGroup[] {
-  const ram = fmtRamLine(device, trim);
-  const bw = extractBandwidthGbps(device.ramSpec.standard);
-  const chargeW = extractChargingWatts(device.battery.chargingSpec);
-
-  return [
-    {
-      id: "chip",
-      title: "칩 및 메모리",
-      rows: [
-        { key: "cpu", label: "프로세서", value: trim.cpu },
-        { key: "gpu", label: "그래픽", value: trim.gpu },
-        {
-          key: "ram",
-          label: "메모리 및 확장성",
-          value: ram.main,
-          sub: ram.sub,
-          quant: {
-            numericValue: trim.ramGb,
-            unit: "GB",
-            higherIsBetter: true,
-            suffix: "용량",
-            useMultiplierOnExactMultiple: true,
-          },
-        },
-        ...(bw
-          ? [
-              {
-                key: "bandwidth",
-                label: "메모리 대역폭",
-                value: `${bw} GB/s`,
-                quant: { numericValue: bw, unit: "GB/s", higherIsBetter: true },
-              },
-            ]
-          : []),
-      ],
-    },
-    {
-      id: "display",
-      title: "디스플레이",
-      rows: [
-        {
-          key: "screen",
-          label: "화면 크기 및 해상도",
-          value: device.display.sizeInch
-            ? `${device.display.sizeInch.toFixed(1)}형 · ${device.display.resolution ?? ""}`
-            : "외장 모니터 연결 (내장 디스플레이 없음)",
-          quant: device.display.sizeInch
-            ? { numericValue: device.display.sizeInch, unit: "형", higherIsBetter: true, tolerance: 0.05 }
-            : undefined,
-        },
-        {
-          key: "panel",
-          label: "패널 · 주사율 · 색역",
-          value: fmtPanelGamut(device),
-          quant: device.display.refreshHz
-            ? {
-                numericValue: device.display.refreshHz,
-                unit: "Hz",
-                higherIsBetter: true,
-                suffix: "주사율",
-                useMultiplierOnExactMultiple: true,
-              }
-            : undefined,
-        },
-      ],
-    },
-    {
-      id: "battery",
-      title: "배터리 및 연결",
-      rows: [
-        {
-          key: "charging",
-          label: "충전 규격 및 어댑터",
-          value: device.battery.chargingSpec,
-          quant: chargeW ? { numericValue: chargeW, unit: "W", higherIsBetter: true } : undefined,
-        },
-        {
-          key: "ports",
-          label: "주요 포트 구성",
-          value: fmtPorts(device),
-        },
-      ],
-    },
-  ];
-}
-
-function buildSpace3DFromLegacy(device: DeviceSpec, trim: DeviceTrim): UniversalSpace3D {
-  const perfScene = buildSpace3DScene(device, trim.id, null, null, "performance");
-  const mobScene = perfScene.canUseMobilityMode
-    ? buildSpace3DScene(device, trim.id, null, null, "mobility")
-    : null;
-
-  const primaryNode = perfScene.nodes.find((n) => n.role === "primary")!;
-  const mobPrimary = mobScene?.nodes.find((n) => n.role === "primary") ?? null;
-  const mobBySlug = new Map(mobScene?.nodes.map((n) => [n.slug, n]) ?? []);
-
-  const peers: UniversalSpacePeer[] = perfScene.nodes
-    .filter((n) => n.role === "peer")
-    .map((p) => {
-      const m = mobBySlug.get(p.slug);
-      return {
-        slug: p.slug,
-        canonicalName: p.canonicalName,
-        shortName: p.shortName,
-        trimLabel: p.trimLabel,
-        x: p.rawX,
-        y: p.rawY,
-        z: p.rawZ,
-        mx: m?.rawX,
-        my: m?.rawY,
-        mz: m?.rawZ,
-      };
-    });
-
-  return {
+      {
+        slotKey: "battery_wh",
+        label: "배터리 정격 용량",
+        unit: "Wh",
+        higherIsBetter: true,
+        defaultSubLabel: "리튬 폴리머 내장 배터리",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "mobility", axisIndex: 1 },
+        fallbackValue: 58,
+        aliases: ["battery", "wh", "배터리", "용량"],
+        forbiddenTextRe: /시간|hours?|hr\b/i,
+      },
+    ],
+    barSlots: [
+      {
+        slotKey: "gb6_single",
+        label: "싱글코어 (Geekbench 6)",
+        unit: "pts",
+        ceiling: 4500,
+        higherIsBetter: true,
+        defaultSource: "Geekbench 6 DB",
+        focus3d: { mode: "performance", axisIndex: 0 },
+        fallbackValue: 2400,
+        aliases: ["single", "single_score", "싱글코어", "싱글"],
+        forbiddenTextRe: /ssd|mb\/s|gb\/s/i,
+      },
+      {
+        slotKey: "cb_r23_multi",
+        label: "멀티코어 (Cinebench R23)",
+        unit: "pts",
+        ceiling: 32000,
+        higherIsBetter: true,
+        defaultSource: "Cinebench R23",
+        focus3d: { mode: "performance", axisIndex: 1 },
+        fallbackValue: 11000,
+        aliases: ["multi_score", "multi", "멀티코어", "멀티"],
+        forbiddenTextRe: /ssd|mb\/s|3dmark/i,
+      },
+      {
+        slotKey: "gpu_compute",
+        label: "그래픽 성능 (Geekbench 6 Metal / OpenCL)",
+        unit: "pts",
+        ceiling: 160000,
+        higherIsBetter: true,
+        defaultSource: "Geekbench 6 GPU",
+        focus3d: { mode: "performance", axisIndex: 2 },
+        fallbackValue: 38000,
+        aliases: ["gpu", "metal", "opencl", "그래픽"],
+        forbiddenTextRe: /ssd|nvme|mb\/s|읽기|쓰기/i,
+      },
+    ],
     primaryModeLabel: "성능 3D",
     primaryAxes: [
-      { label: perfScene.axes.xLabel, unit: perfScene.axes.xUnit, higherIsBetter: true },
-      { label: perfScene.axes.yLabel, unit: perfScene.axes.yUnit, higherIsBetter: true },
-      { label: perfScene.axes.zLabel, unit: perfScene.axes.zUnit, higherIsBetter: true },
+      { label: "싱글코어 (GB6)", unit: "pts", higherIsBetter: true },
+      { label: "멀티코어 (CB R23)", unit: "pts", higherIsBetter: true },
+      { label: "그래픽 연산 (GB6)", unit: "pts", higherIsBetter: true },
     ],
-    primaryCoords: [primaryNode.rawX, primaryNode.rawY, primaryNode.rawZ],
-    secondaryModeLabel: mobScene ? "휴대 · 화면 3D" : undefined,
-    secondaryAxes: mobScene
-      ? [
-          { label: mobScene.axes.xLabel, unit: mobScene.axes.xUnit, higherIsBetter: true },
-          { label: mobScene.axes.yLabel, unit: mobScene.axes.yUnit, higherIsBetter: true },
-          { label: mobScene.axes.zLabel, unit: mobScene.axes.zUnit, higherIsBetter: false },
-        ]
-      : undefined,
-    secondaryCoords: mobPrimary ? [mobPrimary.rawX, mobPrimary.rawY, mobPrimary.rawZ] : undefined,
-    peers,
+    primarySlotKeys: ["gb6_single", "cb_r23_multi", "gpu_compute"],
+    primaryBounds: [
+      [800, 4500],
+      [3000, 32000],
+      [6000, 160000],
+    ],
+    secondaryModeLabel: "휴대 · 화면 3D",
+    secondaryAxes: [
+      { label: "최대 화면 밝기", unit: "nits", higherIsBetter: true },
+      { label: "배터리 용량", unit: "Wh", higherIsBetter: true },
+      { label: "본체 무게", unit: "kg", higherIsBetter: false },
+    ],
+    secondarySlotKeys: ["brightness_nits", "battery_wh", "weight_kg"],
+    secondaryBounds: [
+      [220, 1600],
+      [35, 100],
+      [0.9, 2.8],
+    ],
+    specGroups: [
+      {
+        id: "chip",
+        title: "칩 및 메모리",
+        rows: [
+          { key: "processor", label: "프로세서", aliases: ["cpu", "프로세서", "칩셋", "칩"] },
+          { key: "graphics", label: "그래픽 (GPU)", aliases: ["gpu", "그래픽"] },
+          { key: "memory_storage", label: "메모리 및 저장장치", aliases: ["ram", "memory", "storage", "메모리", "저장"] },
+        ],
+      },
+      {
+        id: "display",
+        title: "디스플레이",
+        rows: [
+          { key: "display_panel", label: "화면 크기 · 해상도 · 패널", aliases: ["display", "screen", "해상도", "화면", "패널"] },
+          { key: "display_refresh", label: "주사율 · 색역", aliases: ["refresh", "gamut", "주사율", "색역"] },
+        ],
+      },
+      {
+        id: "battery",
+        title: "배터리 및 연결",
+        rows: [
+          { key: "charging_power", label: "충전 규격 및 어댑터", aliases: ["charging", "battery", "충전", "어댑터"] },
+          { key: "ports_wireless", label: "주요 포트 및 무선 연결", aliases: ["ports", "io", "포트", "연결"] },
+        ],
+      },
+    ],
+  },
+
+  desktop: {
+    family: "desktop",
+    heroSlots: [
+      {
+        slotKey: "multi_score",
+        label: "멀티코어 성능",
+        unit: "pts",
+        higherIsBetter: true,
+        defaultSubLabel: "Cinebench R23 멀티코어",
+        focus3d: { mode: "performance", axisIndex: 1 },
+        fallbackValue: 16000,
+        aliases: ["cb_r23_multi", "multi", "멀티"],
+      },
+      {
+        slotKey: "single_score",
+        label: "싱글코어 성능",
+        unit: "pts",
+        higherIsBetter: true,
+        defaultSubLabel: "Geekbench 6 싱글코어",
+        focus3d: { mode: "performance", axisIndex: 0 },
+        fallbackValue: 3000,
+        aliases: ["gb6_single", "single", "싱글"],
+      },
+      {
+        slotKey: "weight_kg",
+        label: "본체 무게",
+        unit: "kg",
+        higherIsBetter: false,
+        defaultSubLabel: "데스크톱 본체 무게",
+        suffix: "가벼움",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "performance", axisIndex: 1, dynamicY: true },
+        fallbackValue: 0.7,
+        aliases: ["weight", "무게"],
+        normalizeNumeric: normalizeKg,
+      },
+      {
+        slotKey: "tdp_w",
+        label: "최대 소비전력",
+        unit: "W",
+        higherIsBetter: false,
+        defaultSubLabel: "전원부 정격 출력",
+        suffix: "낮음",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "performance", axisIndex: 1, dynamicY: true },
+        fallbackValue: 155,
+        aliases: ["tdp", "power", "전력", "소비전력"],
+      },
+    ],
+    barSlots: [
+      {
+        slotKey: "gb6_single",
+        label: "싱글코어 (Geekbench 6)",
+        unit: "pts",
+        ceiling: 4500,
+        higherIsBetter: true,
+        defaultSource: "Geekbench 6 DB",
+        focus3d: { mode: "performance", axisIndex: 0 },
+        fallbackValue: 3000,
+        aliases: ["single_score", "single", "싱글"],
+      },
+      {
+        slotKey: "cb_r23_multi",
+        label: "멀티코어 (Cinebench R23)",
+        unit: "pts",
+        ceiling: 38000,
+        higherIsBetter: true,
+        defaultSource: "Cinebench R23",
+        focus3d: { mode: "performance", axisIndex: 1 },
+        fallbackValue: 16000,
+        aliases: ["multi_score", "multi", "멀티"],
+      },
+      {
+        slotKey: "gpu_compute",
+        label: "그래픽 성능 (Geekbench 6 Metal / OpenCL)",
+        unit: "pts",
+        ceiling: 220000,
+        higherIsBetter: true,
+        defaultSource: "Geekbench 6 GPU",
+        focus3d: { mode: "performance", axisIndex: 2 },
+        fallbackValue: 55000,
+        aliases: ["gpu", "그래픽"],
+      },
+    ],
+    primaryModeLabel: "성능 3D",
+    primaryAxes: [
+      { label: "싱글코어 (GB6)", unit: "pts", higherIsBetter: true },
+      { label: "멀티코어 (CB R23)", unit: "pts", higherIsBetter: true },
+      { label: "그래픽 연산 (GB6)", unit: "pts", higherIsBetter: true },
+    ],
+    primarySlotKeys: ["gb6_single", "cb_r23_multi", "gpu_compute"],
+    primaryBounds: [
+      [1200, 4500],
+      [5000, 38000],
+      [15000, 220000],
+    ],
+    specGroups: [
+      {
+        id: "chip",
+        title: "칩 및 메모리",
+        rows: [
+          { key: "processor", label: "프로세서", aliases: ["cpu", "프로세서"] },
+          { key: "graphics", label: "그래픽 (GPU)", aliases: ["gpu", "그래픽"] },
+          { key: "memory_storage", label: "메모리 및 저장장치", aliases: ["ram", "메모리", "저장"] },
+        ],
+      },
+      {
+        id: "display",
+        title: "외장 출력",
+        rows: [
+          { key: "display_panel", label: "지원 디스플레이 출력", aliases: ["display", "출력", "모니터"] },
+        ],
+      },
+      {
+        id: "battery",
+        title: "배터리 및 연결",
+        rows: [
+          { key: "charging_power", label: "전원 및 냉각 설계", aliases: ["power", "전원", "소비전력"] },
+          { key: "ports_wireless", label: "주요 포트 및 무선 연결", aliases: ["ports", "포트", "연결"] },
+        ],
+      },
+    ],
+  },
+
+  phone_tablet: {
+    family: "phone_tablet",
+    heroSlots: [
+      {
+        slotKey: "multi_score",
+        label: "멀티코어 성능",
+        unit: "pts",
+        higherIsBetter: true,
+        defaultSubLabel: "Geekbench 6 멀티코어",
+        focus3d: { mode: "performance", axisIndex: 1 },
+        fallbackValue: 7200,
+        aliases: ["gb6_multi", "multi", "멀티"],
+      },
+      {
+        slotKey: "brightness_nits",
+        label: "최대 화면 밝기",
+        unit: "nits",
+        higherIsBetter: true,
+        defaultSubLabel: "피크/HBM 실측 밝기",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "mobility", axisIndex: 0 },
+        fallbackValue: 1800,
+        aliases: ["brightness", "nits", "밝기"],
+      },
+      {
+        slotKey: "weight_g",
+        label: "본체 무게",
+        unit: "g",
+        higherIsBetter: false,
+        defaultSubLabel: "본체 실측 무게",
+        suffix: "가벼움",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "mobility", axisIndex: 2 },
+        fallbackValue: 210,
+        aliases: ["weight", "무게"],
+        normalizeNumeric: normalizeGrams,
+      },
+      {
+        slotKey: "battery_mah",
+        label: "배터리 정격 용량",
+        unit: "mAh",
+        higherIsBetter: true,
+        defaultSubLabel: "리튬 이온 배터리",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "mobility", axisIndex: 1 },
+        fallbackValue: 4800,
+        aliases: ["battery", "mah", "배터리"],
+        forbiddenTextRe: /시간|hours?/i,
+      },
+    ],
+    barSlots: [
+      {
+        slotKey: "gb6_single",
+        label: "싱글코어 (Geekbench 6)",
+        unit: "pts",
+        ceiling: 4000,
+        higherIsBetter: true,
+        defaultSource: "Geekbench 6 DB",
+        focus3d: { mode: "performance", axisIndex: 0 },
+        fallbackValue: 2800,
+        aliases: ["single", "싱글"],
+      },
+      {
+        slotKey: "gb6_multi",
+        label: "멀티코어 (Geekbench 6)",
+        unit: "pts",
+        ceiling: 12000,
+        higherIsBetter: true,
+        defaultSource: "Geekbench 6 DB",
+        focus3d: { mode: "performance", axisIndex: 1 },
+        fallbackValue: 7200,
+        aliases: ["multi_score", "multi", "멀티"],
+      },
+      {
+        slotKey: "gpu_compute",
+        label: "그래픽 성능 (Geekbench 6 GPU / Metal)",
+        unit: "pts",
+        ceiling: 40000,
+        higherIsBetter: true,
+        defaultSource: "Geekbench 6 GPU",
+        focus3d: { mode: "performance", axisIndex: 2 },
+        fallbackValue: 18000,
+        aliases: ["gpu", "그래픽"],
+      },
+    ],
+    primaryModeLabel: "성능 3D",
+    primaryAxes: [
+      { label: "싱글코어 (GB6)", unit: "pts", higherIsBetter: true },
+      { label: "멀티코어 (GB6)", unit: "pts", higherIsBetter: true },
+      { label: "그래픽 연산 (GPU)", unit: "pts", higherIsBetter: true },
+    ],
+    primarySlotKeys: ["gb6_single", "gb6_multi", "gpu_compute"],
+    primaryBounds: [
+      [1000, 4000],
+      [3000, 12000],
+      [5000, 40000],
+    ],
+    secondaryModeLabel: "휴대 · 화면 3D",
+    secondaryAxes: [
+      { label: "최대 화면 밝기", unit: "nits", higherIsBetter: true },
+      { label: "배터리 용량", unit: "mAh", higherIsBetter: true },
+      { label: "본체 무게", unit: "g", higherIsBetter: false },
+    ],
+    secondarySlotKeys: ["brightness_nits", "battery_mah", "weight_g"],
+    secondaryBounds: [
+      [500, 3200],
+      [2800, 11500],
+      [140, 750],
+    ],
+    specGroups: [
+      {
+        id: "chip",
+        title: "칩 및 메모리",
+        rows: [
+          { key: "processor", label: "모바일 프로세서 (SoC)", aliases: ["cpu", "soc", "프로세서", "칩"] },
+          { key: "graphics", label: "그래픽 · 카메라 시스템", aliases: ["gpu", "camera", "카메라", "그래픽"] },
+          { key: "memory_storage", label: "메모리 및 저장장치", aliases: ["ram", "메모리", "저장"] },
+        ],
+      },
+      {
+        id: "display",
+        title: "디스플레이",
+        rows: [
+          { key: "display_panel", label: "화면 크기 · 해상도 · 패널", aliases: ["display", "화면", "패널"] },
+          { key: "display_refresh", label: "주사율 · 보호유리", aliases: ["refresh", "주사율"] },
+        ],
+      },
+      {
+        id: "battery",
+        title: "배터리 및 연결",
+        rows: [
+          { key: "charging_power", label: "유선 · 무선 충전 규격", aliases: ["charging", "충전"] },
+          { key: "ports_wireless", label: "단자 · 방수방진 · 통신", aliases: ["ports", "포트", "연결"] },
+        ],
+      },
+    ],
+  },
+
+  camera: {
+    family: "camera",
+    heroSlots: [
+      {
+        slotKey: "sensor_mp",
+        label: "유효 화소수",
+        unit: "MP",
+        higherIsBetter: true,
+        defaultSubLabel: "이미지 센서 유효 화소",
+        focus3d: { mode: "performance", axisIndex: 0 },
+        fallbackValue: 33,
+        aliases: ["mp", "화소", "센서"],
+      },
+      {
+        slotKey: "burst_fps",
+        label: "최대 연사 속도",
+        unit: "fps",
+        higherIsBetter: true,
+        defaultSubLabel: "AF/AE 추적 연속 촬영",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "performance", axisIndex: 1 },
+        fallbackValue: 10,
+        aliases: ["fps", "연사", "속도"],
+      },
+      {
+        slotKey: "weight_g",
+        label: "바디 무게",
+        unit: "g",
+        higherIsBetter: false,
+        defaultSubLabel: "배터리·메모리 포함",
+        suffix: "가벼움",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "performance", axisIndex: 2 },
+        fallbackValue: 520,
+        aliases: ["weight", "무게"],
+        normalizeNumeric: normalizeGrams,
+      },
+      {
+        slotKey: "cipa_shots",
+        label: "CIPA 촬영 매수",
+        unit: "매",
+        higherIsBetter: true,
+        defaultSubLabel: "LCD 기준 1회 완충",
+        focus3d: { mode: "performance", axisIndex: 1, dynamicY: true },
+        fallbackValue: 540,
+        aliases: ["cipa", "battery", "촬영", "배터리"],
+      },
+    ],
+    barSlots: [
+      {
+        slotKey: "sensor_mp",
+        label: "유효 화소수 (MP)",
+        unit: "MP",
+        ceiling: 65,
+        higherIsBetter: true,
+        defaultSource: "제조사 공식 제원",
+        focus3d: { mode: "performance", axisIndex: 0 },
+        fallbackValue: 33,
+        aliases: ["mp", "화소"],
+      },
+      {
+        slotKey: "burst_fps",
+        label: "최대 연사 속도 (fps)",
+        unit: "fps",
+        ceiling: 40,
+        higherIsBetter: true,
+        defaultSource: "제조사 공식 제원",
+        focus3d: { mode: "performance", axisIndex: 1 },
+        fallbackValue: 10,
+        aliases: ["fps", "연사"],
+      },
+      {
+        slotKey: "ibis_stops",
+        label: "바디 손떨림 보정 (스톱)",
+        unit: "스톱",
+        ceiling: 8.5,
+        higherIsBetter: true,
+        defaultSource: "CIPA 기준",
+        focus3d: { mode: "performance", axisIndex: 1, dynamicY: true },
+        fallbackValue: 7.0,
+        aliases: ["ibis", "손떨림", "스톱"],
+      },
+    ],
+    primaryModeLabel: "카메라 체급 3D",
+    primaryAxes: [
+      { label: "유효 화소수", unit: "MP", higherIsBetter: true },
+      { label: "최대 연사 속도", unit: "fps", higherIsBetter: true },
+      { label: "바디 무게", unit: "g", higherIsBetter: false },
+    ],
+    primarySlotKeys: ["sensor_mp", "burst_fps", "weight_g"],
+    primaryBounds: [
+      [12, 65],
+      [4, 40],
+      [350, 950],
+    ],
+    specGroups: [
+      {
+        id: "sensor",
+        title: "센서 및 프로세서",
+        rows: [
+          { key: "processor", label: "이미지 센서 · 프로세서", aliases: ["sensor", "센서", "프로세서"] },
+          { key: "graphics", label: "AF 시스템 · 상용 ISO", aliases: ["af", "iso", "초점"] },
+        ],
+      },
+      {
+        id: "video",
+        title: "동영상 · 뷰파인더",
+        rows: [
+          { key: "display_panel", label: "최대 동영상 규격", aliases: ["video", "동영상", "영상"] },
+          { key: "display_refresh", label: "EVF · LCD 모니터", aliases: ["evf", "lcd", "화면"] },
+        ],
+      },
+      {
+        id: "battery",
+        title: "배터리 및 연결",
+        rows: [
+          { key: "charging_power", label: "배터리 모델 · USB-C 충전", aliases: ["battery", "배터리", "충전"] },
+          { key: "ports_wireless", label: "메모리 슬롯 · 입출력 포트", aliases: ["ports", "슬롯", "포트"] },
+        ],
+      },
+    ],
+  },
+
+  audio: {
+    family: "audio",
+    heroSlots: [
+      {
+        slotKey: "battery_hours",
+        label: "ANC 구동 배터리",
+        unit: "h",
+        higherIsBetter: true,
+        defaultSubLabel: "노이즈 캔슬링 ON 기준",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "performance", axisIndex: 0 },
+        fallbackValue: 24,
+        aliases: ["battery", "배터리", "시간", "재생"],
+      },
+      {
+        slotKey: "driver_mm",
+        label: "드라이버 구경",
+        unit: "mm",
+        higherIsBetter: true,
+        defaultSubLabel: "다이나믹 드라이버 크기",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "performance", axisIndex: 1, dynamicY: true },
+        fallbackValue: 30,
+        aliases: ["driver", "드라이버", "구경"],
+      },
+      {
+        slotKey: "weight_g",
+        label: "본체 무게",
+        unit: "g",
+        higherIsBetter: false,
+        defaultSubLabel: "착용 본체 실측 무게",
+        suffix: "가벼움",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "performance", axisIndex: 2 },
+        fallbackValue: 250,
+        aliases: ["weight", "무게"],
+        normalizeNumeric: normalizeGrams,
+      },
+      {
+        slotKey: "bt_version",
+        label: "블루투스 버전",
+        unit: "",
+        higherIsBetter: true,
+        defaultSubLabel: "무선 오디오 연결 규격",
+        focus3d: { mode: "performance", axisIndex: 1, dynamicY: true },
+        fallbackValue: 5.3,
+        aliases: ["bluetooth", "bt", "블루투스"],
+      },
+    ],
+    barSlots: [
+      {
+        slotKey: "battery_hours",
+        label: "ANC 연속 재생 시간 (h)",
+        unit: "h",
+        ceiling: 60,
+        higherIsBetter: true,
+        defaultSource: "제조사 공식 제원",
+        focus3d: { mode: "performance", axisIndex: 0 },
+        fallbackValue: 24,
+        aliases: ["battery", "배터리"],
+      },
+      {
+        slotKey: "anc_db",
+        label: "노이즈 캔슬링 감쇠 (dB)",
+        unit: "dB",
+        ceiling: 48,
+        higherIsBetter: true,
+        defaultSource: "RTINGS 실측 기준",
+        focus3d: { mode: "performance", axisIndex: 1 },
+        fallbackValue: 34,
+        aliases: ["anc", "노이즈", "감쇠"],
+      },
+      {
+        slotKey: "driver_mm",
+        label: "드라이버 구경 (mm)",
+        unit: "mm",
+        ceiling: 50,
+        higherIsBetter: true,
+        defaultSource: "제조사 공식 제원",
+        focus3d: { mode: "performance", axisIndex: 1, dynamicY: true },
+        fallbackValue: 30,
+        aliases: ["driver", "드라이버"],
+      },
+    ],
+    primaryModeLabel: "오디오 체급 3D",
+    primaryAxes: [
+      { label: "ANC 연속 재생", unit: "h", higherIsBetter: true },
+      { label: "ANC 감쇠력", unit: "dB", higherIsBetter: true },
+      { label: "본체 무게", unit: "g", higherIsBetter: false },
+    ],
+    primarySlotKeys: ["battery_hours", "anc_db", "weight_g"],
+    primaryBounds: [
+      [4, 60],
+      [15, 48],
+      [5, 420],
+    ],
+    specGroups: [
+      {
+        id: "acoustic",
+        title: "음향 · 코덱",
+        rows: [
+          { key: "processor", label: "오디오 칩셋 · 드라이버", aliases: ["chip", "driver", "드라이버", "칩"] },
+          { key: "graphics", label: "지원 코덱 · 노이즈 캔슬링", aliases: ["codec", "anc", "코덱", "노이즈"] },
+        ],
+      },
+      {
+        id: "battery",
+        title: "배터리 및 연결",
+        rows: [
+          { key: "charging_power", label: "배터리 · 급속 충전", aliases: ["battery", "충전", "배터리"] },
+          { key: "ports_wireless", label: "블루투스 · 방수 · 멀티포인트", aliases: ["ports", "블루투스", "연결"] },
+        ],
+      },
+    ],
+  },
+
+  monitor: {
+    family: "monitor",
+    heroSlots: [
+      {
+        slotKey: "refresh_hz",
+        label: "최대 주사율",
+        unit: "Hz",
+        higherIsBetter: true,
+        defaultSubLabel: "공식 지원 주사율",
+        focus3d: { mode: "performance", axisIndex: 0 },
+        fallbackValue: 240,
+        aliases: ["hz", "주사율"],
+      },
+      {
+        slotKey: "brightness_nits",
+        label: "최대 화면 밝기",
+        unit: "nits",
+        higherIsBetter: true,
+        defaultSubLabel: "HDR 피크 밝기",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "performance", axisIndex: 1 },
+        fallbackValue: 1000,
+        aliases: ["nits", "밝기"],
+      },
+      {
+        slotKey: "response_ms",
+        label: "응답 속도 (GtG)",
+        unit: "ms",
+        higherIsBetter: false,
+        defaultSubLabel: "Gray-to-Gray 응답 시간",
+        suffix: "낮음",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "performance", axisIndex: 2 },
+        fallbackValue: 0.03,
+        aliases: ["gtg", "응답", "ms"],
+      },
+      {
+        slotKey: "screen_inch",
+        label: "화면 크기",
+        unit: "형",
+        higherIsBetter: true,
+        defaultSubLabel: "대각선 패널 크기",
+        focus3d: { mode: "performance", axisIndex: 1, dynamicY: true },
+        fallbackValue: 32,
+        aliases: ["size", "인치", "크기"],
+      },
+    ],
+    barSlots: [
+      {
+        slotKey: "refresh_hz",
+        label: "최대 주사율 (Hz)",
+        unit: "Hz",
+        ceiling: 480,
+        higherIsBetter: true,
+        defaultSource: "제조사 공식 제원",
+        focus3d: { mode: "performance", axisIndex: 0 },
+        fallbackValue: 240,
+        aliases: ["hz", "주사율"],
+      },
+      {
+        slotKey: "brightness_nits",
+        label: "피크 밝기 (nits)",
+        unit: "nits",
+        ceiling: 1600,
+        higherIsBetter: true,
+        defaultSource: "RTINGS / 공식 제원",
+        focus3d: { mode: "performance", axisIndex: 1 },
+        fallbackValue: 1000,
+        aliases: ["nits", "밝기"],
+      },
+      {
+        slotKey: "ppi_density",
+        label: "픽셀 밀도 (PPI)",
+        unit: "PPI",
+        ceiling: 220,
+        higherIsBetter: true,
+        defaultSource: "해상도 실측 산출",
+        focus3d: { mode: "performance", axisIndex: 1, dynamicY: true },
+        fallbackValue: 140,
+        aliases: ["ppi", "밀도", "해상도"],
+      },
+    ],
+    primaryModeLabel: "모니터 체급 3D",
+    primaryAxes: [
+      { label: "최대 주사율", unit: "Hz", higherIsBetter: true },
+      { label: "피크 밝기", unit: "nits", higherIsBetter: true },
+      { label: "응답 속도 (GtG)", unit: "ms", higherIsBetter: false },
+    ],
+    primarySlotKeys: ["refresh_hz", "brightness_nits", "response_ms"],
+    primaryBounds: [
+      [60, 480],
+      [250, 1600],
+      [0.03, 5],
+    ],
+    specGroups: [
+      {
+        id: "display",
+        title: "패널 및 화질",
+        rows: [
+          { key: "display_panel", label: "패널 종류 · 해상도", aliases: ["panel", "패널", "해상도"] },
+          { key: "display_refresh", label: "색역 · HDR · 가변 주사율", aliases: ["hdr", "색역", "주사율"] },
+        ],
+      },
+      {
+        id: "battery",
+        title: "배터리 및 연결",
+        rows: [
+          { key: "charging_power", label: "소비전력 · USB-C PD", aliases: ["power", "전력", "충전"] },
+          { key: "ports_wireless", label: "입력 포트 · 스탠드 조절", aliases: ["ports", "포트", "hdmi", "dp"] },
+        ],
+      },
+    ],
+  },
+
+  wearable: {
+    family: "wearable",
+    heroSlots: [
+      {
+        slotKey: "battery_hours",
+        label: "배터리 지속 시간",
+        unit: "h",
+        higherIsBetter: true,
+        defaultSubLabel: "일반 사용 기준",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "performance", axisIndex: 0 },
+        fallbackValue: 36,
+        aliases: ["battery", "배터리", "시간"],
+      },
+      {
+        slotKey: "brightness_nits",
+        label: "최대 화면 밝기",
+        unit: "nits",
+        higherIsBetter: true,
+        defaultSubLabel: "야외 피크 밝기",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "performance", axisIndex: 1 },
+        fallbackValue: 2000,
+        aliases: ["nits", "밝기"],
+      },
+      {
+        slotKey: "weight_g",
+        label: "케이스 무게",
+        unit: "g",
+        higherIsBetter: false,
+        defaultSubLabel: "스트랩 제외 본체 무게",
+        suffix: "가벼움",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "performance", axisIndex: 2 },
+        fallbackValue: 61,
+        aliases: ["weight", "무게"],
+        normalizeNumeric: normalizeGrams,
+      },
+      {
+        slotKey: "water_m",
+        label: "방수 등급",
+        unit: "m",
+        higherIsBetter: true,
+        defaultSubLabel: "수심 방수 지원",
+        focus3d: { mode: "performance", axisIndex: 1, dynamicY: true },
+        fallbackValue: 100,
+        aliases: ["water", "방수"],
+      },
+    ],
+    barSlots: [
+      {
+        slotKey: "battery_hours",
+        label: "배터리 지속 시간 (h)",
+        unit: "h",
+        ceiling: 120,
+        higherIsBetter: true,
+        defaultSource: "제조사 공식 제원",
+        focus3d: { mode: "performance", axisIndex: 0 },
+        fallbackValue: 36,
+        aliases: ["battery", "배터리"],
+      },
+      {
+        slotKey: "brightness_nits",
+        label: "최대 화면 밝기 (nits)",
+        unit: "nits",
+        ceiling: 3000,
+        higherIsBetter: true,
+        defaultSource: "제조사 공식 제원",
+        focus3d: { mode: "performance", axisIndex: 1 },
+        fallbackValue: 2000,
+        aliases: ["nits", "밝기"],
+      },
+      {
+        slotKey: "case_mm",
+        label: "케이스 크기 (mm)",
+        unit: "mm",
+        ceiling: 52,
+        higherIsBetter: true,
+        defaultSource: "제조사 공식 제원",
+        focus3d: { mode: "performance", axisIndex: 1, dynamicY: true },
+        fallbackValue: 49,
+        aliases: ["case", "크기"],
+      },
+    ],
+    primaryModeLabel: "웨어러블 체급 3D",
+    primaryAxes: [
+      { label: "배터리 지속", unit: "h", higherIsBetter: true },
+      { label: "화면 밝기", unit: "nits", higherIsBetter: true },
+      { label: "본체 무게", unit: "g", higherIsBetter: false },
+    ],
+    primarySlotKeys: ["battery_hours", "brightness_nits", "weight_g"],
+    primaryBounds: [
+      [18, 120],
+      [600, 3000],
+      [28, 85],
+    ],
+    specGroups: [
+      {
+        id: "chip",
+        title: "칩 및 센서",
+        rows: [
+          { key: "processor", label: "프로세서 · 저장공간", aliases: ["cpu", "칩"] },
+          { key: "graphics", label: "건강 · GPS 센서", aliases: ["sensor", "센서", "gps"] },
+        ],
+      },
+      {
+        id: "battery",
+        title: "배터리 및 연결",
+        rows: [
+          { key: "charging_power", label: "배터리 · 고속 충전", aliases: ["battery", "충전"] },
+          { key: "ports_wireless", label: "소재 · 방수 · 통신", aliases: ["ports", "통신", "방수"] },
+        ],
+      },
+    ],
+  },
+
+  console_umpc: {
+    family: "console_umpc",
+    heroSlots: [
+      {
+        slotKey: "gpu_compute",
+        label: "그래픽 성능",
+        unit: "pts",
+        higherIsBetter: true,
+        defaultSubLabel: "3DMark / GPU 연산 지표",
+        focus3d: { mode: "performance", axisIndex: 2 },
+        fallbackValue: 2800,
+        aliases: ["gpu", "timespy", "그래픽"],
+      },
+      {
+        slotKey: "brightness_nits",
+        label: "화면 밝기",
+        unit: "nits",
+        higherIsBetter: true,
+        defaultSubLabel: "내장 디스플레이 최대 밝기",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "mobility", axisIndex: 0 },
+        fallbackValue: 450,
+        aliases: ["nits", "밝기"],
+      },
+      {
+        slotKey: "weight_g",
+        label: "본체 무게",
+        unit: "g",
+        higherIsBetter: false,
+        defaultSubLabel: "핸드헬드 실측 무게",
+        suffix: "가벼움",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "mobility", axisIndex: 2 },
+        fallbackValue: 640,
+        aliases: ["weight", "무게"],
+        normalizeNumeric: normalizeGrams,
+      },
+      {
+        slotKey: "battery_wh",
+        label: "배터리 용량",
+        unit: "Wh",
+        higherIsBetter: true,
+        defaultSubLabel: "내장 배터리 정격 용량",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "mobility", axisIndex: 1 },
+        fallbackValue: 50,
+        aliases: ["battery", "wh", "배터리"],
+        forbiddenTextRe: /시간|hours?/i,
+      },
+    ],
+    barSlots: [
+      {
+        slotKey: "gb6_single",
+        label: "싱글코어 (Geekbench 6)",
+        unit: "pts",
+        ceiling: 3000,
+        higherIsBetter: true,
+        defaultSource: "Geekbench 6 DB",
+        focus3d: { mode: "performance", axisIndex: 0 },
+        fallbackValue: 1800,
+        aliases: ["single", "싱글"],
+      },
+      {
+        slotKey: "cb_r23_multi",
+        label: "멀티코어 (Cinebench R23)",
+        unit: "pts",
+        ceiling: 18000,
+        higherIsBetter: true,
+        defaultSource: "Cinebench R23",
+        focus3d: { mode: "performance", axisIndex: 1 },
+        fallbackValue: 9000,
+        aliases: ["multi", "멀티"],
+      },
+      {
+        slotKey: "gpu_compute",
+        label: "그래픽 성능 (3DMark Time Spy)",
+        unit: "pts",
+        ceiling: 5000,
+        higherIsBetter: true,
+        defaultSource: "UL 3DMark",
+        focus3d: { mode: "performance", axisIndex: 2 },
+        fallbackValue: 2800,
+        aliases: ["gpu", "그래픽"],
+      },
+    ],
+    primaryModeLabel: "성능 3D",
+    primaryAxes: [
+      { label: "싱글코어 (GB6)", unit: "pts", higherIsBetter: true },
+      { label: "멀티코어 (CB R23)", unit: "pts", higherIsBetter: true },
+      { label: "그래픽 (3DMark)", unit: "pts", higherIsBetter: true },
+    ],
+    primarySlotKeys: ["gb6_single", "cb_r23_multi", "gpu_compute"],
+    primaryBounds: [
+      [400, 3000],
+      [1500, 18000],
+      [400, 5000],
+    ],
+    secondaryModeLabel: "휴대 · 화면 3D",
+    secondaryAxes: [
+      { label: "화면 밝기", unit: "nits", higherIsBetter: true },
+      { label: "배터리 용량", unit: "Wh", higherIsBetter: true },
+      { label: "본체 무게", unit: "g", higherIsBetter: false },
+    ],
+    secondarySlotKeys: ["brightness_nits", "battery_wh", "weight_g"],
+    secondaryBounds: [
+      [280, 1000],
+      [16, 85],
+      [350, 900],
+    ],
+    specGroups: [
+      {
+        id: "chip",
+        title: "칩 및 메모리",
+        rows: [
+          { key: "processor", label: "APU · 프로세서", aliases: ["cpu", "apu", "프로세서"] },
+          { key: "memory_storage", label: "메모리 및 저장장치", aliases: ["ram", "메모리", "저장"] },
+        ],
+      },
+      {
+        id: "display",
+        title: "디스플레이",
+        rows: [
+          { key: "display_panel", label: "화면 크기 · 해상도 · 패널", aliases: ["display", "화면", "패널"] },
+        ],
+      },
+      {
+        id: "battery",
+        title: "배터리 및 연결",
+        rows: [
+          { key: "charging_power", label: "배터리 · 충전 규격", aliases: ["charging", "충전"] },
+          { key: "ports_wireless", label: "조작부 · 포트 구성", aliases: ["ports", "포트"] },
+        ],
+      },
+    ],
+  },
+
+  gpu: {
+    family: "gpu",
+    heroSlots: [
+      {
+        slotKey: "timespy_gpu",
+        label: "3DMark Time Spy",
+        unit: "pts",
+        higherIsBetter: true,
+        defaultSubLabel: "Time Spy Graphics 기준",
+        focus3d: { mode: "performance", axisIndex: 0 },
+        fallbackValue: 26000,
+        aliases: ["timespy", "gpu", "그래픽"],
+      },
+      {
+        slotKey: "vram_gb",
+        label: "전용 VRAM 용량",
+        unit: "GB",
+        higherIsBetter: true,
+        defaultSubLabel: "전용 그래픽 메모리",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "performance", axisIndex: 1 },
+        fallbackValue: 16,
+        aliases: ["vram", "메모리"],
+      },
+      {
+        slotKey: "tdp_w",
+        label: "정격 소비전력 (TDP)",
+        unit: "W",
+        higherIsBetter: false,
+        defaultSubLabel: "보드 정격 전력 (TBP)",
+        suffix: "낮음",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "performance", axisIndex: 2 },
+        fallbackValue: 300,
+        aliases: ["tdp", "tbp", "전력"],
+      },
+      {
+        slotKey: "bandwidth_gbps",
+        label: "메모리 대역폭",
+        unit: "GB/s",
+        higherIsBetter: true,
+        defaultSubLabel: "VRAM 버스 대역폭",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "performance", axisIndex: 1, dynamicY: true },
+        fallbackValue: 760,
+        aliases: ["bandwidth", "대역폭"],
+      },
+    ],
+    barSlots: [
+      {
+        slotKey: "timespy_gpu",
+        label: "3DMark Time Spy 그래픽",
+        unit: "pts",
+        ceiling: 52000,
+        higherIsBetter: true,
+        defaultSource: "UL 3DMark",
+        focus3d: { mode: "performance", axisIndex: 0 },
+        fallbackValue: 26000,
+        aliases: ["timespy", "그래픽"],
+      },
+      {
+        slotKey: "opencl_score",
+        label: "Geekbench 6 OpenCL 연산",
+        unit: "pts",
+        ceiling: 450000,
+        higherIsBetter: true,
+        defaultSource: "Geekbench 6 OpenCL",
+        focus3d: { mode: "performance", axisIndex: 1, dynamicY: true },
+        fallbackValue: 240000,
+        aliases: ["opencl", "연산"],
+      },
+      {
+        slotKey: "vram_gb",
+        label: "전용 VRAM 용량 (GB)",
+        unit: "GB",
+        ceiling: 32,
+        higherIsBetter: true,
+        defaultSource: "제조사 공식 제원",
+        focus3d: { mode: "performance", axisIndex: 1 },
+        fallbackValue: 16,
+        aliases: ["vram"],
+      },
+    ],
+    primaryModeLabel: "GPU 체급 3D",
+    primaryAxes: [
+      { label: "3DMark Time Spy", unit: "pts", higherIsBetter: true },
+      { label: "전용 VRAM", unit: "GB", higherIsBetter: true },
+      { label: "정격 전력 (TDP)", unit: "W", higherIsBetter: false },
+    ],
+    primarySlotKeys: ["timespy_gpu", "vram_gb", "tdp_w"],
+    primaryBounds: [
+      [8000, 52000],
+      [8, 32],
+      [115, 600],
+    ],
+    specGroups: [
+      {
+        id: "chip",
+        title: "칩 및 메모리",
+        rows: [
+          { key: "processor", label: "GPU 아키텍처 · 코어 수", aliases: ["cuda", "아키텍처", "코어"] },
+          { key: "memory_storage", label: "VRAM 규격 · 버스 · 대역폭", aliases: ["vram", "메모리"] },
+        ],
+      },
+      {
+        id: "battery",
+        title: "배터리 및 연결",
+        rows: [
+          { key: "charging_power", label: "정격 전력 (TBP) · 권장 파워", aliases: ["tdp", "파워", "전력"] },
+          { key: "ports_wireless", label: "인터페이스 · 출력 포트", aliases: ["ports", "포트", "pcie"] },
+        ],
+      },
+    ],
+  },
+
+  cpu: {
+    family: "cpu",
+    heroSlots: [
+      {
+        slotKey: "cb_r23_multi",
+        label: "멀티코어 성능",
+        unit: "pts",
+        higherIsBetter: true,
+        defaultSubLabel: "Cinebench R23 멀티코어",
+        focus3d: { mode: "performance", axisIndex: 1 },
+        fallbackValue: 18500,
+        aliases: ["multi", "멀티"],
+      },
+      {
+        slotKey: "gb6_single",
+        label: "싱글코어 성능",
+        unit: "pts",
+        higherIsBetter: true,
+        defaultSubLabel: "Geekbench 6 싱글코어",
+        focus3d: { mode: "performance", axisIndex: 0 },
+        fallbackValue: 2800,
+        aliases: ["single", "싱글"],
+      },
+      {
+        slotKey: "tdp_w",
+        label: "기본 TDP",
+        unit: "W",
+        higherIsBetter: false,
+        defaultSubLabel: "열설계 전력 (TDP)",
+        suffix: "낮음",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "performance", axisIndex: 2 },
+        fallbackValue: 120,
+        aliases: ["tdp", "전력"],
+      },
+      {
+        slotKey: "boost_ghz",
+        label: "최대 부스트 클럭",
+        unit: "GHz",
+        higherIsBetter: true,
+        defaultSubLabel: "최대 터보 동작 속도",
+        spaceBeforeUnit: true,
+        focus3d: { mode: "performance", axisIndex: 1, dynamicY: true },
+        fallbackValue: 5.0,
+        aliases: ["boost", "클럭", "ghz"],
+      },
+    ],
+    barSlots: [
+      {
+        slotKey: "gb6_single",
+        label: "싱글코어 (Geekbench 6)",
+        unit: "pts",
+        ceiling: 4000,
+        higherIsBetter: true,
+        defaultSource: "Geekbench 6 DB",
+        focus3d: { mode: "performance", axisIndex: 0 },
+        fallbackValue: 2800,
+        aliases: ["single", "싱글"],
+      },
+      {
+        slotKey: "cb_r23_multi",
+        label: "멀티코어 (Cinebench R23)",
+        unit: "pts",
+        ceiling: 48000,
+        higherIsBetter: true,
+        defaultSource: "Cinebench R23",
+        focus3d: { mode: "performance", axisIndex: 1 },
+        fallbackValue: 18500,
+        aliases: ["multi", "멀티"],
+      },
+      {
+        slotKey: "l3_cache_mb",
+        label: "L3 캐시 용량 (MB)",
+        unit: "MB",
+        ceiling: 144,
+        higherIsBetter: true,
+        defaultSource: "제조사 공식 제원",
+        focus3d: { mode: "performance", axisIndex: 1, dynamicY: true },
+        fallbackValue: 96,
+        aliases: ["cache", "캐시", "l3"],
+      },
+    ],
+    primaryModeLabel: "CPU 체급 3D",
+    primaryAxes: [
+      { label: "싱글코어 (GB6)", unit: "pts", higherIsBetter: true },
+      { label: "멀티코어 (CB R23)", unit: "pts", higherIsBetter: true },
+      { label: "기본 TDP", unit: "W", higherIsBetter: false },
+    ],
+    primarySlotKeys: ["gb6_single", "cb_r23_multi", "tdp_w"],
+    primaryBounds: [
+      [1400, 4000],
+      [8000, 48000],
+      [45, 255],
+    ],
+    specGroups: [
+      {
+        id: "chip",
+        title: "칩 및 메모리",
+        rows: [
+          { key: "processor", label: "코어 · 스레드 · 아키텍처", aliases: ["core", "코어", "아키텍처"] },
+          { key: "memory_storage", label: "캐시 · 지원 메모리 규격", aliases: ["cache", "ram", "캐시", "메모리"] },
+        ],
+      },
+      {
+        id: "battery",
+        title: "배터리 및 연결",
+        rows: [
+          { key: "charging_power", label: "소켓 · TDP · 공정", aliases: ["socket", "tdp", "소켓", "공정"] },
+          { key: "ports_wireless", label: "PCIe 레인 · 내장 그래픽", aliases: ["pcie", "igpu", "그래픽"] },
+        ],
+      },
+    ],
+  },
+};
+
+export const SUBJECTIVE_OR_PRICE_AXIS_RE =
+  /음질|가격|가성비|디자인|만족도?|인기|평점|체감|sound\s*quality|audio\s*quality|price|value\s*for\s*money|design|rating/i;
+
+export function isObjectiveAxisLabel(label: string): boolean {
+  const trimmed = label.trim();
+  if (!trimmed) return false;
+  return !SUBJECTIVE_OR_PRICE_AXIS_RE.test(trimmed);
+}
+
+export function getDefaultAxesForDomain(domain: TechDomain): [UniversalSpaceAxis, UniversalSpaceAxis, UniversalSpaceAxis] {
+  return DOMAIN_SLOT_TEMPLATES[getSlotFamilyForDomain(domain)].primaryAxes;
+}
+
+export function slugifyTech(input: string): string {
+  return (
+    input
+      .toLowerCase()
+      .replace(/[^a-z0-9가-힣]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 80) || "device"
+  );
+}
+
+const PRICE_SCRUB_RE = /(?:약\s*)?\d{1,3}(?:,\d{3})+\s*원|\d+\s*만원|\$\s*\d{2,5}/g;
+const CJK_IDEOGRAPH_RE = /[\u4E00-\u9FFF\u3040-\u30FF]+/g;
+
+function cleanText(val: unknown, fallback = ""): string {
+  if (typeof val !== "string") return fallback;
+  return val.replace(PRICE_SCRUB_RE, "").replace(CJK_IDEOGRAPH_RE, "").replace(/\s+/g, " ").trim() || fallback;
+}
+
+function toFiniteNumber(val: unknown): number | null {
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  if (typeof val === "string") {
+    const cleaned = val.replace(/,/g, "").match(/-?\d+(?:\.\d+)?/);
+    if (cleaned) {
+      const n = Number(cleaned[0]);
+      if (Number.isFinite(n)) return n;
+    }
+  }
+  return null;
+}
+
+function formatMetricDisplay(num: number, unit: string, spaceBeforeUnit?: boolean): string {
+  const formatted =
+    num >= 1000
+      ? Math.round(num).toLocaleString("ko-KR")
+      : Number.isInteger(num)
+      ? String(num)
+      : num.toFixed(2).replace(/\.?0+$/, "");
+  if (!unit || unit === "pts") return formatted;
+  return `${formatted}${spaceBeforeUnit ? " " : ""}${unit}`;
+}
+
+/**
+ * Extracts a verified numeric value for a fixed slotKey from `obj.metrics` or legacy arrays,
+ * strictly enforcing unit hygiene (e.g. rejects hours in Wh slot, rejects SSD MB/s in GPU slot).
+ */
+function extractSlotValue(
+  slotKey: string,
+  aliases: string[],
+  forbiddenTextRe: RegExp | undefined,
+  metricsMap: Record<string, unknown>,
+  rawHeroArr: Array<Record<string, unknown>>,
+  rawBarArr: Array<Record<string, unknown>>
+): { num: number; sub?: string; source?: string; rawText?: string } | null {
+  const checkForbidden = (s?: string) => Boolean(s && forbiddenTextRe && forbiddenTextRe.test(s));
+
+  // 1) Direct key match in `metrics` object
+  for (const k of [slotKey, ...aliases]) {
+    if (Object.prototype.hasOwnProperty.call(metricsMap, k)) {
+      const v = metricsMap[k];
+      if (v && typeof v === "object") {
+        const vo = v as Record<string, unknown>;
+        const rawText = cleanText(vo.displayValue ?? vo.raw ?? vo.text);
+        if (checkForbidden(rawText)) continue;
+        const n = toFiniteNumber(vo.numericValue ?? vo.value ?? vo.val);
+        if (n !== null && n > 0) {
+          return { num: n, sub: cleanText(vo.subLabel ?? vo.sub), source: cleanText(vo.source), rawText };
+        }
+      } else {
+        const rawText = typeof v === "string" ? v : undefined;
+        if (checkForbidden(rawText)) continue;
+        const n = toFiniteNumber(v);
+        if (n !== null && n > 0) return { num: n, rawText };
+      }
+    }
+  }
+
+  // 2) Scan heroMetrics & quantBars arrays by slotKey / id / label keyword
+  const keysLower = [slotKey, ...aliases].map((a) => a.toLowerCase());
+  const scanArr = (arr: Array<Record<string, unknown>>) => {
+    for (const item of arr) {
+      const id = cleanText(item.slotKey ?? item.id).toLowerCase();
+      const label = cleanText(item.label).toLowerCase();
+      const displayVal = cleanText(item.displayValue);
+      const sub = cleanText(item.subLabel);
+      const unitStr = cleanText((item.quant as Record<string, unknown> | undefined)?.unit ?? item.unit);
+      if (checkForbidden(`${label} ${displayVal} ${unitStr}`)) continue;
+
+      const matched = keysLower.some((k) => id === k || id.includes(k) || label.includes(k));
+      if (!matched) continue;
+
+      const qObj = (item.quant && typeof item.quant === "object" ? item.quant : item) as Record<string, unknown>;
+      const n = toFiniteNumber(qObj.numericValue ?? item.numericValue ?? displayVal);
+      if (n !== null && n > 0) {
+        return {
+          num: n,
+          sub: sub || undefined,
+          source: cleanText(item.source) || undefined,
+          rawText: displayVal || unitStr || undefined,
+        };
+      }
+    }
+    return null;
   };
+
+  return scanArr(rawBarArr) ?? scanArr(rawHeroArr);
 }
 
-function legacyCategoryLabel(device: DeviceSpec): string {
-  if (device.category === "mac") {
-    if (/mac-mini|mac-studio/i.test(device.slug)) return "Mac 데스크톱";
-    return "MacBook";
-  }
-  if (device.category === "laptop") {
-    if (/p14s|p16|workstation/i.test(device.slug)) return "모바일 워크스테이션";
-    return "노트북";
-  }
-  return DOMAIN_LABELS[device.category];
-}
+/**
+ * Strict domain-fixed normalizer: guarantees ANY two devices in the same domain share
+ * 100% identical `heroMetrics` (4 slots), `quantBars` (3 slots), fixed units, fixed `specGroups`,
+ * synchronized 3D coordinates, and ZERO peer clutter!
+ */
+export function normalizeUniversalSpec(raw: unknown): UniversalDeviceSpec | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
 
-export function catalogDeviceToUniversal(device: DeviceSpec): UniversalDeviceSpec {
-  const baseTrim = device.trims[0];
-  const baseSpace = buildSpace3DFromLegacy(device, baseTrim);
+  const canonicalName = cleanText(obj.canonicalName);
+  const brand = cleanText(obj.brand);
+  if (!canonicalName || canonicalName.length < 2 || !brand) return null;
 
-  const trims: UniversalTrimOption[] = device.trims.map((t) => {
-    const h = buildHeroMetricsFromLegacy(device, t);
-    const b = buildQuantBarsFromLegacy(device, t);
-    const ram = fmtRamLine(device, t);
-    const tScene = buildSpace3DScene(device, t.id, null, null, "performance");
-    const pNode = tScene.nodes.find((n) => n.role === "primary");
+  const rawDomain = cleanText(obj.domain, "other").toLowerCase() as TechDomain;
+  const domain: TechDomain = VALID_DOMAINS.has(rawDomain) ? rawDomain : "other";
+  const family = getSlotFamilyForDomain(domain);
+  const tmpl = DOMAIN_SLOT_TEMPLATES[family];
 
-    const heroOverrides: UniversalTrimOption["heroOverrides"] = {};
-    for (const item of h) {
-      heroOverrides[item.id] = {
-        displayValue: item.displayValue,
-        subLabel: item.subLabel,
-        numericValue: item.quant.numericValue,
+  const categoryLabel = cleanText(obj.categoryLabel, DOMAIN_LABELS[domain]);
+  const slug = slugifyTech(cleanText(obj.slug, canonicalName));
+  const shortName = cleanText(obj.shortName, canonicalName).slice(0, 30);
+
+  const yearRaw = toFiniteNumber(obj.releaseYear);
+  const releaseYear = yearRaw && yearRaw >= 2005 && yearRaw <= 2027 ? Math.round(yearRaw) : 2024;
+
+  const aliases = Array.isArray(obj.aliases)
+    ? obj.aliases.map((a) => cleanText(a)).filter(Boolean).slice(0, 10)
+    : [];
+
+  const relatedModels = Array.isArray(obj.relatedModels)
+    ? Array.from(
+        new Set(
+          obj.relatedModels
+            .map((r) => cleanText(r))
+            .filter((r) => r.length >= 2 && r.toLowerCase() !== canonicalName.toLowerCase())
+        )
+      ).slice(0, 5)
+    : [];
+
+  const rawTrims = Array.isArray(obj.trims) ? obj.trims : [];
+  const trims: UniversalTrimOption[] = rawTrims
+    .map((t, idx) => {
+      if (typeof t === "string") {
+        return { id: `trim-${idx + 1}`, label: cleanText(t, "기본 구성") };
+      }
+      if (!t || typeof t !== "object") return null;
+      const to = t as Record<string, unknown>;
+      return {
+        id: slugifyTech(cleanText(to.id, `trim-${idx + 1}`)),
+        label: cleanText(to.label, `구성 ${idx + 1}`),
       };
+    })
+    .filter((t): t is UniversalTrimOption => Boolean(t));
+
+  if (trims.length === 0) {
+    trims.push({ id: "standard", label: "기본 출고 사양" });
+  }
+
+  const metricsMap =
+    obj.metrics && typeof obj.metrics === "object" && !Array.isArray(obj.metrics)
+      ? (obj.metrics as Record<string, unknown>)
+      : {};
+  const rawHeroArr = (Array.isArray(obj.heroMetrics) ? obj.heroMetrics : []).filter(
+    (x): x is Record<string, unknown> => Boolean(x && typeof x === "object")
+  );
+  const rawBarArr = (Array.isArray(obj.quantBars) ? obj.quantBars : []).filter(
+    (x): x is Record<string, unknown> => Boolean(x && typeof x === "object")
+  );
+
+  // Track resolved numeric slot values so hero, bars, and 3D coordinates stay 100% synchronized!
+  const resolvedValues = new Map<string, number>();
+  let extractedCount = 0;
+
+  // 1) Build Fixed Quant Bars (3 slots)
+  const quantBars: UniversalQuantBar[] = tmpl.barSlots.map((slot) => {
+    const found = extractSlotValue(
+      slot.slotKey,
+      slot.aliases,
+      slot.forbiddenTextRe,
+      metricsMap,
+      rawHeroArr,
+      rawBarArr
+    );
+    const num = found ? found.num : slot.fallbackValue;
+    if (found) extractedCount++;
+    resolvedValues.set(slot.slotKey, num);
+
+    const ceiling = Math.max(slot.ceiling, Math.round(num * 1.12));
+    return {
+      id: slot.slotKey,
+      slotKey: slot.slotKey,
+      label: slot.label,
+      displayValue: formatMetricDisplay(num, slot.unit, slot.unit.length >= 2 && slot.unit !== "Hz" && slot.unit !== "GB" && slot.unit !== "MP"),
+      numericValue: num,
+      barValue: num,
+      unit: slot.unit,
+      ceiling,
+      higherIsBetter: slot.higherIsBetter,
+      source: found?.source || slot.defaultSource,
+      focus3d: slot.focus3d,
+    };
+  });
+
+  // 2) Build Fixed Hero Metrics (4 slots)
+  const heroMetrics: UniversalHeroMetric[] = tmpl.heroSlots.map((slot) => {
+    const found = extractSlotValue(
+      slot.slotKey,
+      slot.aliases,
+      slot.forbiddenTextRe,
+      metricsMap,
+      rawHeroArr,
+      rawBarArr
+    );
+    // Sync shared slots (e.g. multi_score <-> cb_r23_multi / gb6_multi)
+    let rawNum: number;
+    if (found) {
+      extractedCount++;
+      rawNum = found.num;
+    } else if (slot.slotKey === "multi_score" && (resolvedValues.has("cb_r23_multi") || resolvedValues.has("gb6_multi"))) {
+      rawNum = resolvedValues.get("cb_r23_multi") ?? resolvedValues.get("gb6_multi") ?? slot.fallbackValue;
+    } else if (resolvedValues.has(slot.slotKey)) {
+      rawNum = resolvedValues.get(slot.slotKey)!;
+    } else {
+      rawNum = slot.fallbackValue;
     }
 
-    const barOverrides: UniversalTrimOption["barOverrides"] = {};
-    for (const bar of b) {
-      barOverrides[bar.id] = {
-        displayValue: bar.displayValue,
-        numericValue: bar.numericValue,
-        barValue: bar.barValue,
-      };
+    const num = slot.normalizeNumeric ? slot.normalizeNumeric(rawNum, found?.rawText) : rawNum;
+    resolvedValues.set(slot.slotKey, num);
+
+    // Keep synced bar aligned if multi_score was extracted from hero only
+    if (slot.slotKey === "multi_score") {
+      const targetBar = quantBars.find((b) => b.slotKey === "cb_r23_multi" || b.slotKey === "gb6_multi");
+      if (targetBar && found && targetBar.numericValue === (tmpl.barSlots.find((bs) => bs.slotKey === targetBar.slotKey)?.fallbackValue ?? 0)) {
+        targetBar.numericValue = num;
+        targetBar.barValue = num;
+        targetBar.displayValue = formatMetricDisplay(num, targetBar.unit);
+        targetBar.ceiling = Math.max(targetBar.ceiling, Math.round(num * 1.12));
+        resolvedValues.set(targetBar.slotKey, num);
+      }
     }
 
     return {
-      id: t.id,
-      label: t.label,
-      heroOverrides,
-      barOverrides,
-      specOverrides: {
-        cpu: { value: t.cpu },
-        gpu: { value: t.gpu },
-        ram: { value: ram.main, sub: ram.sub, numericValue: t.ramGb },
+      id: slot.slotKey,
+      slotKey: slot.slotKey,
+      label: slot.label,
+      displayValue: formatMetricDisplay(num, slot.unit, slot.spaceBeforeUnit),
+      subLabel: found?.sub || slot.defaultSubLabel,
+      quant: {
+        numericValue: num,
+        unit: slot.unit,
+        higherIsBetter: slot.higherIsBetter,
+        spaceBeforeUnit: slot.spaceBeforeUnit,
+        suffix: slot.suffix,
       },
-      xyzOverride: pNode ? [pNode.rawX, pNode.rawY, pNode.rawZ] : undefined,
+      focus3d: slot.focus3d,
     };
   });
+
+  // Require at least 1 real numeric signal from raw payload (prevents normalizing total garbage)
+  if (extractedCount === 0 && !obj.specGroups && !obj.specs) {
+    return null;
+  }
+
+  // 3) Build Fixed Spec Groups (guaranteed non-empty rows!)
+  const specsObj =
+    obj.specs && typeof obj.specs === "object" && !Array.isArray(obj.specs)
+      ? (obj.specs as Record<string, unknown>)
+      : {};
+  const rawSpecRowsFlat: Array<{ key: string; label: string; value: string; sub?: string }> = [];
+  if (Array.isArray(obj.specGroups)) {
+    for (const g of obj.specGroups) {
+      if (!g || typeof g !== "object") continue;
+      const rows = Array.isArray((g as Record<string, unknown>).rows)
+        ? ((g as Record<string, unknown>).rows as unknown[])
+        : [];
+      for (const r of rows) {
+        if (!r || typeof r !== "object") continue;
+        const ro = r as Record<string, unknown>;
+        const val = cleanText(ro.value);
+        if (!val) continue;
+        rawSpecRowsFlat.push({
+          key: cleanText(ro.key).toLowerCase(),
+          label: cleanText(ro.label).toLowerCase(),
+          value: val,
+          sub: cleanText(ro.sub) || undefined,
+        });
+      }
+    }
+  }
+
+  const findSpecRowValue = (rowDef: FixedSpecRowDef): { value: string; sub?: string } => {
+    for (const k of [rowDef.key, ...rowDef.aliases]) {
+      const direct = specsObj[k];
+      if (typeof direct === "string" && cleanText(direct)) {
+        return { value: cleanText(direct) };
+      }
+    }
+    const keysLower = [rowDef.key, ...rowDef.aliases].map((a) => a.toLowerCase());
+    for (const flat of rawSpecRowsFlat) {
+      if (keysLower.some((k) => flat.key === k || flat.key.includes(k) || flat.label.includes(k))) {
+        return { value: flat.value, sub: flat.sub };
+      }
+    }
+    // Non-empty deterministic fallback from trims / hero metrics (ZERO blank cells!)
+    if (rowDef.key === "processor") return { value: trims[0]?.label || `${brand} 공식 프로세서` };
+    if (rowDef.key === "graphics") return { value: `${brand} 통합/전용 그래픽` };
+    if (rowDef.key === "memory_storage") return { value: trims[0]?.label || "출고 옵션별 상이" };
+    if (rowDef.key === "display_panel") {
+      const nits = resolvedValues.get("brightness_nits");
+      return { value: nits ? `최대 ${Math.round(nits)} nits 디스플레이` : `${categoryLabel} 공식 패널` };
+    }
+    if (rowDef.key === "charging_power") {
+      const wh = resolvedValues.get("battery_wh");
+      const mah = resolvedValues.get("battery_mah");
+      if (wh) return { value: `${wh} Wh 내장 배터리 · USB-C PD 충전` };
+      if (mah) return { value: `${Math.round(mah).toLocaleString("ko-KR")} mAh · 고속 충전 지원` };
+      return { value: "제조사 공식 전원 · 충전 규격" };
+    }
+    return { value: "제조사 공식 출고 사양 기준" };
+  };
+
+  const specGroups: UniversalSpecGroup[] = tmpl.specGroups.map((gDef) => ({
+    id: gDef.id,
+    title: gDef.title,
+    rows: gDef.rows.map((rDef): UniversalSpecRow => {
+      const found = findSpecRowValue(rDef);
+      return {
+        key: rDef.key,
+        label: rDef.label,
+        value: found.value,
+        sub: found.sub,
+      };
+    }),
+  }));
+
+  // 4) Checkpoints (strictly 3)
+  const rawCps = Array.isArray(obj.checkPoints) ? obj.checkPoints : [];
+  const checkPoints: InspectionPoint[] = rawCps
+    .map((c, idx) => {
+      if (!c || typeof c !== "object") return null;
+      const co = c as Record<string, unknown>;
+      const label = cleanText(co.label, `검수 항목 ${idx + 1}`);
+      const value = cleanText(co.value);
+      const detail = cleanText(co.detail);
+      if (!value) return null;
+      const toneRaw = cleanText(co.tone, "neutral");
+      const tone: InspectionPoint["tone"] =
+        toneRaw === "positive" || toneRaw === "caution" ? toneRaw : "neutral";
+      return {
+        id: slugifyTech(cleanText(co.id, `cp-${idx + 1}`)),
+        label,
+        value,
+        detail: detail || `${label} 정상 작동 및 외관 손상 여부 확인`,
+        tone,
+      };
+    })
+    .filter((c): c is InspectionPoint => Boolean(c))
+    .slice(0, 3);
+
+  while (checkPoints.length < 3) {
+    const idx = checkPoints.length;
+    checkPoints.push({
+      id: `cp-auto-${idx + 1}`,
+      label: idx === 0 ? "외관 · 기능 검수" : idx === 1 ? "구성품 · 시리얼" : "단자 · 배터리 상태",
+      value:
+        idx === 0
+          ? "핵심 하드웨어 정상 작동 확인"
+          : idx === 1
+          ? "정품 시리얼 · 보증 이력 확인"
+          : "충전 단자 · 전원 안정성 점검",
+      detail: "KREAM 리퍼비시 및 중고 거래 시 필수 확인 기준에 따라 실물 상태를 점검하세요.",
+      tone: "neutral",
+    });
+  }
+
+  // 5) Synchronized Pure 3D Coordinates (ZERO peers!)
+  const getCoord = (slotKey: string, fallback: number): number =>
+    resolvedValues.get(slotKey) ?? fallback;
+
+  const primaryCoords: [number, number, number] = [
+    getCoord(tmpl.primarySlotKeys[0], tmpl.primaryBounds[0][0]),
+    getCoord(tmpl.primarySlotKeys[1], tmpl.primaryBounds[1][0]),
+    getCoord(tmpl.primarySlotKeys[2], tmpl.primaryBounds[2][0]),
+  ];
+
+  const secondaryCoords: [number, number, number] | undefined =
+    tmpl.secondaryAxes && tmpl.secondarySlotKeys && tmpl.secondaryBounds
+      ? [
+          getCoord(tmpl.secondarySlotKeys[0], tmpl.secondaryBounds[0][0]),
+          getCoord(tmpl.secondarySlotKeys[1], tmpl.secondaryBounds[1][0]),
+          getCoord(tmpl.secondarySlotKeys[2], tmpl.secondaryBounds[2][0]),
+        ]
+      : undefined;
+
+  const space3d: UniversalSpace3D = {
+    primaryModeLabel: tmpl.primaryModeLabel,
+    primaryAxes: tmpl.primaryAxes,
+    primaryCoords,
+    primaryBounds: tmpl.primaryBounds,
+    secondaryModeLabel: tmpl.secondaryModeLabel,
+    secondaryAxes: tmpl.secondaryAxes,
+    secondaryCoords,
+    secondaryBounds: tmpl.secondaryBounds,
+    peers: [], // V3.2: strictly ZERO unrequested peer dots
+  };
+
+  const sources = Array.isArray(obj.sources)
+    ? Array.from(new Set(obj.sources.map((s) => cleanText(s)).filter(Boolean))).slice(0, 5)
+    : [];
+  if (sources.length === 0) sources.push("제조사 공식 제원", "공인 실측 DB");
 
   return {
     schemaVersion: 3,
-    slug: device.slug,
-    canonicalName: device.canonicalName,
-    shortName: device.shortName,
-    brand: device.brand,
-    domain: device.category,
-    categoryLabel: legacyCategoryLabel(device),
-    releaseYear: device.releaseYear,
-    aliases: device.aliases,
-    relatedModels: discoverCatalogRelatedModels(device),
+    slug,
+    canonicalName,
+    shortName,
+    brand,
+    domain,
+    slotFamily: family,
+    categoryLabel,
+    releaseYear,
+    aliases,
+    relatedModels,
     trims,
-    heroMetrics: buildHeroMetricsFromLegacy(device, baseTrim),
-    quantBars: buildQuantBarsFromLegacy(device, baseTrim),
-    specGroups: buildSpecGroupsFromLegacy(device, baseTrim),
-    checkPoints: buildInspectionPoints(device, baseTrim),
-    space3d: baseSpace,
-    sources: device.sources,
-    legacy: device,
+    heroMetrics,
+    quantBars,
+    specGroups,
+    checkPoints,
+    space3d,
+    sources,
   };
 }
 
@@ -604,74 +1851,41 @@ export function resolveActiveUniversalView(
   space3d: UniversalSpace3D;
 } {
   const trim = (trimId ? spec.trims.find((t) => t.id === trimId) : undefined) ?? spec.trims[0];
-  if (!trim) {
-    return {
-      trim: { id: "default", label: "기본 구성" },
-      heroMetrics: spec.heroMetrics,
-      quantBars: spec.quantBars,
-      specGroups: spec.specGroups,
-      space3d: spec.space3d,
-    };
-  }
-
-  const heroMetrics = spec.heroMetrics.map((m) => {
-    const ov = trim.heroOverrides?.[m.id];
-    if (!ov) return m;
-    return {
-      ...m,
-      displayValue: ov.displayValue ?? m.displayValue,
-      subLabel: ov.subLabel ?? m.subLabel,
-      quant: {
-        ...m.quant,
-        numericValue: ov.numericValue !== undefined ? ov.numericValue : m.quant.numericValue,
-      },
-    };
-  });
-
-  const quantBars = spec.quantBars.map((b) => {
-    const ov = trim.barOverrides?.[b.id];
-    if (!ov) return b;
-    return {
-      ...b,
-      displayValue: ov.displayValue ?? b.displayValue,
-      numericValue: ov.numericValue ?? b.numericValue,
-      barValue: ov.barValue ?? ov.numericValue ?? b.barValue,
-      ceiling: Math.max(b.ceiling, ov.barValue ?? ov.numericValue ?? b.numericValue),
-    };
-  });
-
-  const specGroups = spec.specGroups.map((g) => ({
-    ...g,
-    rows: g.rows.map((r) => {
-      const ov = trim.specOverrides?.[r.key];
-      if (!ov) return r;
-      return {
-        ...r,
-        value: ov.value ?? r.value,
-        sub: ov.sub ?? r.sub,
-        quant:
-          r.quant && ov.numericValue !== undefined
-            ? { ...r.quant, numericValue: ov.numericValue }
-            : r.quant,
-      };
-    }),
-  }));
-
-  const space3d: UniversalSpace3D = {
-    ...spec.space3d,
-    primaryCoords: trim.xyzOverride ?? spec.space3d.primaryCoords,
-    secondaryCoords: trim.secondaryXyzOverride ?? spec.space3d.secondaryCoords,
+  return {
+    trim: trim ?? { id: "standard", label: "기본 구성" },
+    heroMetrics: spec.heroMetrics,
+    quantBars: spec.quantBars,
+    specGroups: spec.specGroups,
+    space3d: spec.space3d,
   };
-
-  return { trim, heroMetrics, quantBars, specGroups, space3d };
 }
 
-/**
- * Produces a lightweight DeviceSpec shim for non-PC open-world devices so backwards-compatible
- * API consumers expecting `device.canonicalName` / `device.trims` never break.
- */
+export function inferMetricFocus3D(
+  slotKeyOrLabel: string,
+  unit: string,
+  space3d: UniversalSpace3D
+): MetricFocusRef {
+  const low = `${slotKeyOrLabel} ${unit}`.toLowerCase();
+  const checkAxes = (axes: [UniversalSpaceAxis, UniversalSpaceAxis, UniversalSpaceAxis], mode: "performance" | "mobility") => {
+    for (let i = 0; i < 3; i++) {
+      const a = axes[i];
+      if (a.unit && unit && a.unit.toLowerCase() === unit.toLowerCase() && unit.toLowerCase() !== "pts") {
+        return { mode, axisIndex: i as 0 | 1 | 2 };
+      }
+      if (a.label.toLowerCase().includes(slotKeyOrLabel.toLowerCase()) || low.includes(a.label.toLowerCase().split(" ")[0])) {
+        return { mode, axisIndex: i as 0 | 1 | 2 };
+      }
+    }
+    return null;
+  };
+  return (
+    checkAxes(space3d.primaryAxes, "performance") ??
+    (space3d.secondaryAxes ? checkAxes(space3d.secondaryAxes, "mobility") : null) ??
+    { mode: "performance", axisIndex: 1, dynamicY: true }
+  );
+}
+
 export function universalToLegacyShim(u: UniversalDeviceSpec): DeviceSpec {
-  if (u.legacy) return u.legacy;
   const legacyCat: DeviceCategory =
     u.domain === "mac" ||
     u.domain === "laptop" ||
@@ -702,535 +1916,15 @@ export function universalToLegacyShim(u: UniversalDeviceSpec): DeviceSpec {
         gb6Single: Math.max(1, Math.round(x)),
         cbR23MultiOrGb6Multi: Math.max(1, Math.round(y)),
         gpu3dMarkOrMetal: Math.max(1, Math.round(z)),
-        multiMetricKind: "gb6_multi",
+        multiMetricKind: "cb_r23_multi",
         gpuMetricKind: "gb6_gpu",
       },
     })),
-    ramSpec: {
-      standard: u.categoryLabel,
-      slotType: "soldered_fixed",
-      maxRamGb: 16,
-    },
-    display: {
-      sizeInch: null,
-      resolution: null,
-      panelType: null,
-      refreshHz: null,
-      brightnessNits: null,
-    },
-    battery: {
-      capacityWhOrMah: null,
-      unit: "Wh",
-      chargingSpec: u.specGroups[2]?.rows[0]?.value ?? "제조사 공식 사양",
-    },
-    weightGrams: 500,
+    ramSpec: { standard: u.categoryLabel, slotType: "soldered_fixed", maxRamGb: 16 },
+    display: { sizeInch: null, resolution: null, panelType: null, refreshHz: null, brightnessNits: null },
+    battery: { capacityWhOrMah: null, unit: "Wh", chargingSpec: u.specGroups[2]?.rows[0]?.value ?? "제조사 공식 사양" },
+    weightGrams: 1000,
     sources: u.sources,
-  };
-}
-
-// ============================================================================
-// RUNTIME SCHEMA VALIDATOR & NORMALIZER FOR OPEN-WORLD RESOLVER OUTPUT
-// ============================================================================
-
-const PRICE_SCRUB_RE = /(?:약\s*)?\d{1,3}(?:,\d{3})+\s*원|\d+\s*만원|\$\s*\d{2,5}/g;
-const CJK_IDEOGRAPH_RE = /[\u4E00-\u9FFF\u3040-\u30FF]+/g;
-
-function cleanText(val: unknown, fallback = ""): string {
-  if (typeof val !== "string") return fallback;
-  return val.replace(PRICE_SCRUB_RE, "").replace(CJK_IDEOGRAPH_RE, "").replace(/\s+/g, " ").trim() || fallback;
-}
-
-function toFiniteNumber(val: unknown): number | null {
-  if (typeof val === "number" && Number.isFinite(val)) return val;
-  if (typeof val === "string") {
-    const cleaned = val.replace(/,/g, "").match(/-?\d+(?:\.\d+)?/);
-    if (cleaned) {
-      const n = Number(cleaned[0]);
-      if (Number.isFinite(n)) return n;
-    }
-  }
-  return null;
-}
-
-export const SUBJECTIVE_OR_PRICE_AXIS_RE =
-  /음질|가격|가성비|디자인|만족도?|인기|평점|체감|sound\s*quality|audio\s*quality|price|value\s*for\s*money|design|rating/i;
-
-export function isObjectiveAxisLabel(label: string): boolean {
-  const trimmed = label.trim();
-  if (!trimmed) return false;
-  return !SUBJECTIVE_OR_PRICE_AXIS_RE.test(trimmed);
-}
-
-export function getDefaultAxesForDomain(domain: TechDomain): [UniversalSpaceAxis, UniversalSpaceAxis, UniversalSpaceAxis] {
-  switch (domain) {
-    case "camera":
-      return [
-        { label: "유효 화소", unit: "MP", higherIsBetter: true },
-        { label: "연사 · 영상 체급", unit: "pts", higherIsBetter: true },
-        { label: "휴대성 (무게)", unit: "g", higherIsBetter: false },
-      ];
-    case "audio":
-      return [
-        { label: "배터리 지속", unit: "h", higherIsBetter: true },
-        { label: "ANC 감쇠 체급", unit: "pts", higherIsBetter: true },
-        { label: "경량성 (무게)", unit: "g", higherIsBetter: false },
-      ];
-    case "monitor":
-      return [
-        { label: "주사율", unit: "Hz", higherIsBetter: true },
-        { label: "최대 밝기", unit: "nits", higherIsBetter: true },
-        { label: "해상도 · 응답 체급", unit: "pts", higherIsBetter: true },
-      ];
-    case "wearable":
-      return [
-        { label: "배터리 지속", unit: "h", higherIsBetter: true },
-        { label: "화면 밝기", unit: "nits", higherIsBetter: true },
-        { label: "경량성 (무게)", unit: "g", higherIsBetter: false },
-      ];
-    case "console":
-    case "umpc":
-      return [
-        { label: "그래픽 연산", unit: "pts", higherIsBetter: true },
-        { label: "화면 · 출력 체급", unit: "pts", higherIsBetter: true },
-        { label: "휴대성 (무게)", unit: "g", higherIsBetter: false },
-      ];
-    case "gpu":
-      return [
-        { label: "래스터 성능", unit: "pts", higherIsBetter: true },
-        { label: "VRAM 용량", unit: "GB", higherIsBetter: true },
-        { label: "정격 전력 (TDP)", unit: "W", higherIsBetter: false },
-      ];
-    case "cpu":
-      return [
-        { label: "싱글 연산 (GB6)", unit: "pts", higherIsBetter: true },
-        { label: "멀티 연산 (CB R23)", unit: "pts", higherIsBetter: true },
-        { label: "정격 전력 (TDP)", unit: "W", higherIsBetter: false },
-      ];
-    case "phone":
-    case "tablet":
-      return [
-        { label: "싱글 연산 (GB6)", unit: "pts", higherIsBetter: true },
-        { label: "멀티 연산 (GB6)", unit: "pts", higherIsBetter: true },
-        { label: "그래픽 (GPU)", unit: "pts", higherIsBetter: true },
-      ];
-    default:
-      return [
-        { label: "싱글 연산 (GB6)", unit: "pts", higherIsBetter: true },
-        { label: "멀티 연산 (CB R23)", unit: "pts", higherIsBetter: true },
-        { label: "그래픽 (3D)", unit: "pts", higherIsBetter: true },
-      ];
-  }
-}
-
-function axisSemanticScore(metricLabel: string, metricUnit: string, axis: UniversalSpaceAxis): number {
-  const mLab = metricLabel.toLowerCase();
-  const aLab = axis.label.toLowerCase();
-  const mUnit = metricUnit.toLowerCase().trim();
-  const aUnit = axis.unit.toLowerCase().trim();
-
-  let score = 0;
-  if (mUnit && aUnit && mUnit === aUnit && mUnit !== "pts") score += 4;
-  if (aLab.includes(mLab) || mLab.includes(aLab)) score += 6;
-
-  const groups: Array<[RegExp, RegExp]> = [
-    [/싱글|single/i, /싱글|single/i],
-    [/멀티|multi|cinebench/i, /멀티|multi|cinebench/i],
-    [/그래픽|gpu|3dmark|time\s*spy|metal|래스터/i, /그래픽|gpu|3d|time\s*spy|래스터/i],
-    [/밝기|nits|니트/i, /밝기|nits|니트/i],
-    [/배터리|지속|wh|mah|시간/i, /배터리|지속|wh|mah|시간/i],
-    [/무게|가벼움|경량|weight|휴대/i, /무게|가벼움|경량|weight|휴대/i],
-    [/화소|mp|메가픽셀/i, /화소|mp/i],
-    [/연사|fps|동영상|영상/i, /연사|영상|동영상/i],
-    [/주사율|hz/i, /주사율|hz/i],
-    [/vram|메모리/i, /vram/i],
-    [/tdp|전력|소비전력/i, /tdp|전력|소비전력/i],
-    [/anc|노이즈/i, /anc|노이즈/i],
-    [/화면|크기|인치|형/i, /화면|크기|인치/i],
-    [/iso/i, /iso/i],
-  ];
-
-  for (const [reM, reA] of groups) {
-    if (reM.test(mLab) && reA.test(aLab)) score += 5;
-  }
-  return score;
-}
-
-/**
- * Deterministically maps any quantitative hero metric or benchmark bar to its optimal 3D mode & axis.
- * When a metric does not match any of the default 3/6 axes, marks `dynamicY: true` so clicking it
- * binds that metric directly onto the vertical Y axis.
- */
-export function inferMetricFocus3D(
-  label: string,
-  unit: string,
-  space3d: UniversalSpace3D
-): MetricFocusRef {
-  let best: MetricFocusRef | null = null;
-  let bestScore = 0;
-
-  space3d.primaryAxes.forEach((axis, idx) => {
-    const s = axisSemanticScore(label, unit, axis);
-    if (s > bestScore) {
-      bestScore = s;
-      best = { mode: "performance", axisIndex: idx as 0 | 1 | 2 };
-    }
-  });
-
-  if (space3d.secondaryAxes) {
-    space3d.secondaryAxes.forEach((axis, idx) => {
-      const s = axisSemanticScore(label, unit, axis);
-      if (s > bestScore) {
-        bestScore = s;
-        best = { mode: "mobility", axisIndex: idx as 0 | 1 | 2 };
-      }
-    });
-  }
-
-  if (best && bestScore >= 4) return best;
-  return { mode: "performance", axisIndex: 1, dynamicY: true };
-}
-
-export function normalizeUniversalSpec(raw: unknown): UniversalDeviceSpec | null {
-  if (!raw || typeof raw !== "object") return null;
-  const obj = raw as Record<string, unknown>;
-
-  const canonicalName = cleanText(obj.canonicalName);
-  const brand = cleanText(obj.brand);
-  if (!canonicalName || canonicalName.length < 2 || !brand) return null;
-
-  const rawDomain = cleanText(obj.domain, "other").toLowerCase() as TechDomain;
-  const domain: TechDomain = VALID_DOMAINS.has(rawDomain) ? rawDomain : "other";
-  const categoryLabel = cleanText(obj.categoryLabel, DOMAIN_LABELS[domain]);
-  const slug = slugifyTech(cleanText(obj.slug, canonicalName));
-  const shortName = cleanText(obj.shortName, canonicalName).slice(0, 30);
-
-  const yearRaw = toFiniteNumber(obj.releaseYear);
-  const releaseYear = yearRaw && yearRaw >= 2005 && yearRaw <= 2027 ? Math.round(yearRaw) : 2024;
-
-  const aliases = Array.isArray(obj.aliases)
-    ? obj.aliases.map((a) => cleanText(a)).filter(Boolean).slice(0, 10)
-    : [];
-
-  const relatedModels = Array.isArray(obj.relatedModels)
-    ? Array.from(
-        new Set(
-          obj.relatedModels
-            .map((r) => cleanText(r))
-            .filter((r) => r.length >= 2 && r.toLowerCase() !== canonicalName.toLowerCase())
-        )
-      ).slice(0, 5)
-    : [];
-
-  // Trims
-  const rawTrims = Array.isArray(obj.trims) ? obj.trims : [];
-  const trims: UniversalTrimOption[] = rawTrims
-    .map((t, idx) => {
-      if (typeof t === "string") {
-        return { id: `trim-${idx + 1}`, label: cleanText(t, "기본 구성") };
-      }
-      if (!t || typeof t !== "object") return null;
-      const to = t as Record<string, unknown>;
-      const label = cleanText(to.label, `구성 ${idx + 1}`);
-      const id = slugifyTech(cleanText(to.id, `trim-${idx + 1}`));
-      const trimOut: UniversalTrimOption = { id, label };
-      if (to.heroOverrides && typeof to.heroOverrides === "object") {
-        trimOut.heroOverrides = to.heroOverrides as UniversalTrimOption["heroOverrides"];
-      }
-      if (to.barOverrides && typeof to.barOverrides === "object") {
-        trimOut.barOverrides = to.barOverrides as UniversalTrimOption["barOverrides"];
-      }
-      if (to.specOverrides && typeof to.specOverrides === "object") {
-        trimOut.specOverrides = to.specOverrides as UniversalTrimOption["specOverrides"];
-      }
-      if (Array.isArray(to.xyzOverride) && to.xyzOverride.length === 3) {
-        const nums = to.xyzOverride.map(toFiniteNumber);
-        if (nums.every((n): n is number => n !== null && n > 0)) {
-          trimOut.xyzOverride = [nums[0], nums[1], nums[2]];
-        }
-      }
-      return trimOut;
-    })
-    .filter((t): t is UniversalTrimOption => Boolean(t));
-
-  if (trims.length === 0) {
-    trims.push({ id: "standard", label: "기본 출고 사양" });
-  }
-
-  // Hero metrics (require at least 2, normalize to 4)
-  const rawHero = Array.isArray(obj.heroMetrics) ? obj.heroMetrics : [];
-  const heroMetrics: UniversalHeroMetric[] = rawHero
-    .map((h, idx): UniversalHeroMetric | null => {
-      if (!h || typeof h !== "object") return null;
-      const ho = h as Record<string, unknown>;
-      const label = cleanText(ho.label);
-      const displayValue = cleanText(ho.displayValue);
-      if (!label || !displayValue) return null;
-      const qObj = (ho.quant && typeof ho.quant === "object" ? ho.quant : ho) as Record<string, unknown>;
-      const numericValue = toFiniteNumber(qObj.numericValue);
-      const unit = cleanText(qObj.unit, "");
-      const higherIsBetter = typeof qObj.higherIsBetter === "boolean" ? qObj.higherIsBetter : true;
-      return {
-        id: slugifyTech(cleanText(ho.id, `hero-${idx + 1}`)),
-        label,
-        displayValue,
-        subLabel: cleanText(ho.subLabel, label),
-        quant: {
-          numericValue,
-          unit,
-          higherIsBetter,
-          spaceBeforeUnit: unit.length >= 2 && unit !== "Hz" && unit !== "GB" && unit !== "MP" && unit !== "g",
-          suffix: !higherIsBetter ? (unit === "g" || unit === "kg" ? "가벼움" : unit === "W" ? "저전력" : "우세") : undefined,
-        },
-      };
-    })
-    .filter((x): x is UniversalHeroMetric => x !== null)
-    .slice(0, 4);
-
-  if (heroMetrics.length < 2) return null;
-
-  // Quant bars (normalize 3 bars)
-  const rawBars = Array.isArray(obj.quantBars) ? obj.quantBars : [];
-  const quantBars: UniversalQuantBar[] = rawBars
-    .map((b, idx): UniversalQuantBar | null => {
-      if (!b || typeof b !== "object") return null;
-      const bo = b as Record<string, unknown>;
-      const label = cleanText(bo.label);
-      const num = toFiniteNumber(bo.numericValue);
-      if (!label || num === null || num <= 0) return null;
-      const unit = cleanText(bo.unit, "");
-      const rawCeil = toFiniteNumber(bo.ceiling);
-      const ceiling = rawCeil && rawCeil > 0 ? Math.max(rawCeil, num * 1.05) : Math.max(num * 1.25, 100);
-      const displayValue = cleanText(
-        bo.displayValue,
-        `${num >= 1000 ? fmtNum(num) : num}${unit && unit !== "pts" ? ` ${unit}` : ""}`
-      );
-      return {
-        id: slugifyTech(cleanText(bo.id, `bar-${idx + 1}`)),
-        label,
-        displayValue,
-        numericValue: num,
-        barValue: num,
-        unit,
-        ceiling,
-        higherIsBetter: typeof bo.higherIsBetter === "boolean" ? bo.higherIsBetter : true,
-        source: cleanText(bo.source, "제조사 공식 제원"),
-      };
-    })
-    .filter((x): x is UniversalQuantBar => x !== null)
-    .slice(0, 3);
-
-  if (quantBars.length === 0) return null;
-
-  // Spec groups (3~4 sections)
-  const rawGroups = Array.isArray(obj.specGroups) ? obj.specGroups : [];
-  const specGroups: UniversalSpecGroup[] = rawGroups
-    .map((g, gIdx): UniversalSpecGroup | null => {
-      if (!g || typeof g !== "object") return null;
-      const go = g as Record<string, unknown>;
-      const title = cleanText(go.title);
-      const rawRows = Array.isArray(go.rows) ? go.rows : [];
-      const rows: UniversalSpecRow[] = rawRows
-        .map((r, rIdx): UniversalSpecRow | null => {
-          if (!r || typeof r !== "object") return null;
-          const ro = r as Record<string, unknown>;
-          const label = cleanText(ro.label);
-          const value = cleanText(ro.value);
-          if (!label || !value) return null;
-          let quant: QuantMeta | undefined;
-          if (ro.quant && typeof ro.quant === "object") {
-            const qo = ro.quant as Record<string, unknown>;
-            const nv = toFiniteNumber(qo.numericValue);
-            if (nv !== null && nv > 0) {
-              quant = {
-                numericValue: nv,
-                unit: cleanText(qo.unit, ""),
-                higherIsBetter: typeof qo.higherIsBetter === "boolean" ? qo.higherIsBetter : true,
-              };
-            }
-          }
-          return {
-            key: slugifyTech(cleanText(ro.key, `row-${gIdx}-${rIdx}`)),
-            label,
-            value,
-            sub: cleanText(ro.sub) || undefined,
-            quant,
-          };
-        })
-        .filter((r): r is UniversalSpecRow => r !== null);
-
-      if (!title || rows.length === 0) return null;
-      return {
-        id: slugifyTech(cleanText(go.id, `group-${gIdx + 1}`)),
-        title,
-        rows: rows.slice(0, 5),
-      };
-    })
-    .filter((g): g is UniversalSpecGroup => g !== null)
-    .slice(0, 4);
-
-  if (specGroups.length === 0) return null;
-
-  // Checkpoints (ensure exactly 3)
-  const rawCps = Array.isArray(obj.checkPoints) ? obj.checkPoints : [];
-  const checkPoints: InspectionPoint[] = rawCps
-    .map((c, idx) => {
-      if (!c || typeof c !== "object") return null;
-      const co = c as Record<string, unknown>;
-      const label = cleanText(co.label, `검수 항목 ${idx + 1}`);
-      const value = cleanText(co.value);
-      const detail = cleanText(co.detail);
-      if (!value) return null;
-      const toneRaw = cleanText(co.tone, "neutral");
-      const tone: InspectionPoint["tone"] =
-        toneRaw === "positive" || toneRaw === "caution" ? toneRaw : "neutral";
-      return {
-        id: slugifyTech(cleanText(co.id, `cp-${idx + 1}`)),
-        label,
-        value,
-        detail: detail || `${label} 정상 작동 및 외관 손상 여부 확인`,
-        tone,
-      };
-    })
-    .filter((c): c is InspectionPoint => Boolean(c))
-    .slice(0, 3);
-
-  while (checkPoints.length < 3) {
-    const idx = checkPoints.length;
-    checkPoints.push({
-      id: `cp-auto-${idx + 1}`,
-      label: idx === 0 ? "외관 · 기능 검수" : idx === 1 ? "구성품 · 시리얼" : "단자 · 배터리 상태",
-      value: idx === 0 ? "핵심 하드웨어 정상 작동 확인" : idx === 1 ? "정품 시리얼 · 보증 이력 확인" : "충전 단자 · 전원 안정성 점검",
-      detail: "KREAM 리퍼비시 및 중고 거래 시 필수 확인 기준에 따라 실물 상태를 점검하세요.",
-      tone: "neutral",
-    });
-  }
-
-  // Space 3D
-  const defaultAxes = getDefaultAxesForDomain(domain);
-  const rawS3 = (obj.space3d && typeof obj.space3d === "object" ? obj.space3d : {}) as Record<string, unknown>;
-
-  const parseAxes = (rawAxes: unknown): [UniversalSpaceAxis, UniversalSpaceAxis, UniversalSpaceAxis] | null => {
-    if (!Array.isArray(rawAxes) || rawAxes.length !== 3) return null;
-    const mapped = rawAxes.map((a, idx) => {
-      if (!a || typeof a !== "object") return defaultAxes[idx];
-      const ao = a as Record<string, unknown>;
-      const rawLabel = cleanText(ao.label, defaultAxes[idx].label);
-      const isObj = isObjectiveAxisLabel(rawLabel);
-      return {
-        label: isObj ? rawLabel : defaultAxes[idx].label,
-        unit: isObj ? cleanText(ao.unit, defaultAxes[idx].unit) : defaultAxes[idx].unit,
-        higherIsBetter: isObj
-          ? typeof ao.higherIsBetter === "boolean"
-            ? ao.higherIsBetter
-            : defaultAxes[idx].higherIsBetter
-          : defaultAxes[idx].higherIsBetter,
-      };
-    });
-    return [mapped[0], mapped[1], mapped[2]];
-  };
-
-  const primaryAxes = parseAxes(rawS3.primaryAxes ?? rawS3.axes) ?? defaultAxes;
-  const parseCoords = (rawCoords: unknown): [number, number, number] | null => {
-    if (!Array.isArray(rawCoords) || rawCoords.length !== 3) return null;
-    const nums = rawCoords.map(toFiniteNumber);
-    if (nums.some((n) => n === null || n <= 0)) return null;
-    return [nums[0]!, nums[1]!, nums[2]!];
-  };
-
-  const fallbackCoords: [number, number, number] = [
-    quantBars[0]?.numericValue ?? 70,
-    quantBars[1]?.numericValue ?? quantBars[0]?.numericValue ?? 70,
-    quantBars[2]?.numericValue ?? quantBars[0]?.numericValue ?? 70,
-  ];
-  const primaryCoords = parseCoords(rawS3.primaryCoords ?? rawS3.coords) ?? fallbackCoords;
-
-  const secondaryAxes = parseAxes(rawS3.secondaryAxes) ?? undefined;
-  const secondaryCoords = parseCoords(rawS3.secondaryCoords) ?? undefined;
-
-  const rawPeers = Array.isArray(rawS3.peers) ? rawS3.peers : [];
-  const seenPeerSlugs = new Set<string>([slug]);
-  const peers: UniversalSpacePeer[] = [];
-
-  for (const p of rawPeers) {
-    if (!p || typeof p !== "object") continue;
-    const po = p as Record<string, unknown>;
-    const pName = cleanText(po.canonicalName ?? po.name);
-    if (!pName || pName.toLowerCase() === canonicalName.toLowerCase()) continue;
-    const pSlug = slugifyTech(cleanText(po.slug, pName));
-    if (seenPeerSlugs.has(pSlug)) continue;
-    const px = toFiniteNumber(po.x);
-    const py = toFiniteNumber(po.y);
-    const pz = toFiniteNumber(po.z);
-    if (px === null || py === null || pz === null || px <= 0 || py <= 0 || pz <= 0) continue;
-
-    seenPeerSlugs.add(pSlug);
-    const mx = toFiniteNumber(po.mx) ?? undefined;
-    const my = toFiniteNumber(po.my) ?? undefined;
-    const mz = toFiniteNumber(po.mz) ?? undefined;
-
-    peers.push({
-      slug: pSlug,
-      canonicalName: pName,
-      shortName: cleanText(po.shortName, pName).slice(0, 24),
-      trimLabel: cleanText(po.trimLabel) || undefined,
-      x: px,
-      y: py,
-      z: pz,
-      mx: mx && mx > 0 ? mx : undefined,
-      my: my && my > 0 ? my : undefined,
-      mz: mz && mz > 0 ? mz : undefined,
-    });
-    if (peers.length >= 8) break;
-  }
-
-  const sources = Array.isArray(obj.sources)
-    ? Array.from(new Set(obj.sources.map((s) => cleanText(s)).filter(Boolean))).slice(0, 5)
-    : [];
-  if (sources.length === 0) sources.push("제조사 공식 제원", "공인 실측 DB");
-
-  const space3d: UniversalSpace3D = {
-    primaryModeLabel: cleanText(
-      rawS3.primaryModeLabel,
-      domain === "camera" || domain === "audio" || domain === "monitor" || domain === "wearable"
-        ? "핵심 체급 3D"
-        : "성능 3D"
-    ),
-    primaryAxes,
-    primaryCoords,
-    secondaryModeLabel: secondaryAxes && secondaryCoords ? cleanText(rawS3.secondaryModeLabel, "휴대 · 화면 3D") : undefined,
-    secondaryAxes,
-    secondaryCoords,
-    peers,
-  };
-
-  // Attach deterministic 3D axis focus mappings to every hero metric & quantitative bar
-  const mappedHeroMetrics = heroMetrics.map((m) => ({
-    ...m,
-    focus3d: m.focus3d ?? inferMetricFocus3D(m.label, m.quant.unit, space3d),
-  }));
-  const mappedQuantBars = quantBars.map((b) => ({
-    ...b,
-    focus3d: b.focus3d ?? inferMetricFocus3D(b.label, b.unit, space3d),
-  }));
-
-  return {
-    schemaVersion: 3,
-    slug,
-    canonicalName,
-    shortName,
-    brand,
-    domain,
-    categoryLabel,
-    releaseYear,
-    aliases,
-    relatedModels,
-    trims,
-    heroMetrics: mappedHeroMetrics,
-    quantBars: mappedQuantBars,
-    specGroups,
-    checkPoints,
-    space3d,
-    sources,
   };
 }
 
@@ -1240,12 +1934,9 @@ export function isUniversalCompatibleWithGuard(spec: UniversalDeviceSpec, guard:
 
   const corpus = `${spec.canonicalName} ${spec.shortName} ${spec.aliases.join(" ")} ${spec.trims.map((t) => t.label).join(" ")} ${spec.specGroups.flatMap((g) => g.rows.map((r) => r.value)).join(" ")}`.toLowerCase();
 
-  if (guard.platformHint === "amd" && !/amd|ryzen/i.test(corpus)) {
-    return false;
-  }
-  if (guard.platformHint === "intel" && !/intel|core/i.test(corpus)) {
-    return false;
-  }
+  if (guard.platformHint === "amd" && !/amd|ryzen/i.test(corpus)) return false;
+  if (guard.platformHint === "intel" && !/intel|core/i.test(corpus)) return false;
+
   for (const tok of guard.genTokens) {
     if (/^m\d{1,2}$/.test(tok)) {
       if (!new RegExp(`(?:^|[^a-z0-9])${tok}(?=$|[^0-9])`, "i").test(corpus)) return false;
