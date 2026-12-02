@@ -100,12 +100,20 @@ export interface QuantMeta {
   tolerance?: number;
 }
 
+export interface MetricFocusRef {
+  mode: "performance" | "mobility";
+  axisIndex: 0 | 1 | 2;
+  /** True when the metric is outside the default 3/6 axes and dynamically binds to the Y axis on click */
+  dynamicY?: boolean;
+}
+
 export interface UniversalHeroMetric {
   id: string;
   label: string;
   displayValue: string;
   subLabel: string;
   quant: QuantMeta;
+  focus3d?: MetricFocusRef;
 }
 
 export interface UniversalQuantBar {
@@ -119,6 +127,7 @@ export interface UniversalQuantBar {
   ceiling: number;
   higherIsBetter: boolean;
   source: string;
+  focus3d?: MetricFocusRef;
 }
 
 export interface UniversalSpecRow {

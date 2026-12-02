@@ -443,7 +443,7 @@ function buildUniversalPrompt(rawQuery: string, evidence: string): string {
 1. Google Search와 공식 제조사 제원/벤치마크(Notebookcheck, Geekbench 6, UL 3DMark, DPReview, RTINGS, TechPowerUp)로 실측 수치만 작성. 가격(원/만원/$) 절대 금지.
 2. 오직 미출시 허구 모델(맥미니 M7, 아이폰 99, RTX 9090)이나 물리적 모순(맥북 라이젠)만 {"status":"not_found"} 반환.
 3. 세부 세대 없는 시리즈명("씽크패드 p16s", "에어팟 프로", "소니 a7c", "LG 그램 16")은 현행 대표 정식 출시 모델로 완성하고 relatedModels에 타 세대/파생 3~4개 기재.
-4. domain에 최적화된 3D 축 3개(space3d.primaryAxes, 3축 모두 기기 간 변별력 있는 숫자 수치 사용)와 동급 대표 실존 기기 6개(space3d.peers) 좌표를 반드시 포함. (무게·TDP는 higherIsBetter:false)
+4. domain에 최적화된 객관적 정량·물리 3D 축 3개(space3d.primaryAxes — 주관적·가격 표현 "음질/가격/가성비/디자인/만족도" 절대 금지, 기기 간 변별력 있는 실측 숫자 수치만 사용)와 동급 대표 실존 기기 6개(space3d.peers) 좌표를 반드시 포함. (무게·TDP는 higherIsBetter:false)
 5. 중국어·일본어 한자 절대 금지(오직 한국어·영문·숫자만 사용). 마크다운/설명/줄바꿈 없이 공백을 최소화한 **1줄(minified) 순수 JSON 객체 하나**만 간결하게 출력. 각 설명 문자열은 28자 이내로 압축.
 
 스키마(1줄 JSON):

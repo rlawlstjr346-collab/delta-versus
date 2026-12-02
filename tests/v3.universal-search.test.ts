@@ -5,12 +5,21 @@ import { GET as suggestGet, OPTIONS as suggestOptions } from "@/app/api/v1/sugge
 import { inspectQueryIdentity, MASTER_CATALOG, matchCatalogDevice } from "@/lib/catalog";
 import { compareNumericMetric } from "@/lib/diff";
 import { D1_CACHE_PREFIX, extractJsonObject, resolveDeviceQuery } from "@/lib/resolver";
-import { buildUniversalSpace3DScene, getAlwaysVisibleLabelNodes } from "@/lib/space3d";
+import {
+  buildUniversalSpace3DScene,
+  getAlwaysVisibleLabelNodes,
+  getCameraPresetForAxis,
+  project3DPoint,
+} from "@/lib/space3d";
+import type { TechDomain } from "@/lib/types";
 import {
   catalogDeviceToUniversal,
   getDefaultAxesForDomain,
+  inferMetricFocus3D,
+  isObjectiveAxisLabel,
   isUniversalCompatibleWithGuard,
   normalizeUniversalSpec,
+  SUBJECTIVE_OR_PRICE_AXIS_RE,
 } from "@/lib/universal";
 
 describe("DELTA. V3 범용 테크 통합검색 & 도메인 적응형 3D · KREAM 임베드 검증", () => {
@@ -243,5 +252,135 @@ describe("DELTA. V3 범용 테크 통합검색 & 도메인 적응형 3D · KREAM
     expect(css).toContain("z-index: 60");
     expect(css).toContain("rgba(255, 255, 255, 0.90)");
     expect(embed).toContain("initialEmbed");
+  });
+
+  it("7) V3.1 도메인별 3D 축에 주관적/가격 축('음질', '가격', '가성비', '디자인')이 0건이고 오염 응답도 자동 정제된다", () => {
+    const allDomains: TechDomain[] = [
+      "mac",
+      "laptop",
+      "desktop",
+      "phone",
+      "tablet",
+      "umpc",
+      "console",
+      "camera",
+      "audio",
+      "monitor",
+      "wearable",
+      "gpu",
+      "cpu",
+      "other",
+    ];
+
+    for (const d of allDomains) {
+      const axes = getDefaultAxesForDomain(d);
+      expect(axes).toHaveLength(3);
+      for (const a of axes) {
+        expect(isObjectiveAxisLabel(a.label), `${d} axis "${a.label}" must be objective`).toBe(true);
+        expect(a.label).not.toMatch(SUBJECTIVE_OR_PRICE_AXIS_RE);
+      }
+    }
+
+    // Dirty AI output with subjective/price axes must be auto-sanitized to objective domain axes
+    const sanitizedAudio = normalizeUniversalSpec({
+      slug: "sony-wh-1000xm5",
+      canonicalName: "Sony WH-1000XM5",
+      shortName: "WH-1000XM5",
+      brand: "Sony",
+      domain: "audio",
+      categoryLabel: "무선 노이즈캔슬링 헤드폰",
+      releaseYear: 2022,
+      trims: [{ id: "std", label: "기본" }],
+      heroMetrics: [
+        { id: "bat", label: "배터리 지속", displayValue: "30 시간", subLabel: "ANC ON", quant: { numericValue: 30, unit: "h", higherIsBetter: true } },
+        { id: "w", label: "무게", displayValue: "250 g", subLabel: "본체", quant: { numericValue: 250, unit: "g", higherIsBetter: false } },
+      ],
+      quantBars: [
+        { id: "b1", label: "배터리 지속", displayValue: "30 h", numericValue: 30, unit: "h", ceiling: 60, higherIsBetter: true, source: "Sony" },
+      ],
+      specGroups: [{ id: "g1", title: "배터리", rows: [{ key: "k1", label: "재생", value: "30시간" }] }],
+      space3d: {
+        primaryAxes: [
+          { label: "음질", unit: "pts", higherIsBetter: true },
+          { label: "가격 대비 성능", unit: "pts", higherIsBetter: true },
+          { label: "무게", unit: "g", higherIsBetter: false },
+        ],
+        primaryCoords: [30, 90, 250],
+        peers: [
+          { slug: "bose-qc-ultra", canonicalName: "Bose QC Ultra", shortName: "QC Ultra", x: 24, y: 92, z: 250 },
+        ],
+      },
+    })!;
+
+    expect(sanitizedAudio.space3d.primaryAxes[0].label).not.toMatch(SUBJECTIVE_OR_PRICE_AXIS_RE);
+    expect(sanitizedAudio.space3d.primaryAxes[1].label).not.toMatch(SUBJECTIVE_OR_PRICE_AXIS_RE);
+    expect(sanitizedAudio.space3d.primaryAxes[0].label).toBe("배터리 지속");
+    expect(sanitizedAudio.space3d.primaryAxes[1].label).toBe("ANC 감쇠 체급");
+    expect(sanitizedAudio.space3d.primaryAxes[2].label).toBe("무게");
+  });
+
+  it("8) V3.1 heroMetrics/quantBars 클릭 → 3D 모드·축 매핑, 동적 Y축 바인딩, 줌 투영 및 카메라 프리셋 무결성을 검증한다", () => {
+    const m4 = catalogDeviceToUniversal(matchCatalogDevice("맥북프로 m4")!.device);
+    expect(m4.heroMetrics).toHaveLength(4);
+    expect(m4.quantBars).toHaveLength(3);
+
+    // MacBook Pro 14 M4 hero metrics map cleanly to performance Y (multi), mobility X (nits), mobility Z (weight), mobility Y (battery)
+    expect(m4.heroMetrics[0].focus3d).toEqual({ mode: "performance", axisIndex: 1 });
+    expect(m4.heroMetrics[1].focus3d).toEqual({ mode: "mobility", axisIndex: 0 });
+    expect(m4.heroMetrics[2].focus3d).toEqual({ mode: "mobility", axisIndex: 2 });
+    expect(m4.heroMetrics[3].focus3d).toEqual({ mode: "mobility", axisIndex: 1 });
+
+    // Quant bars map to X (single), Y (multi), Z (gpu)
+    expect(m4.quantBars[0].focus3d).toEqual({ mode: "performance", axisIndex: 0 });
+    expect(m4.quantBars[1].focus3d).toEqual({ mode: "performance", axisIndex: 1 });
+    expect(m4.quantBars[2].focus3d).toEqual({ mode: "performance", axisIndex: 2 });
+
+    // GPU TDP (outside default 3 axes) binds dynamically onto Y axis
+    const rtx = catalogDeviceToUniversal(matchCatalogDevice("RTX 5080")!.device);
+    const tdpMetric = rtx.heroMetrics.find((m) => m.id === "weight-or-power")!;
+    expect(tdpMetric.focus3d?.dynamicY).toBe(true);
+    const dynScene = buildUniversalSpace3DScene(rtx, rtx.trims[0].id, null, null, "performance", {
+      label: tdpMetric.label,
+      unit: "W",
+      higherIsBetter: false,
+      primaryValue: 360,
+    });
+    expect(dynScene.axes.yLabel).toBe("정격 소비전력 (TDP)");
+    expect(dynScene.axes.yHigherIsBetter).toBe(false);
+
+    // Open-world camera metric inference
+    const camSpace = {
+      primaryModeLabel: "핵심 체급 3D",
+      primaryAxes: getDefaultAxesForDomain("camera"),
+      primaryCoords: [33, 86, 514] as [number, number, number],
+      peers: [],
+    };
+    expect(inferMetricFocus3D("유효 화소", "MP", camSpace)).toEqual({ mode: "performance", axisIndex: 0 });
+    expect(inferMetricFocus3D("바디 무게", "g", camSpace)).toEqual({ mode: "performance", axisIndex: 2 });
+    expect(inferMetricFocus3D("최대 셔터 속도", "s", camSpace).dynamicY).toBe(true);
+
+    // Distinct camera presets per axis & zoom scales spread cleanly around cube center
+    const pX = getCameraPresetForAxis(0);
+    const pY = getCameraPresetForAxis(1);
+    const pZ = getCameraPresetForAxis(2);
+    expect(pX.yaw).not.toBe(pZ.yaw);
+    expect(pY.pitch).toBeLessThan(pX.pitch);
+    expect(pX.zoom).toBe(1.18);
+
+    const pt1 = project3DPoint(1, 0, 0, -0.62, 0.4, 900, 320, 1.0);
+    const pt2 = project3DPoint(1, 0, 0, -0.62, 0.4, 900, 320, 1.6);
+    expect(Math.abs(pt2.sx - 450)).toBeGreaterThan(Math.abs(pt1.sx - 450));
+
+    // Verify V3.1 UI hooks & live analysis stage exist
+    const root = process.cwd();
+    const wb = fs.readFileSync(path.join(root, "components/RefurbWorkbench.tsx"), "utf8");
+    const stage = fs.readFileSync(path.join(root, "components/SpecStage3D.tsx"), "utf8");
+    expect(wb).toContain("공식 제원과 실측 데이터를 검색하고 있습니다");
+    expect(wb).toContain("top-progress-bar");
+    expect(wb).toContain("suggest-spinner");
+    expect(wb).toContain("3D 기준");
+    expect(stage).toContain("passive: false");
+    expect(stage).toContain("stage-zoom-bar");
+    expect(stage).toContain("기준(0)");
   });
 });

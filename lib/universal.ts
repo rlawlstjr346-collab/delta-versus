@@ -12,6 +12,7 @@ import type {
   DeviceSpec,
   DeviceTrim,
   InspectionPoint,
+  MetricFocusRef,
   QuantMeta,
   TechDomain,
   UniversalDeviceSpec,
@@ -189,6 +190,12 @@ function discoverCatalogRelatedModels(device: DeviceSpec): string[] {
 }
 
 function buildHeroMetricsFromLegacy(device: DeviceSpec, trim: DeviceTrim): UniversalHeroMetric[] {
+  const canUseMobility =
+    device.display.brightnessNits !== null &&
+    device.battery.capacityWhOrMah !== null &&
+    device.battery.unit !== "W" &&
+    device.weightGrams > 0;
+
   const multiLabel = fmtMultiLabel(device, trim);
   const m1: UniversalHeroMetric = {
     id: "primary-perf",
@@ -200,6 +207,7 @@ function buildHeroMetricsFromLegacy(device: DeviceSpec, trim: DeviceTrim): Unive
       unit: "",
       higherIsBetter: true,
     },
+    focus3d: { mode: "performance", axisIndex: 1 },
   };
 
   let m2: UniversalHeroMetric;
@@ -210,6 +218,7 @@ function buildHeroMetricsFromLegacy(device: DeviceSpec, trim: DeviceTrim): Unive
       displayValue: fmtNum(trim.benchmarks.gpu3dMarkOrMetal),
       subLabel: "3DMark Time Spy Graphics 기준",
       quant: { numericValue: trim.benchmarks.gpu3dMarkOrMetal, unit: "", higherIsBetter: true },
+      focus3d: { mode: "performance", axisIndex: 2 },
     };
   } else if (!device.display.sizeInch || !device.display.panelType) {
     m2 = {
@@ -218,6 +227,7 @@ function buildHeroMetricsFromLegacy(device: DeviceSpec, trim: DeviceTrim): Unive
       displayValue: "외장 출력",
       subLabel: "본체 내장 화면 없음 · 외장 모니터 연결",
       quant: { numericValue: null, unit: "nits", higherIsBetter: true },
+      focus3d: { mode: "performance", axisIndex: 2 },
     };
   } else {
     const subParts = [
@@ -237,6 +247,9 @@ function buildHeroMetricsFromLegacy(device: DeviceSpec, trim: DeviceTrim): Unive
         higherIsBetter: true,
         spaceBeforeUnit: true,
       },
+      focus3d: canUseMobility
+        ? { mode: "mobility", axisIndex: 0 }
+        : { mode: "performance", axisIndex: 1, dynamicY: true },
     };
   }
 
@@ -254,6 +267,7 @@ function buildHeroMetricsFromLegacy(device: DeviceSpec, trim: DeviceTrim): Unive
         higherIsBetter: false,
         suffix: "저전력",
       },
+      focus3d: { mode: "performance", axisIndex: 1, dynamicY: true },
     };
   } else {
     m3 = {
@@ -267,6 +281,9 @@ function buildHeroMetricsFromLegacy(device: DeviceSpec, trim: DeviceTrim): Unive
         higherIsBetter: false,
         suffix: "가벼움",
       },
+      focus3d: canUseMobility
+        ? { mode: "mobility", axisIndex: 2 }
+        : { mode: "performance", axisIndex: 1, dynamicY: true },
     };
   }
 
@@ -284,6 +301,7 @@ function buildHeroMetricsFromLegacy(device: DeviceSpec, trim: DeviceTrim): Unive
         suffix: "용량",
         useMultiplierOnExactMultiple: true,
       },
+      focus3d: { mode: "performance", axisIndex: 0 },
     };
   } else if (!device.battery.capacityWhOrMah) {
     m4 = {
@@ -292,6 +310,7 @@ function buildHeroMetricsFromLegacy(device: DeviceSpec, trim: DeviceTrim): Unive
       displayValue: "AC 전원",
       subLabel: device.battery.chargingSpec,
       quant: { numericValue: null, unit: "W", higherIsBetter: true },
+      focus3d: { mode: "performance", axisIndex: 1 },
     };
   } else {
     const unit = device.battery.unit;
@@ -307,6 +326,9 @@ function buildHeroMetricsFromLegacy(device: DeviceSpec, trim: DeviceTrim): Unive
         higherIsBetter: unit !== "W",
         spaceBeforeUnit: true,
       },
+      focus3d: canUseMobility
+        ? { mode: "mobility", axisIndex: 1 }
+        : { mode: "performance", axisIndex: 1, dynamicY: true },
     };
   }
 
@@ -327,6 +349,7 @@ function buildQuantBarsFromLegacy(device: DeviceSpec, trim: DeviceTrim): Univers
       ceiling: Math.max(ceil.single, trim.benchmarks.gb6Single),
       higherIsBetter: true,
       source: device.sources[0] ?? "Geekbench 6 DB",
+      focus3d: { mode: "performance", axisIndex: 0 },
     });
   }
   bars.push({
@@ -339,6 +362,7 @@ function buildQuantBarsFromLegacy(device: DeviceSpec, trim: DeviceTrim): Univers
     ceiling: Math.max(ceil.multi, trim.benchmarks.cbR23MultiOrGb6Multi),
     higherIsBetter: true,
     source: fmtMultiLabel(device, trim),
+    focus3d: { mode: "performance", axisIndex: 1 },
   });
   const gpuCal = calibratedGpu(trim, device.category);
   bars.push({
@@ -351,6 +375,7 @@ function buildQuantBarsFromLegacy(device: DeviceSpec, trim: DeviceTrim): Univers
     ceiling: Math.max(ceil.gpuCalibrated, gpuCal),
     higherIsBetter: true,
     source: fmtGpuLabel(trim),
+    focus3d: { mode: "performance", axisIndex: 2 },
   });
   return bars;
 }
@@ -727,6 +752,15 @@ function toFiniteNumber(val: unknown): number | null {
   return null;
 }
 
+export const SUBJECTIVE_OR_PRICE_AXIS_RE =
+  /음질|가격|가성비|디자인|만족도?|인기|평점|체감|sound\s*quality|audio\s*quality|price|value\s*for\s*money|design|rating/i;
+
+export function isObjectiveAxisLabel(label: string): boolean {
+  const trimmed = label.trim();
+  if (!trimmed) return false;
+  return !SUBJECTIVE_OR_PRICE_AXIS_RE.test(trimmed);
+}
+
 export function getDefaultAxesForDomain(domain: TechDomain): [UniversalSpaceAxis, UniversalSpaceAxis, UniversalSpaceAxis] {
   switch (domain) {
     case "camera":
@@ -738,7 +772,7 @@ export function getDefaultAxesForDomain(domain: TechDomain): [UniversalSpaceAxis
     case "audio":
       return [
         { label: "배터리 지속", unit: "h", higherIsBetter: true },
-        { label: "ANC · 음향 체급", unit: "pts", higherIsBetter: true },
+        { label: "ANC 감쇠 체급", unit: "pts", higherIsBetter: true },
         { label: "경량성 (무게)", unit: "g", higherIsBetter: false },
       ];
     case "monitor":
@@ -764,13 +798,13 @@ export function getDefaultAxesForDomain(domain: TechDomain): [UniversalSpaceAxis
       return [
         { label: "래스터 성능", unit: "pts", higherIsBetter: true },
         { label: "VRAM 용량", unit: "GB", higherIsBetter: true },
-        { label: "전력효율 (TDP)", unit: "W", higherIsBetter: false },
+        { label: "정격 전력 (TDP)", unit: "W", higherIsBetter: false },
       ];
     case "cpu":
       return [
         { label: "싱글 연산 (GB6)", unit: "pts", higherIsBetter: true },
         { label: "멀티 연산 (CB R23)", unit: "pts", higherIsBetter: true },
-        { label: "전력효율 (TDP)", unit: "W", higherIsBetter: false },
+        { label: "정격 전력 (TDP)", unit: "W", higherIsBetter: false },
       ];
     case "phone":
     case "tablet":
@@ -786,6 +820,74 @@ export function getDefaultAxesForDomain(domain: TechDomain): [UniversalSpaceAxis
         { label: "그래픽 (3D)", unit: "pts", higherIsBetter: true },
       ];
   }
+}
+
+function axisSemanticScore(metricLabel: string, metricUnit: string, axis: UniversalSpaceAxis): number {
+  const mLab = metricLabel.toLowerCase();
+  const aLab = axis.label.toLowerCase();
+  const mUnit = metricUnit.toLowerCase().trim();
+  const aUnit = axis.unit.toLowerCase().trim();
+
+  let score = 0;
+  if (mUnit && aUnit && mUnit === aUnit && mUnit !== "pts") score += 4;
+  if (aLab.includes(mLab) || mLab.includes(aLab)) score += 6;
+
+  const groups: Array<[RegExp, RegExp]> = [
+    [/싱글|single/i, /싱글|single/i],
+    [/멀티|multi|cinebench/i, /멀티|multi|cinebench/i],
+    [/그래픽|gpu|3dmark|time\s*spy|metal|래스터/i, /그래픽|gpu|3d|time\s*spy|래스터/i],
+    [/밝기|nits|니트/i, /밝기|nits|니트/i],
+    [/배터리|지속|wh|mah|시간/i, /배터리|지속|wh|mah|시간/i],
+    [/무게|가벼움|경량|weight|휴대/i, /무게|가벼움|경량|weight|휴대/i],
+    [/화소|mp|메가픽셀/i, /화소|mp/i],
+    [/연사|fps|동영상|영상/i, /연사|영상|동영상/i],
+    [/주사율|hz/i, /주사율|hz/i],
+    [/vram|메모리/i, /vram/i],
+    [/tdp|전력|소비전력/i, /tdp|전력|소비전력/i],
+    [/anc|노이즈/i, /anc|노이즈/i],
+    [/화면|크기|인치|형/i, /화면|크기|인치/i],
+    [/iso/i, /iso/i],
+  ];
+
+  for (const [reM, reA] of groups) {
+    if (reM.test(mLab) && reA.test(aLab)) score += 5;
+  }
+  return score;
+}
+
+/**
+ * Deterministically maps any quantitative hero metric or benchmark bar to its optimal 3D mode & axis.
+ * When a metric does not match any of the default 3/6 axes, marks `dynamicY: true` so clicking it
+ * binds that metric directly onto the vertical Y axis.
+ */
+export function inferMetricFocus3D(
+  label: string,
+  unit: string,
+  space3d: UniversalSpace3D
+): MetricFocusRef {
+  let best: MetricFocusRef | null = null;
+  let bestScore = 0;
+
+  space3d.primaryAxes.forEach((axis, idx) => {
+    const s = axisSemanticScore(label, unit, axis);
+    if (s > bestScore) {
+      bestScore = s;
+      best = { mode: "performance", axisIndex: idx as 0 | 1 | 2 };
+    }
+  });
+
+  if (space3d.secondaryAxes) {
+    space3d.secondaryAxes.forEach((axis, idx) => {
+      const s = axisSemanticScore(label, unit, axis);
+      if (s > bestScore) {
+        bestScore = s;
+        best = { mode: "mobility", axisIndex: idx as 0 | 1 | 2 };
+      }
+    });
+  }
+
+  if (best && bestScore >= 4) return best;
+  return { mode: "performance", axisIndex: 1, dynamicY: true };
 }
 
 export function normalizeUniversalSpec(raw: unknown): UniversalDeviceSpec | null {
@@ -1012,10 +1114,16 @@ export function normalizeUniversalSpec(raw: unknown): UniversalDeviceSpec | null
     const mapped = rawAxes.map((a, idx) => {
       if (!a || typeof a !== "object") return defaultAxes[idx];
       const ao = a as Record<string, unknown>;
+      const rawLabel = cleanText(ao.label, defaultAxes[idx].label);
+      const isObj = isObjectiveAxisLabel(rawLabel);
       return {
-        label: cleanText(ao.label, defaultAxes[idx].label),
-        unit: cleanText(ao.unit, defaultAxes[idx].unit),
-        higherIsBetter: typeof ao.higherIsBetter === "boolean" ? ao.higherIsBetter : defaultAxes[idx].higherIsBetter,
+        label: isObj ? rawLabel : defaultAxes[idx].label,
+        unit: isObj ? cleanText(ao.unit, defaultAxes[idx].unit) : defaultAxes[idx].unit,
+        higherIsBetter: isObj
+          ? typeof ao.higherIsBetter === "boolean"
+            ? ao.higherIsBetter
+            : defaultAxes[idx].higherIsBetter
+          : defaultAxes[idx].higherIsBetter,
       };
     });
     return [mapped[0], mapped[1], mapped[2]];
@@ -1080,6 +1188,31 @@ export function normalizeUniversalSpec(raw: unknown): UniversalDeviceSpec | null
     : [];
   if (sources.length === 0) sources.push("제조사 공식 제원", "공인 실측 DB");
 
+  const space3d: UniversalSpace3D = {
+    primaryModeLabel: cleanText(
+      rawS3.primaryModeLabel,
+      domain === "camera" || domain === "audio" || domain === "monitor" || domain === "wearable"
+        ? "핵심 체급 3D"
+        : "성능 3D"
+    ),
+    primaryAxes,
+    primaryCoords,
+    secondaryModeLabel: secondaryAxes && secondaryCoords ? cleanText(rawS3.secondaryModeLabel, "휴대 · 화면 3D") : undefined,
+    secondaryAxes,
+    secondaryCoords,
+    peers,
+  };
+
+  // Attach deterministic 3D axis focus mappings to every hero metric & quantitative bar
+  const mappedHeroMetrics = heroMetrics.map((m) => ({
+    ...m,
+    focus3d: m.focus3d ?? inferMetricFocus3D(m.label, m.quant.unit, space3d),
+  }));
+  const mappedQuantBars = quantBars.map((b) => ({
+    ...b,
+    focus3d: b.focus3d ?? inferMetricFocus3D(b.label, b.unit, space3d),
+  }));
+
   return {
     schemaVersion: 3,
     slug,
@@ -1092,19 +1225,11 @@ export function normalizeUniversalSpec(raw: unknown): UniversalDeviceSpec | null
     aliases,
     relatedModels,
     trims,
-    heroMetrics,
-    quantBars,
+    heroMetrics: mappedHeroMetrics,
+    quantBars: mappedQuantBars,
     specGroups,
     checkPoints,
-    space3d: {
-      primaryModeLabel: cleanText(rawS3.primaryModeLabel, domain === "camera" || domain === "audio" || domain === "monitor" || domain === "wearable" ? "핵심 체급 3D" : "성능 3D"),
-      primaryAxes,
-      primaryCoords,
-      secondaryModeLabel: secondaryAxes && secondaryCoords ? cleanText(rawS3.secondaryModeLabel, "휴대 · 화면 3D") : undefined,
-      secondaryAxes,
-      secondaryCoords,
-      peers,
-    },
+    space3d,
     sources,
   };
 }

@@ -15,6 +15,7 @@ import type {
   ResolveResult,
   SuggestItem,
   UniversalDeviceSpec,
+  UniversalHeroMetric,
   UniversalQuantBar,
   UniversalSpecGroup,
 } from "@/lib/types";
@@ -23,9 +24,10 @@ import {
   buildUniversalDanawaUrl,
   buildUniversalKreamUrl,
   catalogDeviceToUniversal,
+  inferMetricFocus3D,
   resolveActiveUniversalView,
 } from "@/lib/universal";
-import { SpecStage3D } from "./SpecStage3D";
+import { SpecStage3D, type StageFocusSpec } from "./SpecStage3D";
 
 interface RefurbWorkbenchProps {
   initialEmbed?: boolean;
@@ -142,6 +144,7 @@ function DeviceAutocompleteInput({
   // Start at -1 so pressing Enter ALWAYS runs open-world search for the exact typed text unless user arrowed down!
   const [activeIdx, setActiveIdx] = useState(-1);
   const [remoteItems, setRemoteItems] = useState<SuggestItem[]>([]);
+  const [isSuggesting, setIsSuggesting] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
 
   const localItems = useMemo<SuggestItem[]>(() => {
@@ -158,9 +161,13 @@ function DeviceAutocompleteInput({
 
   // Live open-world autocomplete via /api/v1/suggest (D1 index + KO/EN Wikipedia + Wikidata)
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setIsSuggesting(false);
+      return;
+    }
     const trimmed = value.trim();
     const controller = new AbortController();
+    setIsSuggesting(trimmed.length > 0);
     const timer = setTimeout(async () => {
       try {
         const res = await fetch(`/api/v1/suggest?q=${encodeURIComponent(trimmed)}&limit=7`, {
@@ -173,12 +180,17 @@ function DeviceAutocompleteInput({
         }
       } catch {
         // Ignore abort / offline
+      } finally {
+        if (!controller.signal.aborted) {
+          setIsSuggesting(false);
+        }
       }
-    }, trimmed ? 160 : 40);
+    }, trimmed ? 140 : 40);
 
     return () => {
       clearTimeout(timer);
       controller.abort();
+      setIsSuggesting(false);
     };
   }, [value, open]);
 
@@ -252,6 +264,9 @@ function DeviceAutocompleteInput({
           }
         }}
       />
+      {isSuggesting && (
+        <span className="ac-input-spinner" aria-hidden="true" data-testid="suggest-spinner" />
+      )}
       {value && (
         <button
           type="button"
@@ -337,9 +352,27 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
   const [trimIdA, setTrimIdA] = useState<string>(initialEmbed ? DEFAULT_EMBED_LEGACY.trims[0].id : "");
   const [trimIdB, setTrimIdB] = useState<string>("");
   const [loading, setLoading] = useState(false);
+  const [loadingMode, setLoadingMode] = useState<"solo" | "compare">("solo");
+  const [loadingStep, setLoadingStep] = useState<0 | 1 | 2>(0);
   const [loadingQueryLabel, setLoadingQueryLabel] = useState("");
+  const [stageFocus, setStageFocus] = useState<StageFocusSpec | null>(null);
 
   const shellRef = useRef<HTMLDivElement | null>(null);
+
+  // Advance live analysis stage indicator while `/api/v1/spec` is fetching
+  useEffect(() => {
+    if (!loading) {
+      setLoadingStep(0);
+      return;
+    }
+    setLoadingStep(0);
+    const t1 = setTimeout(() => setLoadingStep(1), 650);
+    const t2 = setTimeout(() => setLoadingStep(2), 1900);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+    };
+  }, [loading, loadingQueryLabel]);
 
   // Embed iframe dynamic height sync (`DELTA_EMBED_HEIGHT`)
   useEffect(() => {
@@ -465,6 +498,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
       setEditingSlot(null);
       setCompareAddInput("");
       setNavSearchInput("");
+      setStageFocus(null);
       if (!opts.skipPush) syncUrl(finalA, finalB, false);
 
       // 0ms instant catalog hit
@@ -497,8 +531,15 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
         return;
       }
 
+      const isCompareLookup = Boolean(finalB);
+      setLoadingMode(isCompareLookup ? "compare" : "solo");
+      setLoadingQueryLabel(isCompareLookup ? finalB : finalA);
+      if (!isCompareLookup) {
+        // Immediately transition to live analysis stage without freezing on stale previous device
+        setStateA(null);
+        setStateB(null);
+      }
       setLoading(true);
-      setLoadingQueryLabel(finalB ? `${finalA} vs ${finalB}` : finalA);
       try {
         const [resA, resB] = await Promise.all([
           resolveSingle(finalA),
@@ -627,12 +668,84 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
     if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
+  const scrollStageIntoViewIfNeeded = useCallback(() => {
+    const el = document.getElementById("sec-stage-anchor");
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.top < 12 || rect.bottom > window.innerHeight - 20) {
+      el.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }, []);
+
+  const handleToggleHeroFocus = useCallback(
+    (mA: UniversalHeroMetric, mB?: UniversalHeroMetric | null) => {
+      if (!universalA) return;
+      const focusKey = `hero:${mA.id}`;
+      if (stageFocus?.metricId === focusKey) {
+        setStageFocus(null);
+        return;
+      }
+      const ref = mA.focus3d ?? inferMetricFocus3D(mA.label, mA.quant.unit, universalA.space3d);
+      const useDyn =
+        Boolean(ref.dynamicY) &&
+        mA.quant.numericValue !== null &&
+        mA.quant.numericValue > 0;
+      setStageFocus({
+        metricId: focusKey,
+        label: mA.label,
+        mode: useDyn ? "performance" : ref.mode,
+        axisIndex: useDyn ? 1 : ref.axisIndex,
+        dynamicY: useDyn
+          ? {
+              label: mA.label,
+              unit: mA.quant.unit,
+              higherIsBetter: mA.quant.higherIsBetter,
+              primaryValue: mA.quant.numericValue!,
+              secondaryValue: mB?.quant.numericValue ?? null,
+            }
+          : null,
+      });
+    },
+    [universalA, stageFocus]
+  );
+
+  const handleToggleBarFocus = useCallback(
+    (bA: UniversalQuantBar, bB?: UniversalQuantBar | null) => {
+      if (!universalA) return;
+      const focusKey = `bar:${bA.id}`;
+      if (stageFocus?.metricId === focusKey) {
+        setStageFocus(null);
+        return;
+      }
+      const ref = bA.focus3d ?? inferMetricFocus3D(bA.label, bA.unit, universalA.space3d);
+      const useDyn = Boolean(ref.dynamicY) && bA.numericValue > 0;
+      setStageFocus({
+        metricId: focusKey,
+        label: bA.label,
+        mode: useDyn ? "performance" : ref.mode,
+        axisIndex: useDyn ? 1 : ref.axisIndex,
+        dynamicY: useDyn
+          ? {
+              label: bA.label,
+              unit: bA.unit,
+              higherIsBetter: bA.higherIsBetter,
+              primaryValue: bA.numericValue,
+              secondaryValue: bB?.numericValue ?? null,
+            }
+          : null,
+      });
+      scrollStageIntoViewIfNeeded();
+    },
+    [universalA, stageFocus, scrollStageIntoViewIfNeeded]
+  );
+
   // ============================================================================
   // VIEW 1: GENERAL TECH UNIVERSAL SEARCH HOME (`/`)
   // ============================================================================
   if (viewMode === "home" && !embedMode) {
     return (
       <div ref={shellRef} className="ac-home-shell" data-testid="ac-home-screen">
+        {loading && <div className="ac-top-progress" role="progressbar" aria-label="스펙 검색 진행 중" data-testid="top-progress-bar" />}
         <div className="ac-home-wrap">
           <div className="ac-home-wordmark" data-testid="ac-wordmark">
             DELTA<span className="ac-wordmark-dot">.</span>
@@ -712,18 +825,50 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
   // ============================================================================
   // VIEW 2: COMPACT ONE-GLANCE 980px SPEC SHEET + OPTIONAL KREAM EMBED FRAME
   // ============================================================================
+  const ANALYSIS_STEPS = [
+    "① 정식 모델 · 세대 식별",
+    "② 실측 벤치마크 · 제원 수집",
+    "③ 동급 3D 체급 공간 배치",
+  ] as const;
+
   const renderSpecSheetBody = () => (
     <>
-      {loading && !universalA ? (
-        <section className="ac-loading-skeleton" data-testid="ac-loading-panel" aria-live="polite">
-          <div className="ac-skel-eyebrow">오픈월드 공인 제원 · 3D 체급 수집 중</div>
-          <h1 className="ac-skel-title">{loadingQueryLabel}</h1>
+      {loading && (loadingMode === "solo" || !universalA) ? (
+        <section className="ac-loading-stage" data-testid="ac-loading-panel" aria-live="polite">
+          <div className="ac-analysis-head">
+            <div className="ac-analysis-status">
+              <span className="ac-analysis-spinner" aria-hidden="true" />
+              <h1 className="ac-analysis-title" data-testid="loading-headline">
+                &ldquo;{loadingQueryLabel}&rdquo;의 공식 제원과 실측 데이터를 검색하고 있습니다...
+              </h1>
+            </div>
+            <ol className="ac-analysis-steps" aria-label="실시간 스펙 분석 진행 단계">
+              {ANALYSIS_STEPS.map((stepText, idx) => {
+                const stateClass =
+                  idx < loadingStep ? "is-done" : idx === loadingStep ? "is-active" : "is-pending";
+                return (
+                  <li key={stepText} className={`ac-analysis-step ${stateClass}`} data-testid={`loading-step-${idx}`}>
+                    <span className="ac-step-indicator" aria-hidden="true">
+                      {idx < loadingStep ? "✓" : idx === loadingStep ? "●" : "○"}
+                    </span>
+                    <span>{stepText}</span>
+                  </li>
+                );
+              })}
+            </ol>
+          </div>
+
           <div className="ac-skel-stage" />
           <div className="ac-skel-kpis">
             <div className="ac-skel-box" />
             <div className="ac-skel-box" />
             <div className="ac-skel-box" />
             <div className="ac-skel-box" />
+          </div>
+          <div className="ac-skel-bars">
+            <div className="ac-skel-bar-card" />
+            <div className="ac-skel-bar-card" />
+            <div className="ac-skel-bar-card" />
           </div>
         </section>
       ) : hasNotFound ? (
@@ -1007,6 +1152,32 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
               </div>
             )}
 
+            {/* Inline Live Compare Analysis Banner when fetching 2nd uncached device */}
+            {loading && loadingMode === "compare" && (
+              <div className="ac-compare-loading-banner" data-testid="ac-compare-loading-banner" aria-live="polite">
+                <div className="ac-analysis-status">
+                  <span className="ac-analysis-spinner" aria-hidden="true" />
+                  <span className="ac-compare-loading-text">
+                    &ldquo;{loadingQueryLabel}&rdquo;의 공식 제원과 실측 데이터를 검색하고 있습니다...
+                  </span>
+                </div>
+                <ol className="ac-analysis-steps is-inline">
+                  {ANALYSIS_STEPS.map((stepText, idx) => {
+                    const stateClass =
+                      idx < loadingStep ? "is-done" : idx === loadingStep ? "is-active" : "is-pending";
+                    return (
+                      <li key={stepText} className={`ac-analysis-step ${stateClass}`}>
+                        <span className="ac-step-indicator" aria-hidden="true">
+                          {idx < loadingStep ? "✓" : idx === loadingStep ? "●" : "○"}
+                        </span>
+                        <span>{stepText}</span>
+                      </li>
+                    );
+                  })}
+                </ol>
+              </div>
+            )}
+
             {/* ============================================================
                 B. INLINE APPLE GALLERY #F5F5F7 3D STAGE + ONE-GLANCE 4-COL KPI BAR
                ============================================================ */}
@@ -1016,6 +1187,8 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                 primaryTrimId={viewA.trim.id}
                 secondary={universalB}
                 secondaryTrimId={viewB?.trim.id ?? null}
+                focus={stageFocus}
+                onClearFocus={() => setStageFocus(null)}
                 onSelectCompareQuery={(peerQuery) => {
                   void runLookup(universalA.canonicalName, peerQuery);
                 }}
@@ -1046,22 +1219,39 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
             )}
 
             {/* ============================================================
-                D. ONE-GLANCE 4-COL BIG CALLOUT BAR (`요약`)
+                D. ONE-GLANCE 4-COL BIG CALLOUT BAR (`요약`) — CLICK TO FOCUS 3D AXIS
                ============================================================ */}
             <section className="ac-section ac-section-summary" aria-labelledby="sec-summary" data-testid="sec-summary">
-              <h2 id="sec-summary" className="ac-section-title">
-                핵심 지표 요약
-              </h2>
+              <div className="ac-section-head-row">
+                <h2 id="sec-summary" className="ac-section-title">
+                  핵심 지표 요약
+                </h2>
+                <span className="ac-section-hint">지표 클릭 시 해당 축으로 3D 그래프 포커스</span>
+              </div>
 
               {!isCompare ? (
                 <div className="ac-solo-kpi-grid" data-testid="solo-kpi-4col">
-                  {viewA.heroMetrics.slice(0, 4).map((m) => (
-                    <div key={m.id} className="ac-callout-cell">
-                      <div className="ac-callout-kicker">{m.label}</div>
-                      <div className="ac-big-num is-compact-solo tabular">{m.displayValue}</div>
-                      <p className="ac-callout-sub">{m.subLabel}</p>
-                    </div>
-                  ))}
+                  {viewA.heroMetrics.slice(0, 4).map((m, idx) => {
+                    const isActive = stageFocus?.metricId === `hero:${m.id}`;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        className={`ac-callout-cell is-interactive ${isActive ? "is-focused" : ""}`}
+                        onClick={() => handleToggleHeroFocus(m, null)}
+                        aria-pressed={isActive}
+                        data-testid={`hero-metric-card-${idx}`}
+                        data-active={isActive ? "true" : "false"}
+                      >
+                        <div className="ac-callout-kicker-row">
+                          <span className="ac-callout-kicker">{m.label}</span>
+                          {isActive && <span className="ac-3d-badge">3D 기준</span>}
+                        </div>
+                        <div className="ac-big-num is-compact-solo tabular">{m.displayValue}</div>
+                        <p className="ac-callout-sub">{m.subLabel}</p>
+                      </button>
+                    );
+                  })}
                 </div>
               ) : (
                 viewB && (
@@ -1071,14 +1261,31 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                       const mB = viewB.heroMetrics[idx];
                       if (!mA && !mB) return null;
                       const diff = compareQuant(mA?.quant, mB?.quant);
+                      const isActive = Boolean(mA && stageFocus?.metricId === `hero:${mA.id}`);
                       return (
-                        <div key={idx} className="ac-callout-row ac-grid is-2col">
+                        <div
+                          key={idx}
+                          role="button"
+                          tabIndex={0}
+                          className={`ac-callout-row ac-grid is-2col is-interactive ${isActive ? "is-focused" : ""}`}
+                          onClick={() => mA && handleToggleHeroFocus(mA, mB)}
+                          onKeyDown={(e) => {
+                            if ((e.key === "Enter" || e.key === " ") && mA) {
+                              e.preventDefault();
+                              handleToggleHeroFocus(mA, mB);
+                            }
+                          }}
+                          aria-pressed={isActive}
+                          data-testid={`hero-metric-card-${idx}`}
+                          data-active={isActive ? "true" : "false"}
+                        >
                           <div className="ac-callout-cell">
                             {mA && (
                               <>
                                 <div className={`ac-big-num tabular ${diff?.aBetter ? "is-winner" : ""}`}>
                                   <span>{mA.displayValue}</span>
                                   {renderDeltaBadge("a", diff)}
+                                  {isActive && <span className="ac-3d-badge">3D 기준</span>}
                                 </div>
                                 <p className="ac-callout-sub">
                                   {mA.label} · {mA.subLabel}
@@ -1108,21 +1315,36 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
             </section>
 
             {/* ============================================================
-                E. QUANTITATIVE GAUGE BARS (`벤치마크 · 정량 체급`)
+                E. QUANTITATIVE GAUGE BARS (`벤치마크 · 정량 체급`) — CLICK TO FOCUS 3D
                ============================================================ */}
             <section className="ac-section" aria-labelledby="sec-bench" data-testid="sec-bench">
-              <h2 id="sec-bench" className="ac-section-title">
-                정량 체급 · 벤치마크
-              </h2>
+              <div className="ac-section-head-row">
+                <h2 id="sec-bench" className="ac-section-title">
+                  정량 체급 · 벤치마크
+                </h2>
+                <span className="ac-section-hint">항목 클릭 시 3D 축 연동</span>
+              </div>
 
               {!isCompare ? (
                 <div className="ac-solo-bench-grid">
-                  {viewA.quantBars.map((bar) => {
+                  {viewA.quantBars.map((bar, idx) => {
                     const val = bar.barValue ?? bar.numericValue;
                     const pct = Math.min(100, Math.max(8, Math.round((val / Math.max(bar.ceiling, val, 1)) * 100)));
+                    const isActive = stageFocus?.metricId === `bar:${bar.id}`;
                     return (
-                      <div key={bar.id} className="ac-bench-col">
-                        <h3 className="ac-row-label">{bar.label}</h3>
+                      <button
+                        key={bar.id}
+                        type="button"
+                        className={`ac-bench-col is-interactive ${isActive ? "is-focused" : ""}`}
+                        onClick={() => handleToggleBarFocus(bar, null)}
+                        aria-pressed={isActive}
+                        data-testid={`quant-bar-card-${idx}`}
+                        data-active={isActive ? "true" : "false"}
+                      >
+                        <div className="ac-callout-kicker-row">
+                          <h3 className="ac-row-label">{bar.label}</h3>
+                          {isActive && <span className="ac-3d-badge">3D 기준</span>}
+                        </div>
                         <div className="ac-bench-head tabular">
                           <span className="ac-bench-score is-winner">{bar.displayValue}</span>
                         </div>
@@ -1130,7 +1352,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                           <div className="ac-bar-fill is-winner" style={{ width: `${pct}%` }} />
                         </div>
                         <span className="ac-bench-src">{bar.source}</span>
-                      </div>
+                      </button>
                     );
                   })}
                 </div>
@@ -1156,10 +1378,29 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                         : 0;
                       const rowLabel =
                         bA && bB && bA.label !== bB.label ? `${bA.label} / ${bB.label}` : bA?.label ?? bB?.label ?? "";
+                      const isActive = Boolean(bA && stageFocus?.metricId === `bar:${bA.id}`);
 
                       return (
-                        <div key={idx} className="ac-spec-group">
-                          <h3 className="ac-row-label">{rowLabel}</h3>
+                        <div
+                          key={idx}
+                          role="button"
+                          tabIndex={0}
+                          className={`ac-spec-group is-interactive ${isActive ? "is-focused" : ""}`}
+                          onClick={() => bA && handleToggleBarFocus(bA, bB)}
+                          onKeyDown={(e) => {
+                            if ((e.key === "Enter" || e.key === " ") && bA) {
+                              e.preventDefault();
+                              handleToggleBarFocus(bA, bB);
+                            }
+                          }}
+                          aria-pressed={isActive}
+                          data-testid={`quant-bar-card-${idx}`}
+                          data-active={isActive ? "true" : "false"}
+                        >
+                          <div className="ac-callout-kicker-row">
+                            <h3 className="ac-row-label">{rowLabel}</h3>
+                            {isActive && <span className="ac-3d-badge">3D 기준</span>}
+                          </div>
                           <div className="ac-grid is-2col">
                             <div className="ac-bench-col">
                               {bA && (
@@ -1391,6 +1632,11 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
       data-mode={isCompare ? "compare" : "solo"}
       data-testid="ac-compare-sheet"
     >
+      {/* VIEWPORT-TOP 2px APPLE BLUE PROGRESS BAR (position: sticky, zero position: fixed) */}
+      {loading && (
+        <div className="ac-top-progress" role="progressbar" aria-label="스펙 검색 진행 중" data-testid="top-progress-bar" />
+      )}
+
       {/* 1. ALWAYS-READY TOP NAV WITH INTEGRATED SEARCH + [KREAM 탑재 뷰] SWITCH */}
       {!embedMode && (
         <header className="ac-topnav" data-testid="ac-topnav">

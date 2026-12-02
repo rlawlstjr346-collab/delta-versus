@@ -340,6 +340,37 @@ export function buildSpace3DScene(
  * 3) Pitch around Screen X horizontal axis
  * 4) Telephoto perspective (`cameraDist = 6.2`) without fisheye distortion
  */
+export interface DynamicYAxisOverride {
+  label: string;
+  unit: string;
+  higherIsBetter: boolean;
+  primaryValue: number;
+  secondaryValue?: number | null;
+}
+
+export interface CameraOrbitPreset {
+  yaw: number;
+  pitch: number;
+  zoom: number;
+}
+
+export const DEFAULT_ORBIT_YAW = -0.62;
+export const DEFAULT_ORBIT_PITCH = 0.4;
+export const MIN_STAGE_ZOOM = 0.65;
+export const MAX_STAGE_ZOOM = 2.4;
+
+/**
+ * Optimal roll-free turntable camera presets that maximize visual spread for each principal axis.
+ * - Axis 0 (X): front-aligned wide X spread
+ * - Axis 1 (Y): low-elevation view maximizing vertical Y height separation
+ * - Axis 2 (Z): rotated turntable bringing Z axis squarely across the foreground
+ */
+export function getCameraPresetForAxis(axisIndex: 0 | 1 | 2): CameraOrbitPreset {
+  if (axisIndex === 0) return { yaw: -0.18, pitch: 0.28, zoom: 1.18 };
+  if (axisIndex === 1) return { yaw: -0.62, pitch: 0.16, zoom: 1.18 };
+  return { yaw: -1.38, pitch: 0.28, zoom: 1.18 };
+}
+
 export function project3DPoint(
   nx: number,
   ny: number,
@@ -347,7 +378,8 @@ export function project3DPoint(
   yaw: number,
   pitch: number,
   width: number,
-  height: number
+  height: number,
+  zoom = 1
 ): ProjectedPoint2D {
   const cx = nx - 0.5;
   const cy = ny - 0.5;
@@ -366,10 +398,11 @@ export function project3DPoint(
   const y2 = y1 * cosP - z1 * sinP;
   const z2 = y1 * sinP + z1 * cosP;
 
-  // Step 3: Telephoto perspective projection (enlarged 1.55x cube radius filling 75%+ stage height)
+  // Step 3: Telephoto perspective projection with smooth zoom multiplier
+  const safeZoom = Math.max(MIN_STAGE_ZOOM, Math.min(MAX_STAGE_ZOOM, zoom));
   const cameraDist = 6.2;
   const fov = cameraDist / (cameraDist - z2);
-  const cubeRadius = Math.min(width * 0.56, height * 0.58);
+  const cubeRadius = Math.min(width * 0.56, height * 0.58) * safeZoom;
 
   return {
     sx: width * 0.5 + x1 * cubeRadius * fov,
@@ -399,6 +432,59 @@ export function getLandmarkPeerSlugs(scene: Space3DSceneData): Set<string> {
   return out;
 }
 
+function applyDynamicYOverride(
+  scene: Space3DSceneData,
+  dyn: DynamicYAxisOverride
+): Space3DSceneData {
+  // Derive realistic peer Y values distributed proportionally to each peer's relative Y rank
+  const refBase =
+    dyn.secondaryValue && dyn.secondaryValue > 0
+      ? (dyn.primaryValue + dyn.secondaryValue) / 2
+      : dyn.primaryValue;
+  const updatedRaw = scene.nodes.map((n) => {
+    if (n.role === "primary") return { node: n, rawY: dyn.primaryValue };
+    if (n.role === "secondary" && dyn.secondaryValue && dyn.secondaryValue > 0) {
+      return { node: n, rawY: dyn.secondaryValue };
+    }
+    const factor = 0.65 + n.ny * 0.7;
+    return { node: n, rawY: Math.max(0.1, Math.round(refBase * factor * 10) / 10) };
+  });
+
+  const ys = updatedRaw.map((u) => u.rawY);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+
+  const nodes: Space3DNode[] = updatedRaw.map(({ node, rawY }) => ({
+    ...node,
+    rawY,
+    ny: normalizeAxis(rawY, minY, maxY, !dyn.higherIsBetter),
+  }));
+
+  let deltaBadge = scene.deltaBadge;
+  const pNode = nodes.find((n) => n.role === "primary");
+  const sNode = nodes.find((n) => n.role === "secondary");
+  if (pNode && sNode) {
+    const r = computeRatioBadge(pNode.rawY, sNode.rawY, dyn.higherIsBetter);
+    deltaBadge = {
+      axisLabel: dyn.label.split(/\s*\(/)[0],
+      ratioText: r.winner === "tie" ? "동급" : r.label,
+      winner: r.winner,
+    };
+  }
+
+  return {
+    ...scene,
+    axes: {
+      ...scene.axes,
+      yLabel: dyn.label,
+      yUnit: dyn.unit,
+      yHigherIsBetter: dyn.higherIsBetter,
+    },
+    nodes,
+    deltaBadge,
+  };
+}
+
 /**
  * Domain-adaptive 3D positioning builder for UniversalDeviceSpec (all tech categories:
  * PC/Mac/Phone/Tablet/Camera/Audio/Monitor/Wearable/Console/CPU/GPU).
@@ -408,7 +494,8 @@ export function buildUniversalSpace3DScene(
   primaryTrimId: string | null,
   secondary: UniversalDeviceSpec | null,
   secondaryTrimId: string | null,
-  requestedMode: Space3DMode
+  requestedMode: Space3DMode,
+  dynamicYOverride?: DynamicYAxisOverride | null
 ): Space3DSceneData {
   // If both devices have legacy specs in compatible computing/mobile domains, reuse exact calibrated catalog scene
   if (
@@ -422,11 +509,12 @@ export function buildUniversalSpace3DScene(
       secondaryTrimId,
       requestedMode
     );
-    return {
+    const out: Space3DSceneData = {
       ...leg,
       primaryModeLabel: "성능 3D",
       secondaryModeLabel: "휴대 · 화면 3D",
     };
+    return dynamicYOverride ? applyDynamicYOverride(out, dynamicYOverride) : out;
   }
 
   const pTrim = (primaryTrimId ? primary.trims.find((t) => t.id === primaryTrimId) : undefined) ?? primary.trims[0];
@@ -576,7 +664,7 @@ export function buildUniversalSpace3DScene(
     };
   }
 
-  return {
+  const sceneOut: Space3DSceneData = {
     mode,
     primaryModeLabel: primary.space3d.primaryModeLabel || "핵심 체급 3D",
     secondaryModeLabel: primary.space3d.secondaryModeLabel || "휴대 · 화면 3D",
@@ -585,4 +673,5 @@ export function buildUniversalSpace3DScene(
     deltaBadge,
     canUseMobilityMode: canUseSecondaryMode,
   };
+  return dynamicYOverride ? applyDynamicYOverride(sceneOut, dynamicYOverride) : sceneOut;
 }
