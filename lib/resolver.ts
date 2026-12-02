@@ -15,12 +15,32 @@ import {
   universalToLegacyShim,
 } from "./universal";
 
-export const D1_CACHE_PREFIX = "v8:";
-const D1_SLUG_PREFIX = "v8:slug:";
+export const D1_CACHE_PREFIX = "v9:";
+const D1_SLUG_PREFIX = "v9:slug:";
 const EVIDENCE_TIMEOUT_MS = 2200;
-const GEMINI_GROUNDED_TIMEOUT_MS = 10000;
-const GEEKBENCH_LIVE_TIMEOUT_MS = 2200;
+const GEMINI_GROUNDED_TIMEOUT_MS = 9000;
+const GEEKBENCH_LIVE_TIMEOUT_MS = 2600;
 const MAX_MEMORY_CACHE = 180;
+
+export const GEMINI_GROUNDED_MODEL_POOL = [
+  "gemini-2.5-flash",
+  "gemini-2.5-flash-lite",
+  "gemini-3.1-flash-lite",
+  "gemini-2.0-flash",
+] as const;
+
+export type GeminiGroundedModel = (typeof GEMINI_GROUNDED_MODEL_POOL)[number];
+
+/**
+ * Only web-grounded Gemini specs are allowed to persist to Cloudflare D1 `device_cache`.
+ * Ungrounded Workers AI fallback responses MUST NEVER pollute D1!
+ */
+export function shouldPersistToD1(
+  source: "gemini" | "workers-ai",
+  unverifiedFallback: boolean
+): boolean {
+  return source === "gemini" && !unverifiedFallback;
+}
 
 const memoryCache = new Map<string, UniversalDeviceSpec>();
 
@@ -86,14 +106,19 @@ function setMemoryCached(key: string, spec: UniversalDeviceSpec): void {
   memoryCache.set(key, spec);
 }
 
-async function readD1Universal(keys: string[]): Promise<UniversalDeviceSpec | null> {
-  for (const k of keys) {
-    const mem = memoryCache.get(k);
-    if (mem) return mem;
+async function readD1Universal(
+  keys: string[],
+  envOverride?: CloudflareRuntimeEnv
+): Promise<UniversalDeviceSpec | null> {
+  if (!envOverride) {
+    for (const k of keys) {
+      const mem = memoryCache.get(k);
+      if (mem) return mem;
+    }
   }
 
   try {
-    const env = await getRuntimeEnv();
+    const env = envOverride ?? (await getRuntimeEnv());
     const db = env.DB;
     if (!db || typeof db.prepare !== "function") return null;
 
@@ -106,7 +131,7 @@ async function readD1Universal(keys: string[]): Promise<UniversalDeviceSpec | nu
       const parsed = JSON.parse(row.payload) as unknown;
       const normalized = normalizeUniversalSpec(parsed);
       if (normalized) {
-        setMemoryCached(k, normalized);
+        if (!envOverride) setMemoryCached(k, normalized);
         return normalized;
       }
     }
@@ -116,13 +141,19 @@ async function readD1Universal(keys: string[]): Promise<UniversalDeviceSpec | nu
   return null;
 }
 
-async function writeD1Universal(aliasKey: string, spec: UniversalDeviceSpec): Promise<void> {
+async function writeD1Universal(
+  aliasKey: string,
+  spec: UniversalDeviceSpec,
+  envOverride?: CloudflareRuntimeEnv
+): Promise<void> {
   const slugKey = buildD1SlugKey(spec.slug);
-  setMemoryCached(aliasKey, spec);
-  setMemoryCached(slugKey, spec);
+  if (!envOverride) {
+    setMemoryCached(aliasKey, spec);
+    setMemoryCached(slugKey, spec);
+  }
 
   try {
-    const env = await getRuntimeEnv();
+    const env = envOverride ?? (await getRuntimeEnv());
     const db = env.DB;
     if (!db || typeof db.prepare !== "function") return;
     const payload = JSON.stringify(spec);
@@ -173,12 +204,12 @@ export async function searchD1DeviceCache(query: string, limit = 6): Promise<Sug
     const res = q
       ? await db
           .prepare(
-            "SELECT payload FROM device_cache WHERE cache_key LIKE 'v8:slug:%' AND (lower(cache_key) LIKE ?1 OR lower(payload) LIKE ?1) ORDER BY updated_at DESC LIMIT ?2"
+            "SELECT payload FROM device_cache WHERE cache_key LIKE 'v9:slug:%' AND (lower(cache_key) LIKE ?1 OR lower(payload) LIKE ?1) ORDER BY updated_at DESC LIMIT ?2"
           )
           .bind(pattern, limit * 2)
           .all<{ payload?: string }>()
       : await db
-          .prepare("SELECT payload FROM device_cache WHERE cache_key LIKE 'v8:slug:%' ORDER BY updated_at DESC LIMIT ?1")
+          .prepare("SELECT payload FROM device_cache WHERE cache_key LIKE 'v9:slug:%' ORDER BY updated_at DESC LIMIT ?1")
           .bind(limit)
           .all<{ payload?: string }>();
 
@@ -446,8 +477,12 @@ function buildAtomicFactsPrompt(rawQuery: string, evidence: string): string {
    - brightnessNits: 기본 트림 표준 패널 밝기(nits)
    - batteryWh: 노트북 물리 정격 Wh(25~105 범위 숫자 — '시간' 절대 금지!)
    - weightKg: 노트북 본체 무게(kg 소수 2자리)
-   - cpuName / gpuName: 정확한 영문 정식 칩 모델명 (예: Intel Core Ultra 7 255H, NVIDIA RTX PRO 500 Blackwell, Apple M4 등)
-7. 중국어·일본어 한자 절대 금지. 마크다운/줄바꿈 없는 **1줄(minified) 순수 JSON 객체 하나**만 출력.
+   - cpuName / gpuName: 정확한 영문 정식 칩 모델명 (노트북 외장 GPU는 반드시 "Laptop GPU" 또는 정식 모바일 명칭 표기!)
+7. 단일 정식 SKU 물리 제원 고정 (유사 라인업 스펙 혼합 절대 금지):
+   - 선택한 단일 정식 모델의 공식 PSREF/제조사 규격서 제원만 일관되게 추출하라.
+   - MacBook Pro 13 (M2, 2022) 확정 시 13형 공식 사양(500 nits, 58.2 Wh, 1.40 kg)만 기입하고 14형 M2 Pro(1000 nits, 1.60 kg) 제원을 절대 섞지 마라. MacBook Air 15 (M4, 2025)는 15.3형 공식 사양(500 nits, 66.5 Wh, 1.51 kg, 16GB RAM)을 정확히 추출하라.
+   - ThinkPad P16(풀체급 약 2.95kg/94Wh), P16v(밸류 약 2.22kg/90Wh), P16s(슬림 약 1.71~1.82kg/57~86Wh)처럼 접미사 한 글자로 섀시가 다른 모델의 무게·배터리·CPU/GPU를 절대 타 라인업과 섞지 마라.
+8. 중국어·일본어 한자 절대 금지. 마크다운/줄바꿈 없는 1줄(minified) 순수 JSON 객체 하나만 출력.
 
 스키마(실제 기기 원자 팩트로 치환):
 {"status":"verified_released","facts":{"slug":"kebab-id","canonicalName":"Official Brand Model Name","shortName":"Short Name","brand":"Brand","domain":"mac|laptop|desktop|phone|tablet|umpc|console|camera|audio|monitor|wearable|gpu|cpu","categoryLabel":"한글 세부 카테고리","releaseYear":<연도정수>,"aliases":["별칭"],"relatedModels":["타세대1","타세대2","타세대3"],"trims":[{"id":"t1","label":"대표 트림 한줄","cpuName":"Exact CPU Name","cpuCores":<코어정수>,"gpuName":"Exact GPU Name","vramGb":<전용VRAM정수또는null>,"installedRamGb":<장착RAM정수>,"storageGb":<SSD_GB정수>}],"cpuName":"Exact CPU Name","cpuCores":<코어정수>,"gpuName":"Exact GPU Name","vramGb":<정수또는null>,"installedRamGb":<정수>,"storageGb":<정수>,"ramStandard":"DDR5-5600 또는 통합 메모리","ramExpandable":<true|false>,"ramSlotsCount":<0|1|2>,"maxRamGb":<정수>,"gb6Single":<GB6싱글정수>,"gb6Multi":<GB6멀티정수>,"gb6Compute":<GB6컴퓨트정수>,"screenInch":<숫자>,"resolution":"해상도","panelType":"IPS|OLED|Mini-LED|TN|VA","refreshHz":<정수>,"colorGamut":"색역","brightnessNits":<정수>,"batteryWh":<숫자>,"batteryMah":<스마트폰mAh정수또는null>,"chargerSpec":"충전 W 규격","ports":["포트1","포트2","포트3"],"weightKg":<소수2자리>,"weightG":<소형기기g정수또는null>,"tdpW":<정수또는null>,"sensorMp":<카메라MP또는null>,"burstFps":<카메라fps또는null>,"ibisStops":<스톱또는null>,"cipaShots":<매수또는null>,"batteryHours":<오디오/워치시간또는null>,"driverMm":<mm또는null>,"btVersion":<숫자또는null>,"ancDb":<dB또는null>,"responseMs":<모니터ms또는null>,"ppiDensity":<PPI또는null>,"bandwidthGbps":<GPU대역폭또는null>,"boostGhz":<CPU클럭또는null>,"l3CacheMb":<L3캐시또는null>,"sources":["제조사 공식 제원"]}}`;
@@ -466,10 +501,16 @@ const COMPUTING_DOMAINS = new Set([
   "other",
 ]);
 
-async function compileWithLiveGeekbench(facts: RawHardwareFacts): Promise<UniversalDeviceSpec> {
-  if (!COMPUTING_DOMAINS.has(facts.domain)) {
+async function compileWithLiveGeekbench(
+  facts: RawHardwareFacts,
+  skipLiveBenchmarks = false
+): Promise<UniversalDeviceSpec> {
+  if (skipLiveBenchmarks || !COMPUTING_DOMAINS.has(facts.domain)) {
     return compileUniversalSpec(facts);
   }
+
+  const isLaptopContext =
+    facts.domain === "laptop" || facts.domain === "mac" || facts.domain === "umpc";
 
   const cpuCandidates = [facts.cpuName, facts.trims?.[0]?.cpuName, facts.canonicalName].filter(
     (s): s is string => Boolean(s && s.trim().length >= 3)
@@ -484,14 +525,14 @@ async function compileWithLiveGeekbench(facts: RawHardwareFacts): Promise<Univer
       : fetchLiveGeekbenchCpu(cpuCandidates, GEEKBENCH_LIVE_TIMEOUT_MS),
     facts.domain === "cpu"
       ? Promise.resolve(null)
-      : fetchLiveGeekbenchCompute(gpuCandidates, GEEKBENCH_LIVE_TIMEOUT_MS),
+      : fetchLiveGeekbenchCompute(gpuCandidates, GEEKBENCH_LIVE_TIMEOUT_MS, isLaptopContext),
   ]);
 
   return compileUniversalSpec(facts, { liveCpu, liveCompute });
 }
 
 async function callGeminiGrounded(
-  model: "gemini-2.5-flash-lite" | "gemini-3.5-flash-lite",
+  model: GeminiGroundedModel,
   apiKey: string,
   prompt: string,
   timeoutMs: number
@@ -509,6 +550,9 @@ async function callGeminiGrounded(
       temperature: 0.1,
       maxOutputTokens: 1800,
     };
+    if (model === "gemini-2.5-flash") {
+      generationConfig.thinkingConfig = { thinkingBudget: 0 };
+    }
 
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const res = await fetch(url, {
@@ -522,8 +566,15 @@ async function callGeminiGrounded(
       }),
     });
 
-    if (res.status === 429) return { status: "rate_limited" };
-    if (!res.ok) return { status: "error" };
+    if (res.status === 429) {
+      const errTxt = await res.text().catch(() => "");
+      console.warn(`[DELTA] gemini ${model} HTTP 429 (${/per day/i.test(errTxt) ? "daily_rpd" : "rpm"})`);
+      return { status: /per day/i.test(errTxt) ? "error" : "rate_limited" };
+    }
+    if (!res.ok) {
+      console.warn(`[DELTA] gemini ${model} HTTP ${res.status}`);
+      return { status: "error" };
+    }
     const data = (await res.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
     };
@@ -546,7 +597,7 @@ async function callWorkersAiFallback(
   ai: WorkersAiLike,
   prompt: string
 ): Promise<{ status: "ok"; facts: RawHardwareFacts } | { status: "not_found" } | { status: "error" }> {
-  const models = ["@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/meta/llama-3.1-8b-instruct"];
+  const models = ["@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/meta/llama-3.2-3b-instruct"];
   for (const model of models) {
     try {
       const res = (await ai.run(model, {
@@ -564,11 +615,19 @@ async function callWorkersAiFallback(
 
       const raw = typeof res?.response === "string" ? res.response : JSON.stringify(res?.response ?? "");
       const parsed = extractJsonObject(raw);
-      if (!parsed) continue;
-      if (parsed.status === "not_found") return { status: "not_found" };
+      if (!parsed) {
+        console.warn(`[DELTA] workers-ai ${model} parse_failed len=${raw.length}`);
+        continue;
+      }
+      if (parsed.status === "not_found") {
+        console.warn(`[DELTA] workers-ai ${model} returned not_found`);
+        continue;
+      }
       const facts = extractRawHardwareFacts(parsed.facts ?? parsed.device ?? parsed);
       if (facts) return { status: "ok", facts };
-    } catch {
+      console.warn(`[DELTA] workers-ai ${model} extractRawHardwareFacts null`);
+    } catch (err) {
+      console.warn(`[DELTA] workers-ai ${model} err=${err instanceof Error ? err.message : String(err)}`);
       continue;
     }
   }
@@ -577,51 +636,57 @@ async function callWorkersAiFallback(
 
 async function queryOpenWorldUniversal(
   rawQuery: string,
-  guard: QueryGuardResult
-): Promise<{ spec: UniversalDeviceSpec; source: "gemini" | "workers-ai" } | null> {
-  const env = await getRuntimeEnv();
+  guard: QueryGuardResult,
+  options: ResolveQueryOptions = {}
+): Promise<{
+  spec: UniversalDeviceSpec;
+  source: "gemini" | "workers-ai";
+  unverifiedFallback: boolean;
+} | null> {
+  const env = options.runtimeEnvOverride ?? (await getRuntimeEnv());
   const apiKey = env.GEMINI_API_KEY?.trim() || null;
   const ai = env.AI ?? null;
   if (!apiKey && !ai) return null;
 
-  const evidencePromise = gatherOpenWorldEvidence(rawQuery, EVIDENCE_TIMEOUT_MS);
+  const evidencePromise = options.skipLiveEvidence
+    ? Promise.resolve("")
+    : gatherOpenWorldEvidence(rawQuery, EVIDENCE_TIMEOUT_MS);
 
+  // 1) Diversified Google Search Grounding model pool (independent RPM buckets + jitter backoff on 429)
   if (apiKey) {
     const directPrompt = buildAtomicFactsPrompt(rawQuery, "");
-    let liteRes = await callGeminiGrounded("gemini-2.5-flash-lite", apiKey, directPrompt, GEMINI_GROUNDED_TIMEOUT_MS);
-    if (liteRes.status === "rate_limited") {
-      await new Promise((r) => setTimeout(r, 1500));
-      liteRes = await callGeminiGrounded("gemini-2.5-flash-lite", apiKey, directPrompt, 6500);
-    }
-    if (liteRes.status === "not_found") return null;
-    if (liteRes.status === "ok") {
-      const compiled = await compileWithLiveGeekbench(liteRes.facts);
-      if (isUniversalCompatibleWithGuard(compiled, guard)) {
-        return { spec: compiled, source: "gemini" };
-      }
-    }
+    for (let idx = 0; idx < GEMINI_GROUNDED_MODEL_POOL.length; idx++) {
+      const model = GEMINI_GROUNDED_MODEL_POOL[idx];
+      const timeout = idx <= 1 ? GEMINI_GROUNDED_TIMEOUT_MS : 6000;
+      let res = await callGeminiGrounded(model, apiKey, directPrompt, timeout);
 
-    const evidence = await evidencePromise;
-    const enrichedPrompt = buildAtomicFactsPrompt(rawQuery, evidence);
-    const nextRes = await callGeminiGrounded("gemini-3.5-flash-lite", apiKey, enrichedPrompt, 5000);
-    if (nextRes.status === "not_found") return null;
-    if (nextRes.status === "ok") {
-      const compiled = await compileWithLiveGeekbench(nextRes.facts);
-      if (isUniversalCompatibleWithGuard(compiled, guard)) {
-        return { spec: compiled, source: "gemini" };
+      if (res.status === "rate_limited") {
+        // Short jittered backoff once before moving to next independent model bucket
+        const jitterMs = 650 + Math.floor(Math.random() * 550);
+        await new Promise((r) => setTimeout(r, jitterMs));
+        res = await callGeminiGrounded(model, apiKey, directPrompt, 6000);
+      }
+
+      if (res.status === "not_found") return null;
+      if (res.status === "ok") {
+        const compiled = await compileWithLiveGeekbench(res.facts, Boolean(options.skipLiveEvidence));
+        if (isUniversalCompatibleWithGuard(compiled, guard)) {
+          return { spec: compiled, source: "gemini", unverifiedFallback: false };
+        }
       }
     }
   }
 
+  // 2) Ungrounded Workers AI fallback — explicitly marked `unverifiedFallback: true` (NEVER persisted to D1!)
   if (ai) {
     const evidence = await evidencePromise;
     const enrichedPrompt = buildAtomicFactsPrompt(rawQuery, evidence);
     const aiRes = await callWorkersAiFallback(ai, enrichedPrompt);
     if (aiRes.status === "not_found") return null;
     if (aiRes.status === "ok") {
-      const compiled = await compileWithLiveGeekbench(aiRes.facts);
+      const compiled = await compileWithLiveGeekbench(aiRes.facts, Boolean(options.skipLiveEvidence));
       if (isUniversalCompatibleWithGuard(compiled, guard)) {
-        return { spec: compiled, source: "workers-ai" };
+        return { spec: compiled, source: "workers-ai", unverifiedFallback: true };
       }
     }
   }
@@ -632,13 +697,19 @@ async function queryOpenWorldUniversal(
 export interface ResolveQueryOptions {
   skipNetwork?: boolean;
   forceRefresh?: boolean;
+  /** Test-only dependency injection for D1 / AI / Gemini env */
+  runtimeEnvOverride?: CloudflareRuntimeEnv;
+  /** Test-only flag to skip outbound wiki/geekbench fetches while testing D1 persistence rules */
+  skipLiveEvidence?: boolean;
 }
 
 /**
- * DELTA. V3.2 Pure 100% Open-World Resolver (ZERO static device catalog seeds!):
+ * DELTA. V3.4 Pure 100% Open-World Resolver (ZERO static device catalog seeds!):
  * 0) Hard contradiction / fictional future generation gate (0ms)
- * 1) Cloudflare D1 `v7:` persistent cache (bypassed when `forceRefresh: true`)
- * 2) Parallel Evidence + Grounded Gemini 2.5 Flash-Lite -> Flash -> Workers AI backup
+ * 1) Cloudflare D1 `v9:` persistent cache (bypassed when `forceRefresh: true`)
+ * 2) Diversified Gemini Grounding pool (2.5-flash -> 2.5-flash-lite -> 3.1-flash-lite -> 2.0-flash)
+ *    + Official Geekbench Charts / Strict P75 live lookup
+ * 3) Ungrounded Workers AI fallback (`unverifiedFallback: true` — NEVER written to D1!)
  */
 export async function resolveDeviceQuery(
   rawQuery: string,
@@ -682,7 +753,7 @@ export async function resolveDeviceQuery(
   const lookupKeys = Array.from(new Set([aliasKey, rawKey, slugGuessKey]));
 
   if (!options.forceRefresh) {
-    const d1Hit = await readD1Universal(lookupKeys);
+    const d1Hit = await readD1Universal(lookupKeys, options.runtimeEnvOverride);
     if (d1Hit && isUniversalCompatibleWithGuard(d1Hit, guard)) {
       const legacy = universalToLegacyShim(d1Hit);
       return {
@@ -691,16 +762,20 @@ export async function resolveDeviceQuery(
         device: legacy,
         universal: d1Hit,
         pinnedTrimId: d1Hit.trims[0]?.id ?? "standard",
+        unverifiedFallback: false,
       };
     }
   }
 
   if (!options.skipNetwork) {
-    const resolved = await queryOpenWorldUniversal(cleaned, guard);
+    const resolved = await queryOpenWorldUniversal(cleaned, guard, options);
     if (resolved) {
-      await writeD1Universal(aliasKey, resolved.spec);
-      if (rawKey !== aliasKey) {
-        await writeD1Universal(rawKey, resolved.spec);
+      // V3.4 Hard Rule: ONLY verified web-grounded Gemini specs may persist to D1!
+      if (shouldPersistToD1(resolved.source, resolved.unverifiedFallback)) {
+        await writeD1Universal(aliasKey, resolved.spec, options.runtimeEnvOverride);
+        if (rawKey !== aliasKey) {
+          await writeD1Universal(rawKey, resolved.spec, options.runtimeEnvOverride);
+        }
       }
       const legacy = universalToLegacyShim(resolved.spec);
       return {
@@ -709,6 +784,7 @@ export async function resolveDeviceQuery(
         device: legacy,
         universal: resolved.spec,
         pinnedTrimId: resolved.spec.trims[0]?.id ?? "standard",
+        unverifiedFallback: resolved.unverifiedFallback,
       };
     }
   }

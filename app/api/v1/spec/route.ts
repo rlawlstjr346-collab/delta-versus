@@ -24,6 +24,7 @@ function buildFoundPayload(
   return {
     status: "found" as const,
     source: res.source,
+    unverifiedFallback: Boolean(res.unverifiedFallback),
     device: res.device,
     universal: res.universal,
     pinnedTrimId: res.pinnedTrimId,
@@ -54,12 +55,13 @@ export async function GET(request: Request) {
         { status: 200, headers: NO_STORE_HEADERS }
       );
     }
+    const isUnverified = Boolean(res.unverifiedFallback);
     return NextResponse.json(
       {
         mode: "single",
         ...buildFoundPayload(res),
       },
-      { status: 200, headers: forceRefresh ? NO_STORE_HEADERS : PUBLIC_HEADERS }
+      { status: 200, headers: forceRefresh || isUnverified ? NO_STORE_HEADERS : PUBLIC_HEADERS }
     );
   }
 
@@ -68,6 +70,9 @@ export async function GET(request: Request) {
     resolveDeviceQuery(b, { forceRefresh }),
   ]);
   const anyMissing = resA.status === "not_found" || resB.status === "not_found";
+  const anyUnverified =
+    (resA.status === "found" && Boolean(resA.unverifiedFallback)) ||
+    (resB.status === "found" && Boolean(resB.unverifiedFallback));
 
   return NextResponse.json(
     {
@@ -76,6 +81,6 @@ export async function GET(request: Request) {
       a: resA.status === "found" ? buildFoundPayload(resA) : resA,
       b: resB.status === "found" ? buildFoundPayload(resB) : resB,
     },
-    { status: 200, headers: anyMissing || forceRefresh ? NO_STORE_HEADERS : PUBLIC_HEADERS }
+    { status: 200, headers: anyMissing || forceRefresh || anyUnverified ? NO_STORE_HEADERS : PUBLIC_HEADERS }
   );
 }

@@ -237,6 +237,8 @@ export type ResolveResult =
       device: DeviceSpec;
       universal: UniversalDeviceSpec;
       pinnedTrimId: string;
+      /** True when all web-grounded Gemini models failed and an ungrounded Workers AI fallback answered (NEVER persisted to D1!) */
+      unverifiedFallback?: boolean;
     }
   | {
       status: "not_found";
