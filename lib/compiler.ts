@@ -466,7 +466,239 @@ function parseSubModelConfig(
 }
 
 /**
- * Extracts normalized `RawHardwareFacts` (including V4.0 `subModels[]`) from raw JSON.
+ * V4.1 Compact Variant Expander:
+ * Converts ultra-lightweight LLM `variants[]` (<500 tokens total!) into full
+ * 2-tier `SubModelConfig` with deterministic CPU -> GPU -> RAM dependent linking.
+ */
+function inferAppleBandwidthGbps(cpuName: string): number | null {
+  const s = cpuName.toLowerCase();
+  if (/\bm4\s*max\b/.test(s)) return 546;
+  if (/\bm4\s*pro\b/.test(s)) return 273;
+  if (/\bm4\b/.test(s)) return 120;
+  if (/\bm3\s*max\b/.test(s)) return 400;
+  if (/\bm3\s*pro\b/.test(s)) return 150;
+  if (/\bm3\b/.test(s)) return 100;
+  if (/\bm2\s*ultra\b/.test(s)) return 800;
+  if (/\bm2\s*max\b/.test(s)) return 400;
+  if (/\bm2\s*pro\b/.test(s)) return 200;
+  if (/\bm2\b/.test(s)) return 100;
+  if (/\bm1\s*max\b/.test(s)) return 400;
+  if (/\bm1\s*pro\b/.test(s)) return 200;
+  if (/\bm1\b/.test(s)) return 68;
+  return null;
+}
+
+function inferAppleTier(text: string): "max" | "pro" | "base" | null {
+  const s = text.toLowerCase();
+  if (/\bm[1-5]\s*max\b/.test(s)) return "max";
+  if (/\bm[1-5]\s*pro\b/.test(s)) return "pro";
+  if (/\bm[1-5]\b/.test(s)) return "base";
+  return null;
+}
+
+function inferGpuCoreCount(label: string): number | null {
+  const m = label.match(/(\d{1,2})\s*(?:코어|core|-core)/i);
+  return m ? Number(m[1]) : null;
+}
+
+function expandCompactVariantToSubModel(
+  raw: unknown,
+  idx: number,
+  parent: { canonicalName: string; brand: string; domain: TechDomain; releaseYear: number }
+): SubModelConfig | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  const name = cleanAtomicString(o.name ?? o.label);
+  if (!name) return null;
+
+  const fullName = cleanAtomicString(o.fullName, name.includes(parent.brand) ? name : `${parent.canonicalName} ${name}`.replace(/\s+/g, " ").trim());
+  const shortName = cleanAtomicString(o.shortName, name).slice(0, 32);
+  const id = slugifyTech(cleanAtomicString(o.id, `${name}-${idx + 1}`));
+  const releaseYear = Math.round(toPosNum(o.releaseYear) ?? parent.releaseYear);
+  const isAppleMac = parent.domain === "mac" || (/apple/i.test(parent.brand) && /mac/i.test(fullName));
+  const isComputing =
+    parent.domain === "mac" ||
+    parent.domain === "laptop" ||
+    parent.domain === "desktop" ||
+    parent.domain === "phone" ||
+    parent.domain === "tablet" ||
+    parent.domain === "umpc" ||
+    parent.domain === "console";
+
+  const baseCpu = cleanAtomicString(o.baseCpu);
+  const cpuStrings = Array.isArray(o.cpuOptions)
+    ? o.cpuOptions.map((c) => cleanAtomicString(c)).filter(Boolean)
+    : baseCpu
+    ? [baseCpu]
+    : [];
+  const gpuStrings = Array.isArray(o.gpuOptions)
+    ? o.gpuOptions.map((g) => cleanAtomicString(g)).filter(Boolean)
+    : [];
+  const ramPool = normalizeNumberArray(o.ramOptionsGb, 4, 512);
+  const storagePool = normalizeNumberArray(o.storageOptionsGb, 64, 16384);
+
+  const gpus: GpuOption[] = gpuStrings.map((gs, gIdx) => {
+    const vramM = gs.match(/(\d{1,2})\s*GB/i);
+    const vramGb = vramM ? Number(vramM[1]) : null;
+    const isCoreOnly = /^\d{1,2}\s*(?:코어|core)\s*gpu$/i.test(gs);
+    const coreCnt = inferGpuCoreCount(gs);
+    // Attach Apple Silicon family to core-only GPU labels so Geekbench Metal lookup matches the exact tier!
+    let gpuName = gs.replace(/\(\s*\d+\s*GB[^)]*\)/gi, "").trim();
+    if (isAppleMac && isCoreOnly && cpuStrings.length > 0) {
+      const matchedCpu =
+        (coreCnt && coreCnt >= 28
+          ? cpuStrings.find((c) => /max/i.test(c))
+          : coreCnt && coreCnt >= 14
+          ? cpuStrings.find((c) => /pro/i.test(c))
+          : cpuStrings[0]) ?? cpuStrings[0];
+      gpuName = matchedCpu.replace(/\([^)]*\)/g, "").trim();
+    }
+    return {
+      id: slugifyTech(`${id}-gpu-${gIdx + 1}-${gs}`),
+      label: gs,
+      gpuName: gpuName || gs,
+      vramGb,
+    };
+  });
+
+  const processors: ProcessorOption[] = cpuStrings.map((cs, pIdx) => {
+    const coreM = cs.match(/(\d{1,2})\s*(?:코어|core)/i);
+    const cpuCores = coreM ? Number(coreM[1]) : null;
+    const cpuName = cs.replace(/\([^)]*\)/g, "").trim();
+    const appleTier = inferAppleTier(cpuName);
+    const bw = inferAppleBandwidthGbps(cpuName);
+
+    // Deterministically link strictly valid GPUs & RAMs for THIS processor!
+    let gpuIds = gpus.map((g) => g.id);
+    let procRams = ramPool.length > 0 ? [...ramPool] : [16];
+
+    if (appleTier === "max") {
+      const maxGpus = gpus.filter((g) => {
+        const c = inferGpuCoreCount(g.label);
+        return /max/i.test(g.gpuName) || (c !== null && c >= 28);
+      });
+      if (maxGpus.length > 0) gpuIds = maxGpus.map((g) => g.id);
+      const maxRams = procRams.filter((r) => r >= 32);
+      if (maxRams.length > 0) procRams = maxRams;
+    } else if (appleTier === "pro") {
+      const proGpus = gpus.filter((g) => {
+        const c = inferGpuCoreCount(g.label);
+        return /pro/i.test(g.gpuName) || (c !== null && c >= 14 && c < 28);
+      });
+      if (proGpus.length > 0) gpuIds = proGpus.map((g) => g.id);
+      const proRams = procRams.filter((r) => r >= 16 && r <= 48);
+      if (proRams.length > 0) procRams = proRams;
+    } else if (appleTier === "base") {
+      const baseGpus = gpus.filter((g) => {
+        const c = inferGpuCoreCount(g.label);
+        return !/pro|max/i.test(g.gpuName) || (c !== null && c <= 12);
+      });
+      if (baseGpus.length > 0) gpuIds = baseGpus.map((g) => g.id);
+      const baseRams = procRams.filter((r) => r <= 32);
+      if (baseRams.length > 0) procRams = baseRams;
+    } else if (/ultra\s*9|i9|ryzen\s*9/i.test(cpuName)) {
+      const highRams = procRams.filter((r) => r >= 32);
+      if (highRams.length > 0) procRams = highRams;
+    }
+
+    return {
+      id: slugifyTech(`${id}-cpu-${pIdx + 1}-${cs}`),
+      label: cs,
+      cpuName,
+      cpuCores,
+      gpuIds,
+      ramOptionsGb: procRams,
+      ramBandwidthGbps: bw,
+      weightDeltaKg: appleTier === "max" && /14|16/.test(fullName) ? 0.03 : undefined,
+    };
+  });
+
+  const rawPanels = Array.isArray(o.panelOptions) ? o.panelOptions : [];
+  const panelOptions: PanelOption[] = rawPanels
+    .map((pn, pIdx): PanelOption | null => {
+      if (!pn || typeof pn !== "object") return null;
+      const pno = pn as Record<string, unknown>;
+      const nits = toPosNum(pno.nits ?? pno.brightnessNits) ?? toPosNum(o.nits ?? o.brightnessNits) ?? 400;
+      const screenInch = toPosNum(pno.screenInch) ?? toPosNum(o.screenInch) ?? 16;
+      const panelType = normalizePanelType(pno.panelType ?? o.panelType);
+      const refreshHz = Math.round(toPosNum(pno.refreshHz) ?? toPosNum(o.refreshHz) ?? 60);
+      const resolution = cleanAtomicString(pno.resolution ?? o.resolution, "1920×1200");
+      const colorGamut = cleanAtomicString(pno.colorGamut ?? o.colorGamut, "sRGB 100%");
+      const label = cleanAtomicString(pno.label, `${screenInch}형 ${panelType} (${Math.round(nits)} nits, ${refreshHz}Hz)`);
+      return {
+        id: slugifyTech(`${id}-panel-${pIdx + 1}`),
+        label,
+        screenInch,
+        resolution,
+        panelType,
+        refreshHz,
+        colorGamut,
+        brightnessNits: Math.round(nits),
+      };
+    })
+    .filter((p): p is PanelOption => Boolean(p));
+
+  const rawExtra = Array.isArray(o.extraAxes) ? o.extraAxes : [];
+  const extraAxes: ExtraOptionAxis[] = rawExtra
+    .map((ax, aIdx): ExtraOptionAxis | null => {
+      if (!ax || typeof ax !== "object") return null;
+      const axo = ax as Record<string, unknown>;
+      const axLabel = cleanAtomicString(axo.label);
+      const opts = Array.isArray(axo.options)
+        ? axo.options
+            .map((item, iIdx) => {
+              const s = typeof item === "string" ? cleanAtomicString(item) : cleanAtomicString((item as Record<string, unknown>)?.label);
+              return s ? { id: slugifyTech(`opt-${iIdx + 1}-${s}`), label: s } : null;
+            })
+            .filter((x): x is { id: string; label: string } => Boolean(x))
+        : [];
+      if (!axLabel || opts.length < 2) return null;
+      return { id: slugifyTech(`ax-${aIdx + 1}-${axLabel}`), label: axLabel, options: opts };
+    })
+    .filter((a): a is ExtraOptionAxis => Boolean(a));
+
+  const ports = cleanAtomicString(o.portsSummary ?? o.ports)
+    .split(/[·,]/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+
+  const ramExpandable = typeof o.ramExpandable === "boolean" ? o.ramExpandable : !isAppleMac && parent.domain === "laptop";
+  const maxRamGb =
+    toPosNum(o.maxRamGb) ?? (ramPool.length > 0 ? ramPool[ramPool.length - 1] : 16);
+
+  return {
+    id,
+    label: name,
+    fullName,
+    shortName,
+    releaseYear,
+    screenInch: toPosNum(o.screenInch) ?? panelOptions[0]?.screenInch ?? null,
+    resolution: cleanAtomicString(o.resolution) || panelOptions[0]?.resolution || "",
+    panelType: o.panelType ? normalizePanelType(o.panelType) : panelOptions[0]?.panelType,
+    refreshHz: toPosNum(o.refreshHz) ?? panelOptions[0]?.refreshHz ?? null,
+    colorGamut: cleanAtomicString(o.colorGamut) || panelOptions[0]?.colorGamut || "DCI-P3",
+    brightnessNits: toPosNum(o.nits ?? o.brightnessNits) ?? panelOptions[0]?.brightnessNits ?? null,
+    batteryWh: toPosNum(o.batteryWh),
+    batteryMah: toPosNum(o.batteryMah),
+    chargerSpec: cleanAtomicString(o.chargerSpec),
+    ports,
+    weightKg: toPosNum(o.weightKg),
+    weightG: toPosNum(o.weightG),
+    ramStandard: cleanAtomicString(o.ramStandard, isAppleMac ? "통합 메모리" : "DDR5-5600"),
+    ramExpandable,
+    ramSlotsCount: ramExpandable ? 2 : 0,
+    maxRamGb: Math.round(maxRamGb),
+    processors: isComputing ? processors : [],
+    gpus: isComputing ? gpus : [],
+    ramOptionsGb: isComputing ? (ramPool.length > 0 ? ramPool : [16]) : [],
+    storageOptionsGb: isComputing ? (storagePool.length > 0 ? storagePool : [256, 512, 1024]) : [],
+    panelOptions: panelOptions.length > 0 ? panelOptions : undefined,
+    extraAxes: extraAxes.length > 0 ? extraAxes : undefined,
+  };
+}
+
+/**
+ * Extracts normalized `RawHardwareFacts` (supporting BOTH V4.1 compact `variants[]` AND full `subModels[]`) from raw JSON.
  */
 export function extractRawHardwareFacts(raw: unknown): RawHardwareFacts | null {
   if (!raw || typeof raw !== "object") return null;
@@ -488,14 +720,23 @@ export function extractRawHardwareFacts(raw: unknown): RawHardwareFacts | null {
       ? (o.specs as Record<string, unknown>)
       : {};
 
-  // Parse V4.0 SubModels if provided
+  // Parse V4.0 full `subModels[]` OR V4.1 ultra-compact `variants[]`
   const rawSubModels = Array.isArray(o.subModels) ? o.subModels : [];
-  const subModels: SubModelConfig[] = rawSubModels
-    .slice(0, 4)
-    .map((sm, idx) =>
-      parseSubModelConfig(sm, idx, { canonicalName, brand, domain, releaseYear })
-    )
-    .filter((sm): sm is SubModelConfig => Boolean(sm));
+  const rawVariants = Array.isArray(o.variants) ? o.variants : [];
+  const subModels: SubModelConfig[] =
+    rawSubModels.length > 0
+      ? rawSubModels
+          .slice(0, 4)
+          .map((sm, idx) =>
+            parseSubModelConfig(sm, idx, { canonicalName, brand, domain, releaseYear })
+          )
+          .filter((sm): sm is SubModelConfig => Boolean(sm))
+      : rawVariants
+          .slice(0, 4)
+          .map((v, idx) =>
+            expandCompactVariantToSubModel(v, idx, { canonicalName, brand, domain, releaseYear })
+          )
+          .filter((sm): sm is SubModelConfig => Boolean(sm));
 
   const firstSub = subModels[0];
   const firstProc = firstSub?.processors[0];
@@ -620,6 +861,8 @@ export function extractRawHardwareFacts(raw: unknown): RawHardwareFacts | null {
     subModels: subModels.length > 0 ? subModels : undefined,
     defaultSubModelId: cleanAtomicString(o.defaultSubModelId)
       ? slugifyTech(cleanAtomicString(o.defaultSubModelId))
+      : typeof o.defaultVariantIdx === "number" && subModels[Math.round(o.defaultVariantIdx)]
+      ? subModels[Math.round(o.defaultVariantIdx)].id
       : undefined,
     cpuName,
     cpuCores: firstProc?.cpuCores ?? toPosNum(o.cpuCores ?? primaryTrim?.cpuCores),

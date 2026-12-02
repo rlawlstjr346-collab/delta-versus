@@ -192,7 +192,7 @@ export interface UniversalSpace3D {
   peers: UniversalSpacePeer[];
 }
 
-export const SPEC_SCHEMA_VERSION = "v10" as const;
+export const SPEC_SCHEMA_VERSION = "v11" as const;
 
 export interface ProcessorOption {
   id: string;
@@ -348,7 +348,7 @@ export interface SuggestItem {
 export type ResolveResult =
   | {
       status: "found";
-      source: "catalog" | "d1" | "gemini" | "workers-ai";
+      source: "catalog" | "d1" | "gemini" | "workers-ai" | "evidence";
       device: DeviceSpec;
       universal: UniversalDeviceSpec;
       pinnedTrimId: string;

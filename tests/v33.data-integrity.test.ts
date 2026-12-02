@@ -29,7 +29,7 @@ describe("DELTA. V3.3/V3.4 데이터 무결성 · Geekbench 공식차트/P75 · 
     expect(matchCatalogDevice("ThinkPad P16s Gen 4")).toBeNull();
     expect(matchCatalogDevice("ThinkPad P16v Gen 2")).toBeNull();
     expect(matchCatalogDevice("MacBook Air 15 M4")).toBeNull();
-    expect(D1_CACHE_PREFIX).toBe("v10:");
+    expect(D1_CACHE_PREFIX).toBe("v11:");
     expect(GEMINI_GROUNDED_MODEL_POOL).toContain("gemini-2.5-flash");
     expect(GEMINI_GROUNDED_MODEL_POOL).toContain("gemini-2.5-flash-lite");
     expect(GEMINI_GROUNDED_MODEL_POOL).toContain("gemini-2.0-flash");

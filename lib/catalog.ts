@@ -40,6 +40,16 @@ export function expandKoreanShorthand(raw: string): string {
     .replace(/맥북\s*프로|맥프레/g, "macbook pro ")
     .replace(/맥\s*미니|맥미니/g, "mac mini ")
     .replace(/맥\s*스튜디오|맥스튜디오/g, "mac studio ")
+    .replace(/에어팟/g, "airpods ")
+    .replace(/애플\s*워치|애플워치/g, "apple watch ")
+    .replace(/소니/g, "sony ")
+    .replace(/캐논/g, "canon ")
+    .replace(/니콘/g, "nikon ")
+    .replace(/후지필름/g, "fujifilm ")
+    .replace(/보스/g, "bose ")
+    .replace(/닌텐도\s*스위치/g, "nintendo switch ")
+    .replace(/플레이스테이션|플스/g, "playstation ")
+    .replace(/지포스/g, "geforce ")
     .replace(/아이폰/g, "iphone ")
     .replace(/갤럭시/g, "galaxy ")
     .replace(/엘지\s*그램|lg\s*그램|그램/g, "lg gram ")
@@ -58,6 +68,7 @@ export function expandKoreanShorthand(raw: string): string {
     .replace(/맥스/g, " max ")
     .replace(/폴드/g, " fold")
     .replace(/플립/g, " flip")
+    .replace(/\ba7c2\b/g, "a7c ii")
     .replace(/(\d{1,2})\s*세대/g, " gen $1 ")
     .replace(/[(),]/g, " ")
     .replace(/[\s\-_+·]+/g, " ")
@@ -74,7 +85,7 @@ export interface QueryGuardResult {
 }
 
 const APPLE_QUERY_RE =
-  /\b(apple|macbook|mac\s*(?:mini|studio|pro)|iphone|ipad)\b|애플|맥북|맥에어|맥프레|맥\s*미니|맥미니|맥\s*스튜디오|맥스튜디오|아이폰|아이패드|아패/i;
+  /\b(apple|macbook|mac\s*(?:mini|studio|pro)|iphone|ipad|airpods)\b|애플|맥북|맥에어|맥프레|맥\s*미니|맥미니|맥\s*스튜디오|맥스튜디오|아이폰|아이패드|아패|에어팟/i;
 const APPLE_FORBIDDEN_CHIP_RE =
   /\b(ryzen|radeon|snapdragon|exynos|dimensity|core\s*ultra|rtx\s*\d{3,4}|gtx\s*\d{3,4})\b|라이젠|스냅드래곤|엑시노스|디멘시티|코어\s*울트라/i;
 const NON_APPLE_OEM_RE =
@@ -136,7 +147,7 @@ export function inspectQueryIdentity(rawQuery: string): QueryGuardResult {
   if (hasAppleOem) expectedBrand = "Apple";
   else if (/samsung|galaxy|삼성|갤럭시|갤북|갤탭|\bs(?:2\d|[3-9]\d)\b/i.test(cleaned)) expectedBrand = "Samsung";
   else if (
-    /lenovo|thinkpad|legion|xiaoxin|레노버|씽크패드|싱크패드|씽패|샤오신|리전|\b(?:t480s?|t14|p14s|p16v|y700)\b/i.test(
+    /lenovo|thinkpad|legion|xiaoxin|레노버|씽크패드|싱크패드|씽패|샤오신|리전|\b(?:t480s?|t14|p14s|p16s|p16v|y700)\b/i.test(
       cleaned
     )
   ) {

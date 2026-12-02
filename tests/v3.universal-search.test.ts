@@ -49,7 +49,7 @@ describe("DELTA. V3.2 순수 오픈월드 검색 일원화 · 도메인 고정 �
       expect(matchCatalogDevice(q), `"${q}" must be resolved dynamically, NOT statically seeded`).toBeNull();
     }
 
-    expect(D1_CACHE_PREFIX).toBe("v10:");
+    expect(D1_CACHE_PREFIX).toBe("v11:");
 
     const root = process.cwd();
     const wrangler = fs.readFileSync(path.join(root, "wrangler.jsonc"), "utf8");

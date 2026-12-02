@@ -204,11 +204,11 @@ function buildMacBookProM2ParametricSpec() {
 describe("DELTA. V4.0 범용 2계층 파라메트릭 컨피규레이터 · 0ms 실시간 연동 · Edge v10 캐시 무결성 검증", () => {
   it("1) 서브모델 전환(13형 M2 ↔ 14형 M2 Pro·Max ↔ 16형) 시 화면·밝기·배터리·무게·체크포인트가 섀시별로 정확히 전환되며 비실존 '14인치 M2' 합성이 0건이다", () => {
     expect(MASTER_CATALOG).toHaveLength(0);
-    expect(SPEC_SCHEMA_VERSION).toBe("v10");
-    expect(D1_CACHE_PREFIX).toBe("v10:");
+    expect(SPEC_SCHEMA_VERSION).toBe("v11");
+    expect(D1_CACHE_PREFIX).toBe("v11:");
 
     const spec = buildMacBookProM2ParametricSpec();
-    expect(spec.schemaTag).toBe("v10");
+    expect(spec.schemaTag).toBe("v11");
     expect(spec.subModels).toHaveLength(3);
     expect(hasLegacyContamination(spec)).toBe(false);
 
