@@ -471,7 +471,12 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
       try {
         const [resA, resB] = await Promise.all([
           resolveSingle(finalA, forceRefresh),
-          finalB ? resolveSingle(finalB, forceRefresh) : Promise.resolve(null),
+          finalB
+            ? (async () => {
+                if (!isCompareAdd) await new Promise((r) => setTimeout(r, 450));
+                return resolveSingle(finalB, forceRefresh);
+              })()
+            : Promise.resolve(null),
         ]);
         setStateA(resA);
         if (resA.status === "found") {
@@ -647,10 +652,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
     for (let i = 0; i < maxLen; i++) {
       const gA = viewA.specGroups[i] ?? null;
       const gB = viewB.specGroups[i] ?? null;
-      const title =
-        gA && gB && gA.title !== gB.title
-          ? `${gA.title} / ${gB.title}`
-          : gA?.title ?? gB?.title ?? "배터리 및 연결";
+      const title = gA?.title ?? gB?.title ?? "배터리 및 연결";
       out.push({ title, groupA: gA, groupB: gB });
     }
     return out;
@@ -1367,8 +1369,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                     const pctB = bB
                       ? Math.min(100, Math.max(8, Math.round(((bB.barValue ?? bB.numericValue) / sharedCeiling) * 100)))
                       : 0;
-                    const rowLabel =
-                      bA && bB && bA.label !== bB.label ? `${bA.label} / ${bB.label}` : bA?.label ?? bB?.label ?? "";
+                    const rowLabel = bA?.label ?? bB?.label ?? "";
                     const isActive = Boolean(bA && stageFocus?.metricId === `bar:${bA.slotKey}`);
 
                     return (
@@ -1463,8 +1464,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                       const rB = groupB?.rows[rIdx] ?? null;
                       if (!rA && !rB) return null;
                       const diff = compareQuant(rA?.quant, rB?.quant);
-                      const rowHeading =
-                        rA && rB && rA.label !== rB.label ? `${rA.label} / ${rB.label}` : rA?.label ?? rB?.label ?? "";
+                      const rowHeading = rA?.label ?? rB?.label ?? "";
 
                       return (
                         <div key={`${gIdx}-${rIdx}`} className="ac-spec-group">
@@ -1523,8 +1523,7 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                     const ptA = universalA.checkPoints[idx];
                     const ptB = universalB?.checkPoints[idx];
                     if (!ptA && !ptB) return null;
-                    const label =
-                      ptA && ptB && ptA.label !== ptB.label ? `${ptA.label} / ${ptB.label}` : ptA?.label ?? ptB?.label ?? "";
+                    const label = ptA?.label ?? ptB?.label ?? "";
                     return (
                       <div key={idx} className="ac-spec-group" data-testid={`inspect-row-${idx}`}>
                         <h3 className="ac-row-label">{label}</h3>

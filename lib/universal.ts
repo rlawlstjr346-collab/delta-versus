@@ -152,21 +152,21 @@ export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate>
     family: "computing_portable",
     heroSlots: [
       {
-        slotKey: "multi_score",
-        label: "멀티코어 성능",
+        slotKey: "gb6_multi",
+        label: "멀티코어 연산",
         unit: "pts",
         higherIsBetter: true,
-        defaultSubLabel: "Cinebench R23 멀티코어",
+        defaultSubLabel: "Geekbench 6 Multi",
         focus3d: { mode: "performance", axisIndex: 1 },
-        fallbackValue: 11000,
-        aliases: ["cb_r23_multi", "multi", "cinebench", "멀티코어", "멀티"],
+        fallbackValue: 11500,
+        aliases: ["multi_score", "multi", "멀티코어", "멀티"],
       },
       {
         slotKey: "brightness_nits",
         label: "최대 화면 밝기",
         unit: "nits",
         higherIsBetter: true,
-        defaultSubLabel: "공식 디스플레이 밝기",
+        defaultSubLabel: "기본 트림 표준 패널 밝기",
         spaceBeforeUnit: true,
         focus3d: { mode: "mobility", axisIndex: 0 },
         fallbackValue: 400,
@@ -182,7 +182,7 @@ export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate>
         suffix: "가벼움",
         spaceBeforeUnit: true,
         focus3d: { mode: "mobility", axisIndex: 2 },
-        fallbackValue: 1.5,
+        fallbackValue: 1.55,
         aliases: ["weight", "weight_g", "무게", "질량"],
         normalizeNumeric: normalizeKg,
       },
@@ -194,7 +194,7 @@ export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate>
         defaultSubLabel: "리튬 폴리머 내장 배터리",
         spaceBeforeUnit: true,
         focus3d: { mode: "mobility", axisIndex: 1 },
-        fallbackValue: 58,
+        fallbackValue: 60,
         aliases: ["battery", "wh", "배터리", "용량"],
         forbiddenTextRe: /시간|hours?|hr\b/i,
       },
@@ -202,7 +202,7 @@ export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate>
     barSlots: [
       {
         slotKey: "gb6_single",
-        label: "싱글코어 (Geekbench 6)",
+        label: "싱글코어 연산 (Geekbench 6 Single)",
         unit: "pts",
         ceiling: 4500,
         higherIsBetter: true,
@@ -213,41 +213,41 @@ export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate>
         forbiddenTextRe: /ssd|mb\/s|gb\/s/i,
       },
       {
-        slotKey: "cb_r23_multi",
-        label: "멀티코어 (Cinebench R23)",
+        slotKey: "gb6_multi",
+        label: "멀티코어 연산 (Geekbench 6 Multi)",
         unit: "pts",
-        ceiling: 32000,
+        ceiling: 28000,
         higherIsBetter: true,
-        defaultSource: "Cinebench R23",
+        defaultSource: "Geekbench 6 DB",
         focus3d: { mode: "performance", axisIndex: 1 },
-        fallbackValue: 11000,
+        fallbackValue: 11500,
         aliases: ["multi_score", "multi", "멀티코어", "멀티"],
-        forbiddenTextRe: /ssd|mb\/s|3dmark/i,
+        forbiddenTextRe: /ssd|mb\/s|3dmark|cinebench/i,
       },
       {
-        slotKey: "gpu_compute",
-        label: "그래픽 성능 (Geekbench 6 Metal / OpenCL)",
+        slotKey: "gb6_compute",
+        label: "그래픽 연산 (Geekbench 6 Compute · OpenCL/Metal)",
         unit: "pts",
-        ceiling: 160000,
+        ceiling: 180000,
         higherIsBetter: true,
-        defaultSource: "Geekbench 6 GPU",
+        defaultSource: "Geekbench 6 Compute",
         focus3d: { mode: "performance", axisIndex: 2 },
         fallbackValue: 38000,
-        aliases: ["gpu", "metal", "opencl", "그래픽"],
-        forbiddenTextRe: /ssd|nvme|mb\/s|읽기|쓰기/i,
+        aliases: ["gpu_compute", "gpu", "metal", "opencl", "그래픽"],
+        forbiddenTextRe: /ssd|nvme|mb\/s|읽기|쓰기|3dmark|timespy/i,
       },
     ],
     primaryModeLabel: "성능 3D",
     primaryAxes: [
       { label: "싱글코어 (GB6)", unit: "pts", higherIsBetter: true },
-      { label: "멀티코어 (CB R23)", unit: "pts", higherIsBetter: true },
+      { label: "멀티코어 (GB6)", unit: "pts", higherIsBetter: true },
       { label: "그래픽 연산 (GB6)", unit: "pts", higherIsBetter: true },
     ],
-    primarySlotKeys: ["gb6_single", "cb_r23_multi", "gpu_compute"],
+    primarySlotKeys: ["gb6_single", "gb6_multi", "gb6_compute"],
     primaryBounds: [
       [800, 4500],
-      [3000, 32000],
-      [6000, 160000],
+      [3000, 28000],
+      [8000, 180000],
     ],
     secondaryModeLabel: "휴대 · 화면 3D",
     secondaryAxes: [
@@ -294,24 +294,24 @@ export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate>
     family: "desktop",
     heroSlots: [
       {
-        slotKey: "multi_score",
-        label: "멀티코어 성능",
+        slotKey: "gb6_multi",
+        label: "멀티코어 연산",
         unit: "pts",
         higherIsBetter: true,
-        defaultSubLabel: "Cinebench R23 멀티코어",
+        defaultSubLabel: "Geekbench 6 Multi",
         focus3d: { mode: "performance", axisIndex: 1 },
-        fallbackValue: 16000,
-        aliases: ["cb_r23_multi", "multi", "멀티"],
+        fallbackValue: 15500,
+        aliases: ["multi_score", "multi", "멀티"],
       },
       {
-        slotKey: "single_score",
-        label: "싱글코어 성능",
+        slotKey: "gb6_single",
+        label: "싱글코어 연산",
         unit: "pts",
         higherIsBetter: true,
-        defaultSubLabel: "Geekbench 6 싱글코어",
+        defaultSubLabel: "Geekbench 6 Single",
         focus3d: { mode: "performance", axisIndex: 0 },
         fallbackValue: 3000,
-        aliases: ["gb6_single", "single", "싱글"],
+        aliases: ["single_score", "single", "싱글"],
       },
       {
         slotKey: "weight_kg",
@@ -342,7 +342,7 @@ export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate>
     barSlots: [
       {
         slotKey: "gb6_single",
-        label: "싱글코어 (Geekbench 6)",
+        label: "싱글코어 연산 (Geekbench 6 Single)",
         unit: "pts",
         ceiling: 4500,
         higherIsBetter: true,
@@ -352,39 +352,39 @@ export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate>
         aliases: ["single_score", "single", "싱글"],
       },
       {
-        slotKey: "cb_r23_multi",
-        label: "멀티코어 (Cinebench R23)",
+        slotKey: "gb6_multi",
+        label: "멀티코어 연산 (Geekbench 6 Multi)",
         unit: "pts",
-        ceiling: 38000,
+        ceiling: 30000,
         higherIsBetter: true,
-        defaultSource: "Cinebench R23",
+        defaultSource: "Geekbench 6 DB",
         focus3d: { mode: "performance", axisIndex: 1 },
-        fallbackValue: 16000,
+        fallbackValue: 15500,
         aliases: ["multi_score", "multi", "멀티"],
       },
       {
-        slotKey: "gpu_compute",
-        label: "그래픽 성능 (Geekbench 6 Metal / OpenCL)",
+        slotKey: "gb6_compute",
+        label: "그래픽 연산 (Geekbench 6 Compute · OpenCL/Metal)",
         unit: "pts",
-        ceiling: 220000,
+        ceiling: 240000,
         higherIsBetter: true,
-        defaultSource: "Geekbench 6 GPU",
+        defaultSource: "Geekbench 6 Compute",
         focus3d: { mode: "performance", axisIndex: 2 },
         fallbackValue: 55000,
-        aliases: ["gpu", "그래픽"],
+        aliases: ["gpu_compute", "gpu", "그래픽"],
       },
     ],
     primaryModeLabel: "성능 3D",
     primaryAxes: [
       { label: "싱글코어 (GB6)", unit: "pts", higherIsBetter: true },
-      { label: "멀티코어 (CB R23)", unit: "pts", higherIsBetter: true },
+      { label: "멀티코어 (GB6)", unit: "pts", higherIsBetter: true },
       { label: "그래픽 연산 (GB6)", unit: "pts", higherIsBetter: true },
     ],
-    primarySlotKeys: ["gb6_single", "cb_r23_multi", "gpu_compute"],
+    primarySlotKeys: ["gb6_single", "gb6_multi", "gb6_compute"],
     primaryBounds: [
       [1200, 4500],
-      [5000, 38000],
-      [15000, 220000],
+      [5000, 30000],
+      [15000, 240000],
     ],
     specGroups: [
       {
@@ -418,14 +418,14 @@ export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate>
     family: "phone_tablet",
     heroSlots: [
       {
-        slotKey: "multi_score",
-        label: "멀티코어 성능",
+        slotKey: "gb6_multi",
+        label: "멀티코어 연산",
         unit: "pts",
         higherIsBetter: true,
-        defaultSubLabel: "Geekbench 6 멀티코어",
+        defaultSubLabel: "Geekbench 6 Multi",
         focus3d: { mode: "performance", axisIndex: 1 },
         fallbackValue: 7200,
-        aliases: ["gb6_multi", "multi", "멀티"],
+        aliases: ["multi_score", "multi", "멀티"],
       },
       {
         slotKey: "brightness_nits",
@@ -467,7 +467,7 @@ export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate>
     barSlots: [
       {
         slotKey: "gb6_single",
-        label: "싱글코어 (Geekbench 6)",
+        label: "싱글코어 연산 (Geekbench 6 Single)",
         unit: "pts",
         ceiling: 4000,
         higherIsBetter: true,
@@ -478,7 +478,7 @@ export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate>
       },
       {
         slotKey: "gb6_multi",
-        label: "멀티코어 (Geekbench 6)",
+        label: "멀티코어 연산 (Geekbench 6 Multi)",
         unit: "pts",
         ceiling: 12000,
         higherIsBetter: true,
@@ -488,24 +488,24 @@ export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate>
         aliases: ["multi_score", "multi", "멀티"],
       },
       {
-        slotKey: "gpu_compute",
-        label: "그래픽 성능 (Geekbench 6 GPU / Metal)",
+        slotKey: "gb6_compute",
+        label: "그래픽 연산 (Geekbench 6 Compute · OpenCL/Metal)",
         unit: "pts",
-        ceiling: 40000,
+        ceiling: 45000,
         higherIsBetter: true,
-        defaultSource: "Geekbench 6 GPU",
+        defaultSource: "Geekbench 6 Compute",
         focus3d: { mode: "performance", axisIndex: 2 },
         fallbackValue: 18000,
-        aliases: ["gpu", "그래픽"],
+        aliases: ["gpu_compute", "gpu", "그래픽"],
       },
     ],
     primaryModeLabel: "성능 3D",
     primaryAxes: [
       { label: "싱글코어 (GB6)", unit: "pts", higherIsBetter: true },
       { label: "멀티코어 (GB6)", unit: "pts", higherIsBetter: true },
-      { label: "그래픽 연산 (GPU)", unit: "pts", higherIsBetter: true },
+      { label: "그래픽 연산 (GB6)", unit: "pts", higherIsBetter: true },
     ],
-    primarySlotKeys: ["gb6_single", "gb6_multi", "gpu_compute"],
+    primarySlotKeys: ["gb6_single", "gb6_multi", "gb6_compute"],
     primaryBounds: [
       [1000, 4000],
       [3000, 12000],
@@ -1074,7 +1074,7 @@ export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate>
     barSlots: [
       {
         slotKey: "gb6_single",
-        label: "싱글코어 (Geekbench 6)",
+        label: "싱글코어 연산 (Geekbench 6 Single)",
         unit: "pts",
         ceiling: 3000,
         higherIsBetter: true,
@@ -1084,39 +1084,39 @@ export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate>
         aliases: ["single", "싱글"],
       },
       {
-        slotKey: "cb_r23_multi",
-        label: "멀티코어 (Cinebench R23)",
+        slotKey: "gb6_multi",
+        label: "멀티코어 연산 (Geekbench 6 Multi)",
         unit: "pts",
-        ceiling: 18000,
+        ceiling: 14000,
         higherIsBetter: true,
-        defaultSource: "Cinebench R23",
+        defaultSource: "Geekbench 6 DB",
         focus3d: { mode: "performance", axisIndex: 1 },
         fallbackValue: 9000,
         aliases: ["multi", "멀티"],
       },
       {
-        slotKey: "gpu_compute",
-        label: "그래픽 성능 (3DMark Time Spy)",
+        slotKey: "gb6_compute",
+        label: "그래픽 연산 (Geekbench 6 Compute · OpenCL/Metal)",
         unit: "pts",
-        ceiling: 5000,
+        ceiling: 45000,
         higherIsBetter: true,
-        defaultSource: "UL 3DMark",
+        defaultSource: "Geekbench 6 Compute",
         focus3d: { mode: "performance", axisIndex: 2 },
-        fallbackValue: 2800,
-        aliases: ["gpu", "그래픽"],
+        fallbackValue: 26000,
+        aliases: ["gpu_compute", "gpu", "그래픽"],
       },
     ],
     primaryModeLabel: "성능 3D",
     primaryAxes: [
       { label: "싱글코어 (GB6)", unit: "pts", higherIsBetter: true },
-      { label: "멀티코어 (CB R23)", unit: "pts", higherIsBetter: true },
-      { label: "그래픽 (3DMark)", unit: "pts", higherIsBetter: true },
+      { label: "멀티코어 (GB6)", unit: "pts", higherIsBetter: true },
+      { label: "그래픽 연산 (GB6)", unit: "pts", higherIsBetter: true },
     ],
-    primarySlotKeys: ["gb6_single", "cb_r23_multi", "gpu_compute"],
+    primarySlotKeys: ["gb6_single", "gb6_multi", "gb6_compute"],
     primaryBounds: [
       [400, 3000],
-      [1500, 18000],
-      [400, 5000],
+      [1500, 14000],
+      [5000, 45000],
     ],
     secondaryModeLabel: "휴대 · 화면 3D",
     secondaryAxes: [
@@ -1161,14 +1161,14 @@ export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate>
     family: "gpu",
     heroSlots: [
       {
-        slotKey: "timespy_gpu",
-        label: "3DMark Time Spy",
+        slotKey: "gb6_compute",
+        label: "그래픽 연산 (GB6)",
         unit: "pts",
         higherIsBetter: true,
-        defaultSubLabel: "Time Spy Graphics 기준",
+        defaultSubLabel: "Geekbench 6 Compute · OpenCL/Metal",
         focus3d: { mode: "performance", axisIndex: 0 },
-        fallbackValue: 26000,
-        aliases: ["timespy", "gpu", "그래픽"],
+        fallbackValue: 220000,
+        aliases: ["opencl_score", "gpu_compute", "gpu", "그래픽"],
       },
       {
         slotKey: "vram_gb",
@@ -1207,26 +1207,15 @@ export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate>
     ],
     barSlots: [
       {
-        slotKey: "timespy_gpu",
-        label: "3DMark Time Spy 그래픽",
+        slotKey: "gb6_compute",
+        label: "그래픽 연산 (Geekbench 6 Compute · OpenCL/Metal)",
         unit: "pts",
-        ceiling: 52000,
+        ceiling: 420000,
         higherIsBetter: true,
-        defaultSource: "UL 3DMark",
+        defaultSource: "Geekbench 6 Compute",
         focus3d: { mode: "performance", axisIndex: 0 },
-        fallbackValue: 26000,
-        aliases: ["timespy", "그래픽"],
-      },
-      {
-        slotKey: "opencl_score",
-        label: "Geekbench 6 OpenCL 연산",
-        unit: "pts",
-        ceiling: 450000,
-        higherIsBetter: true,
-        defaultSource: "Geekbench 6 OpenCL",
-        focus3d: { mode: "performance", axisIndex: 1, dynamicY: true },
-        fallbackValue: 240000,
-        aliases: ["opencl", "연산"],
+        fallbackValue: 220000,
+        aliases: ["opencl_score", "gpu_compute", "그래픽"],
       },
       {
         slotKey: "vram_gb",
@@ -1239,16 +1228,27 @@ export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate>
         fallbackValue: 16,
         aliases: ["vram"],
       },
+      {
+        slotKey: "bandwidth_gbps",
+        label: "메모리 대역폭 (GB/s)",
+        unit: "GB/s",
+        ceiling: 1800,
+        higherIsBetter: true,
+        defaultSource: "제조사 공식 제원",
+        focus3d: { mode: "performance", axisIndex: 1, dynamicY: true },
+        fallbackValue: 760,
+        aliases: ["bandwidth", "대역폭"],
+      },
     ],
     primaryModeLabel: "GPU 체급 3D",
     primaryAxes: [
-      { label: "3DMark Time Spy", unit: "pts", higherIsBetter: true },
+      { label: "그래픽 연산 (GB6)", unit: "pts", higherIsBetter: true },
       { label: "전용 VRAM", unit: "GB", higherIsBetter: true },
       { label: "정격 전력 (TDP)", unit: "W", higherIsBetter: false },
     ],
-    primarySlotKeys: ["timespy_gpu", "vram_gb", "tdp_w"],
+    primarySlotKeys: ["gb6_compute", "vram_gb", "tdp_w"],
     primaryBounds: [
-      [8000, 52000],
+      [35000, 420000],
       [8, 32],
       [115, 600],
     ],
@@ -1276,21 +1276,21 @@ export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate>
     family: "cpu",
     heroSlots: [
       {
-        slotKey: "cb_r23_multi",
-        label: "멀티코어 성능",
+        slotKey: "gb6_multi",
+        label: "멀티코어 연산",
         unit: "pts",
         higherIsBetter: true,
-        defaultSubLabel: "Cinebench R23 멀티코어",
+        defaultSubLabel: "Geekbench 6 Multi",
         focus3d: { mode: "performance", axisIndex: 1 },
-        fallbackValue: 18500,
+        fallbackValue: 16500,
         aliases: ["multi", "멀티"],
       },
       {
         slotKey: "gb6_single",
-        label: "싱글코어 성능",
+        label: "싱글코어 연산",
         unit: "pts",
         higherIsBetter: true,
-        defaultSubLabel: "Geekbench 6 싱글코어",
+        defaultSubLabel: "Geekbench 6 Single",
         focus3d: { mode: "performance", axisIndex: 0 },
         fallbackValue: 2800,
         aliases: ["single", "싱글"],
@@ -1322,7 +1322,7 @@ export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate>
     barSlots: [
       {
         slotKey: "gb6_single",
-        label: "싱글코어 (Geekbench 6)",
+        label: "싱글코어 연산 (Geekbench 6 Single)",
         unit: "pts",
         ceiling: 4000,
         higherIsBetter: true,
@@ -1332,14 +1332,14 @@ export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate>
         aliases: ["single", "싱글"],
       },
       {
-        slotKey: "cb_r23_multi",
-        label: "멀티코어 (Cinebench R23)",
+        slotKey: "gb6_multi",
+        label: "멀티코어 연산 (Geekbench 6 Multi)",
         unit: "pts",
-        ceiling: 48000,
+        ceiling: 28000,
         higherIsBetter: true,
-        defaultSource: "Cinebench R23",
+        defaultSource: "Geekbench 6 DB",
         focus3d: { mode: "performance", axisIndex: 1 },
-        fallbackValue: 18500,
+        fallbackValue: 16500,
         aliases: ["multi", "멀티"],
       },
       {
@@ -1357,13 +1357,13 @@ export const DOMAIN_SLOT_TEMPLATES: Record<DomainSlotFamily, DomainSlotTemplate>
     primaryModeLabel: "CPU 체급 3D",
     primaryAxes: [
       { label: "싱글코어 (GB6)", unit: "pts", higherIsBetter: true },
-      { label: "멀티코어 (CB R23)", unit: "pts", higherIsBetter: true },
+      { label: "멀티코어 (GB6)", unit: "pts", higherIsBetter: true },
       { label: "기본 TDP", unit: "W", higherIsBetter: false },
     ],
-    primarySlotKeys: ["gb6_single", "cb_r23_multi", "tdp_w"],
+    primarySlotKeys: ["gb6_single", "gb6_multi", "tdp_w"],
     primaryBounds: [
       [1400, 4000],
-      [8000, 48000],
+      [6000, 28000],
       [45, 255],
     ],
     specGroups: [
@@ -1620,13 +1620,11 @@ export function normalizeUniversalSpec(raw: unknown): UniversalDeviceSpec | null
       rawHeroArr,
       rawBarArr
     );
-    // Sync shared slots (e.g. multi_score <-> cb_r23_multi / gb6_multi)
+    // Sync shared slots (e.g. gb6_multi)
     let rawNum: number;
     if (found) {
       extractedCount++;
       rawNum = found.num;
-    } else if (slot.slotKey === "multi_score" && (resolvedValues.has("cb_r23_multi") || resolvedValues.has("gb6_multi"))) {
-      rawNum = resolvedValues.get("cb_r23_multi") ?? resolvedValues.get("gb6_multi") ?? slot.fallbackValue;
     } else if (resolvedValues.has(slot.slotKey)) {
       rawNum = resolvedValues.get(slot.slotKey)!;
     } else {
@@ -1636,9 +1634,9 @@ export function normalizeUniversalSpec(raw: unknown): UniversalDeviceSpec | null
     const num = slot.normalizeNumeric ? slot.normalizeNumeric(rawNum, found?.rawText) : rawNum;
     resolvedValues.set(slot.slotKey, num);
 
-    // Keep synced bar aligned if multi_score was extracted from hero only
-    if (slot.slotKey === "multi_score") {
-      const targetBar = quantBars.find((b) => b.slotKey === "cb_r23_multi" || b.slotKey === "gb6_multi");
+    // Keep synced bar aligned if gb6_multi was extracted from hero only
+    if (slot.slotKey === "gb6_multi") {
+      const targetBar = quantBars.find((b) => b.slotKey === "gb6_multi");
       if (targetBar && found && targetBar.numericValue === (tmpl.barSlots.find((bs) => bs.slotKey === targetBar.slotKey)?.fallbackValue ?? 0)) {
         targetBar.numericValue = num;
         targetBar.barValue = num;
@@ -1704,6 +1702,8 @@ export function normalizeUniversalSpec(raw: unknown): UniversalDeviceSpec | null
         return { value: cleanText(direct) };
       }
     }
+    const exact = rawSpecRowsFlat.find((flat) => flat.key === rowDef.key.toLowerCase());
+    if (exact) return { value: exact.value, sub: exact.sub };
     const keysLower = [rowDef.key, ...rowDef.aliases].map((a) => a.toLowerCase());
     for (const flat of rawSpecRowsFlat) {
       if (keysLower.some((k) => flat.key === k || flat.key.includes(k) || flat.label.includes(k))) {

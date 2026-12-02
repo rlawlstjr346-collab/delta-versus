@@ -5,6 +5,8 @@ import {
   inspectQueryIdentity,
   type QueryGuardResult,
 } from "./catalog";
+import { compileUniversalSpec, extractRawHardwareFacts, type RawHardwareFacts } from "./compiler";
+import { fetchLiveGeekbenchCompute, fetchLiveGeekbenchCpu } from "./geekbench";
 import type { ResolveResult, SuggestItem, UniversalDeviceSpec } from "./types";
 import {
   isUniversalCompatibleWithGuard,
@@ -13,10 +15,11 @@ import {
   universalToLegacyShim,
 } from "./universal";
 
-export const D1_CACHE_PREFIX = "v7:";
-const D1_SLUG_PREFIX = "v7:slug:";
-const EVIDENCE_TIMEOUT_MS = 2400;
-const GEMINI_GROUNDED_TIMEOUT_MS = 9500;
+export const D1_CACHE_PREFIX = "v8:";
+const D1_SLUG_PREFIX = "v8:slug:";
+const EVIDENCE_TIMEOUT_MS = 2200;
+const GEMINI_GROUNDED_TIMEOUT_MS = 10000;
+const GEEKBENCH_LIVE_TIMEOUT_MS = 2200;
 const MAX_MEMORY_CACHE = 180;
 
 const memoryCache = new Map<string, UniversalDeviceSpec>();
@@ -170,12 +173,12 @@ export async function searchD1DeviceCache(query: string, limit = 6): Promise<Sug
     const res = q
       ? await db
           .prepare(
-            "SELECT payload FROM device_cache WHERE cache_key LIKE 'v7:slug:%' AND (lower(cache_key) LIKE ?1 OR lower(payload) LIKE ?1) ORDER BY updated_at DESC LIMIT ?2"
+            "SELECT payload FROM device_cache WHERE cache_key LIKE 'v8:slug:%' AND (lower(cache_key) LIKE ?1 OR lower(payload) LIKE ?1) ORDER BY updated_at DESC LIMIT ?2"
           )
           .bind(pattern, limit * 2)
           .all<{ payload?: string }>()
       : await db
-          .prepare("SELECT payload FROM device_cache WHERE cache_key LIKE 'v7:slug:%' ORDER BY updated_at DESC LIMIT ?1")
+          .prepare("SELECT payload FROM device_cache WHERE cache_key LIKE 'v8:slug:%' ORDER BY updated_at DESC LIMIT ?1")
           .bind(limit)
           .all<{ payload?: string }>();
 
@@ -382,10 +385,34 @@ async function fetchGeekbenchEvidence(query: string, timeoutMs: number): Promise
   return null;
 }
 
+async function fetchWebSearchEvidence(query: string, timeoutMs: number): Promise<string | null> {
+  const expanded = expandKoreanShorthand(query);
+  const q = `${expanded !== query.toLowerCase() ? expanded : query} official specs CPU GPU weight battery Wh`;
+  const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`;
+  const html = await fetchTextWithTimeout(url, Math.min(timeoutMs, 2100));
+  if (!html) return null;
+  const snippets = [...html.matchAll(/class="result__snippet"[^>]*>([\s\S]*?)<\/a>/gi)]
+    .map((m) =>
+      m[1]
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&amp;/g, "&")
+        .replace(/&quot;/g, '"')
+        .replace(/&#x27;/g, "'")
+        .replace(/&nbsp;/g, " ")
+        .replace(/\s+/g, " ")
+        .trim()
+    )
+    .filter((s) => s.length >= 25)
+    .slice(0, 4);
+  if (snippets.length === 0) return null;
+  return `Web Specs Snippets:\n- ${snippets.join("\n- ")}`;
+}
+
 async function gatherOpenWorldEvidence(rawQuery: string, timeoutMs: number): Promise<string> {
   const expanded = expandKoreanShorthand(rawQuery);
   const enQuery = expanded !== rawQuery.toLowerCase() ? expanded : rawQuery;
   const settled = await Promise.allSettled([
+    fetchWebSearchEvidence(rawQuery, timeoutMs),
     fetchWikiEvidence(rawQuery, "ko", timeoutMs),
     fetchWikiEvidence(enQuery, "en", timeoutMs),
     fetchWikidataEvidence(enQuery, timeoutMs),
@@ -398,52 +425,90 @@ async function gatherOpenWorldEvidence(rawQuery: string, timeoutMs: number): Pro
 }
 
 // ============================================================================
-// DOMAIN-FIXED COMPACT PROMPT (ZERO PEERS! FAST & 100% ALIGNED SLOTS)
+// ATOMIC HARDWARE FACTS PROMPT (ZERO PROSE, ZERO PEERS, GEEKBENCH 6 UNIFIED)
 // ============================================================================
 
-function buildUniversalPrompt(rawQuery: string, evidence: string): string {
+function buildAtomicFactsPrompt(rawQuery: string, evidence: string): string {
   const evidenceBlock = evidence ? `\n[외부 근거]\n${evidence}\n` : "";
 
-  return `전 세계 정식 출시 테크 기기 공인 실측 스펙 JSON 엔진. 검색어: "${rawQuery}"${evidenceBlock}
-규칙:
-1. Google Search와 공식 제조사 제원/공인 벤치마크(Geekbench 6, Cinebench R23, UL 3DMark, Notebookcheck, DPReview, RTINGS, TechPowerUp) 실측 수치만 작성. 가격(원/만원/$) 절대 금지.
+  return `전 세계 정식 출시 테크 기기의 원자 하드웨어 팩트(RawHardwareFacts) JSON 추출기. 검색어: "${rawQuery}"${evidenceBlock}
+필수 규칙:
+1. Google Search와 제조사 공식 스펙·Geekbench 6 실측 근거로 사실만 추출하라. 가격(원/만원/$), 홍보 문구, "Up to ..." 범위 표기 절대 금지!
 2. 오직 미출시 허구 모델(맥미니 M7, 아이폰 99, RTX 9090)이나 물리적 모순(맥북 라이젠)만 {"status":"not_found"} 반환.
-3. 세부 세대 없는 시리즈명("씽크패드 p16s", "소니 a7c", "에어팟 프로")은 현행 대표 정식 출시 모델로 채우고 relatedModels에 타 세대/파생 3~4개 기재.
-4. 주변 비교 피어(peers)는 절대 생성하지 마라(오직 검색 기기 1개 정보만 반환).
-5. domain에 따라 아래 고정 metrics 숫자 키와 물리 단위를 100% 정확히 지켜 채워라(절대 단위 혼용 금지, 절대 임의 숫자/고정 예시값 복사 금지 — 반드시 "${rawQuery}" 기기 본연의 실제 공식 제원과 벤치마크 수치를 기입하라!):
-   - mac / laptop: gb6_single(점), cb_r23_multi(점), gpu_compute(Geekbench 6 Metal 또는 OpenCL 점 — SSD 속도 금지!), brightness_nits(nits), weight_kg(kg 소수 2자리), battery_wh(물리 Wh 숫자 — '시간' 금지!)
-   - desktop: gb6_single(점), cb_r23_multi(점), gpu_compute(GB6 GPU 점), weight_kg(kg), tdp_w(W)
-   - phone / tablet: gb6_single(점), gb6_multi(점), gpu_compute(GB6 GPU/Metal 점), brightness_nits(nits), weight_g(g), battery_mah(mAh)
-   - camera: sensor_mp(MP), burst_fps(fps), weight_g(g), cipa_shots(매), ibis_stops(스톱)
-   - audio: battery_hours(ANC ON 시간), driver_mm(mm), weight_g(g), bt_version(버전 숫자), anc_db(dB)
-   - monitor: refresh_hz(Hz), brightness_nits(nits), response_ms(ms), screen_inch(인치), ppi_density(PPI)
-   - wearable: battery_hours(시간), brightness_nits(nits), weight_g(g), water_m(m), case_mm(mm)
-   - console / umpc: gb6_single(점), cb_r23_multi(점), gpu_compute(3DMark Time Spy 점), brightness_nits(nits), weight_g(g), battery_wh(Wh)
-   - gpu: timespy_gpu(3DMark Time Spy 그래픽 점), opencl_score(GB6 OpenCL 점), vram_gb(GB), tdp_w(W), bandwidth_gbps(GB/s)
-   - cpu: gb6_single(점), cb_r23_multi(점), tdp_w(W), boost_ghz(GHz), l3_cache_mb(MB)
-6. specs 객체의 모든 항목은 절대 빈칸 금지. 중국어·일본어 한자 절대 금지(한국어·영문·숫자만). 마크다운/줄바꿈 없는 **1줄(minified) 순수 JSON 객체 하나**만 출력.
+3. 세부 세대 없는 시리즈명은 현행 대표 정식 출시 모델로 채우고 relatedModels에 타 세대·파생 3~4개 기재.
+4. specGroups·checkPoints·peers는 절대 생성하지 마라(서버 컴파일러가 결정론적으로 조립함).
+5. 모든 컴퓨팅 기기(mac/laptop/desktop/phone/tablet/umpc/console/gpu/cpu)의 벤치마크는 **오직 Geekbench 6 단일 척도**만 기입하라:
+   - gb6Single: Geekbench 6 Single-Core 점수 (Cinebench 2024 절대 금지!)
+   - gb6Multi: Geekbench 6 Multi-Core 점수 (반드시 gb6Single의 2~8배 수준, Cinebench R23/2024 절대 금지!)
+   - gb6Compute: Geekbench 6 Compute OpenCL/Metal 점수 (3DMark Time Spy 절대 금지!)
+6. 기본 대표 트림(trims[0])의 실제 장착 수치만 기입:
+   - installedRamGb: 기본 출고 단일 정수(예: 16 또는 32; "Up to 96GB" 절대 금지!), maxRamGb: 최대 지원 용량 정수
+   - brightnessNits: 기본 트림 표준 패널 밝기(nits)
+   - batteryWh: 노트북 물리 정격 Wh(25~105 범위 숫자 — '시간' 절대 금지!)
+   - weightKg: 노트북 본체 무게(kg 소수 2자리)
+   - cpuName / gpuName: 정확한 영문 정식 칩 모델명 (예: Intel Core Ultra 7 255H, NVIDIA RTX PRO 500 Blackwell, Apple M4 등)
+7. 중국어·일본어 한자 절대 금지. 마크다운/줄바꿈 없는 **1줄(minified) 순수 JSON 객체 하나**만 출력.
 
-스키마(실제 기기 값으로 치환할 것):
-{"status":"verified_released","device":{"slug":"kebab-id","canonicalName":"Official Brand Model Name","shortName":"Short Name","brand":"Brand","domain":"mac|laptop|desktop|phone|tablet|umpc|console|camera|audio|monitor|wearable|gpu|cpu","categoryLabel":"한글 세부 카테고리","releaseYear":<출시연도정수>,"aliases":["별칭"],"relatedModels":["타세대1","타세대2","타세대3"],"trims":[{"id":"t1","label":"대표 출고 사양"}],"metrics":{"<위 5번의 domain 고정 키들>":<실측숫자>},"specs":{"processor":"실제 칩셋 · 코어 구성","graphics":"실제 GPU 코어/모델","memory_storage":"실제 RAM 용량·규격·SSD·확장성","display_panel":"실제 크기·해상도·패널 종류","display_refresh":"실제 주사율·색역","charging_power":"실제 충전 규격·어댑터 W","ports_wireless":"실제 주요 포트·Wi-Fi·블루투스"},"checkPoints":[{"id":"cp1","label":"검수1","value":"핵심 포인트","detail":"리퍼/중고 점검 방법","tone":"caution"},{"id":"cp2","label":"검수2","value":"핵심 포인트","detail":"점검 방법","tone":"positive"},{"id":"cp3","label":"검수3","value":"핵심 포인트","detail":"점검 방법","tone":"neutral"}],"sources":["제조사 공식 제원","공인 벤치마크 출처"]}}`;
+스키마(실제 기기 원자 팩트로 치환):
+{"status":"verified_released","facts":{"slug":"kebab-id","canonicalName":"Official Brand Model Name","shortName":"Short Name","brand":"Brand","domain":"mac|laptop|desktop|phone|tablet|umpc|console|camera|audio|monitor|wearable|gpu|cpu","categoryLabel":"한글 세부 카테고리","releaseYear":<연도정수>,"aliases":["별칭"],"relatedModels":["타세대1","타세대2","타세대3"],"trims":[{"id":"t1","label":"대표 트림 한줄","cpuName":"Exact CPU Name","cpuCores":<코어정수>,"gpuName":"Exact GPU Name","vramGb":<전용VRAM정수또는null>,"installedRamGb":<장착RAM정수>,"storageGb":<SSD_GB정수>}],"cpuName":"Exact CPU Name","cpuCores":<코어정수>,"gpuName":"Exact GPU Name","vramGb":<정수또는null>,"installedRamGb":<정수>,"storageGb":<정수>,"ramStandard":"DDR5-5600 또는 통합 메모리","ramExpandable":<true|false>,"ramSlotsCount":<0|1|2>,"maxRamGb":<정수>,"gb6Single":<GB6싱글정수>,"gb6Multi":<GB6멀티정수>,"gb6Compute":<GB6컴퓨트정수>,"screenInch":<숫자>,"resolution":"해상도","panelType":"IPS|OLED|Mini-LED|TN|VA","refreshHz":<정수>,"colorGamut":"색역","brightnessNits":<정수>,"batteryWh":<숫자>,"batteryMah":<스마트폰mAh정수또는null>,"chargerSpec":"충전 W 규격","ports":["포트1","포트2","포트3"],"weightKg":<소수2자리>,"weightG":<소형기기g정수또는null>,"tdpW":<정수또는null>,"sensorMp":<카메라MP또는null>,"burstFps":<카메라fps또는null>,"ibisStops":<스톱또는null>,"cipaShots":<매수또는null>,"batteryHours":<오디오/워치시간또는null>,"driverMm":<mm또는null>,"btVersion":<숫자또는null>,"ancDb":<dB또는null>,"responseMs":<모니터ms또는null>,"ppiDensity":<PPI또는null>,"bandwidthGbps":<GPU대역폭또는null>,"boostGhz":<CPU클럭또는null>,"l3CacheMb":<L3캐시또는null>,"sources":["제조사 공식 제원"]}}`;
+}
+
+const COMPUTING_DOMAINS = new Set([
+  "mac",
+  "laptop",
+  "desktop",
+  "phone",
+  "tablet",
+  "umpc",
+  "console",
+  "gpu",
+  "cpu",
+  "other",
+]);
+
+async function compileWithLiveGeekbench(facts: RawHardwareFacts): Promise<UniversalDeviceSpec> {
+  if (!COMPUTING_DOMAINS.has(facts.domain)) {
+    return compileUniversalSpec(facts);
+  }
+
+  const cpuCandidates = [facts.cpuName, facts.trims?.[0]?.cpuName, facts.canonicalName].filter(
+    (s): s is string => Boolean(s && s.trim().length >= 3)
+  );
+  const gpuCandidates = [facts.gpuName, facts.trims?.[0]?.gpuName, facts.cpuName].filter(
+    (s): s is string => Boolean(s && s.trim().length >= 3)
+  );
+
+  const [liveCpu, liveCompute] = await Promise.all([
+    facts.domain === "gpu"
+      ? Promise.resolve(null)
+      : fetchLiveGeekbenchCpu(cpuCandidates, GEEKBENCH_LIVE_TIMEOUT_MS),
+    facts.domain === "cpu"
+      ? Promise.resolve(null)
+      : fetchLiveGeekbenchCompute(gpuCandidates, GEEKBENCH_LIVE_TIMEOUT_MS),
+  ]);
+
+  return compileUniversalSpec(facts, { liveCpu, liveCompute });
 }
 
 async function callGeminiGrounded(
-  model: "gemini-2.5-flash" | "gemini-2.5-flash-lite",
+  model: "gemini-2.5-flash-lite" | "gemini-3.5-flash-lite",
   apiKey: string,
   prompt: string,
   timeoutMs: number
-): Promise<{ status: "ok"; spec: UniversalDeviceSpec } | { status: "not_found" } | { status: "error" }> {
+): Promise<
+  | { status: "ok"; facts: RawHardwareFacts }
+  | { status: "not_found" }
+  | { status: "rate_limited" }
+  | { status: "error" }
+> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(1500, timeoutMs));
 
   try {
     const generationConfig: Record<string, unknown> = {
       temperature: 0.1,
-      maxOutputTokens: 2048,
+      maxOutputTokens: 1800,
     };
-    if (model === "gemini-2.5-flash") {
-      generationConfig.thinkingConfig = { thinkingBudget: 0 };
-    }
 
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
     const res = await fetch(url, {
@@ -457,6 +522,7 @@ async function callGeminiGrounded(
       }),
     });
 
+    if (res.status === 429) return { status: "rate_limited" };
     if (!res.ok) return { status: "error" };
     const data = (await res.json()) as {
       candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
@@ -466,9 +532,9 @@ async function callGeminiGrounded(
     if (!parsed) return { status: "error" };
     if (parsed.status === "not_found") return { status: "not_found" };
 
-    const normalized = normalizeUniversalSpec(parsed.device ?? parsed);
-    if (!normalized) return { status: "error" };
-    return { status: "ok", spec: normalized };
+    const facts = extractRawHardwareFacts(parsed.facts ?? parsed.device ?? parsed);
+    if (!facts) return { status: "error" };
+    return { status: "ok", facts };
   } catch {
     return { status: "error" };
   } finally {
@@ -479,7 +545,7 @@ async function callGeminiGrounded(
 async function callWorkersAiFallback(
   ai: WorkersAiLike,
   prompt: string
-): Promise<{ status: "ok"; spec: UniversalDeviceSpec } | { status: "not_found" } | { status: "error" }> {
+): Promise<{ status: "ok"; facts: RawHardwareFacts } | { status: "not_found" } | { status: "error" }> {
   const models = ["@cf/meta/llama-3.3-70b-instruct-fp8-fast", "@cf/meta/llama-3.1-8b-instruct"];
   for (const model of models) {
     try {
@@ -488,11 +554,11 @@ async function callWorkersAiFallback(
           {
             role: "system",
             content:
-              "Return ONLY a single valid minified JSON object matching the exact metrics/specs schema. Use strictly Korean and English/numbers only — NEVER output Chinese or Japanese characters or prices.",
+              "Return ONLY a single valid minified JSON object matching the exact RawHardwareFacts schema. Use Geekbench 6 scale ONLY (never Cinebench or 3DMark). Never output 'Up to' RAM, prices, or Chinese/Japanese characters.",
           },
           { role: "user", content: prompt },
         ],
-        max_tokens: 1800,
+        max_tokens: 1600,
         temperature: 0.1,
       })) as { response?: string | Record<string, unknown> };
 
@@ -500,8 +566,8 @@ async function callWorkersAiFallback(
       const parsed = extractJsonObject(raw);
       if (!parsed) continue;
       if (parsed.status === "not_found") return { status: "not_found" };
-      const normalized = normalizeUniversalSpec(parsed.device ?? parsed);
-      if (normalized) return { status: "ok", spec: normalized };
+      const facts = extractRawHardwareFacts(parsed.facts ?? parsed.device ?? parsed);
+      if (facts) return { status: "ok", facts };
     } catch {
       continue;
     }
@@ -521,29 +587,42 @@ async function queryOpenWorldUniversal(
   const evidencePromise = gatherOpenWorldEvidence(rawQuery, EVIDENCE_TIMEOUT_MS);
 
   if (apiKey) {
-    const directPrompt = buildUniversalPrompt(rawQuery, "");
-    const liteRes = await callGeminiGrounded("gemini-2.5-flash-lite", apiKey, directPrompt, GEMINI_GROUNDED_TIMEOUT_MS);
+    const directPrompt = buildAtomicFactsPrompt(rawQuery, "");
+    let liteRes = await callGeminiGrounded("gemini-2.5-flash-lite", apiKey, directPrompt, GEMINI_GROUNDED_TIMEOUT_MS);
+    if (liteRes.status === "rate_limited") {
+      await new Promise((r) => setTimeout(r, 1500));
+      liteRes = await callGeminiGrounded("gemini-2.5-flash-lite", apiKey, directPrompt, 6500);
+    }
     if (liteRes.status === "not_found") return null;
-    if (liteRes.status === "ok" && isUniversalCompatibleWithGuard(liteRes.spec, guard)) {
-      return { spec: liteRes.spec, source: "gemini" };
+    if (liteRes.status === "ok") {
+      const compiled = await compileWithLiveGeekbench(liteRes.facts);
+      if (isUniversalCompatibleWithGuard(compiled, guard)) {
+        return { spec: compiled, source: "gemini" };
+      }
     }
 
     const evidence = await evidencePromise;
-    const enrichedPrompt = buildUniversalPrompt(rawQuery, evidence);
-    const flashRes = await callGeminiGrounded("gemini-2.5-flash", apiKey, enrichedPrompt, 4200);
-    if (flashRes.status === "not_found") return null;
-    if (flashRes.status === "ok" && isUniversalCompatibleWithGuard(flashRes.spec, guard)) {
-      return { spec: flashRes.spec, source: "gemini" };
+    const enrichedPrompt = buildAtomicFactsPrompt(rawQuery, evidence);
+    const nextRes = await callGeminiGrounded("gemini-3.5-flash-lite", apiKey, enrichedPrompt, 5000);
+    if (nextRes.status === "not_found") return null;
+    if (nextRes.status === "ok") {
+      const compiled = await compileWithLiveGeekbench(nextRes.facts);
+      if (isUniversalCompatibleWithGuard(compiled, guard)) {
+        return { spec: compiled, source: "gemini" };
+      }
     }
   }
 
   if (ai) {
     const evidence = await evidencePromise;
-    const enrichedPrompt = buildUniversalPrompt(rawQuery, evidence);
+    const enrichedPrompt = buildAtomicFactsPrompt(rawQuery, evidence);
     const aiRes = await callWorkersAiFallback(ai, enrichedPrompt);
     if (aiRes.status === "not_found") return null;
-    if (aiRes.status === "ok" && isUniversalCompatibleWithGuard(aiRes.spec, guard)) {
-      return { spec: aiRes.spec, source: "workers-ai" };
+    if (aiRes.status === "ok") {
+      const compiled = await compileWithLiveGeekbench(aiRes.facts);
+      if (isUniversalCompatibleWithGuard(compiled, guard)) {
+        return { spec: compiled, source: "workers-ai" };
+      }
     }
   }
 

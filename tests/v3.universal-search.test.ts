@@ -49,7 +49,7 @@ describe("DELTA. V3.2 순수 오픈월드 검색 일원화 · 도메인 고정 �
       expect(matchCatalogDevice(q), `"${q}" must be resolved dynamically, NOT statically seeded`).toBeNull();
     }
 
-    expect(D1_CACHE_PREFIX).toBe("v7:");
+    expect(D1_CACHE_PREFIX).toBe("v8:");
 
     const root = process.cwd();
     const wrangler = fs.readFileSync(path.join(root, "wrangler.jsonc"), "utf8");
@@ -161,7 +161,7 @@ describe("DELTA. V3.2 순수 오픈월드 검색 일원화 · 도메인 고정 �
     const weightAir = airM4.heroMetrics.find((m) => m.slotKey === "weight_kg")!;
     expect(weightAir.quant.numericValue).toBeCloseTo(1.51, 2);
     expect(weightAir.displayValue).toBe("1.51 kg");
-    const gpuM2 = noisyMbpM2.quantBars.find((b) => b.slotKey === "gpu_compute")!;
+    const gpuM2 = noisyMbpM2.quantBars.find((b) => b.slotKey === "gb6_compute")!;
     expect(gpuM2.displayValue).not.toMatch(/SSD|MB\/s/i);
     // Zero peer clutter
     expect(noisyMbpM2.space3d.peers).toHaveLength(0);
