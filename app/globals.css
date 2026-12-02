@@ -651,6 +651,19 @@ button.primary:active {
   font-size: 1.0625rem;
   font-weight: 600;
 }
+.alt-picks {
+  margin-top: 1rem;
+}
+.alt-picks-label {
+  margin: 0 0 0.5rem;
+  font-size: 0.75rem;
+  color: var(--ink-3);
+}
+.alt-picks-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
 .status-sub {
   margin: 0.375rem 0 0;
   font-size: 0.875rem;

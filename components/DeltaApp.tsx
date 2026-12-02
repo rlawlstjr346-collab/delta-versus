@@ -15,9 +15,9 @@ export interface Initial {
 
 export type FetchState =
   | { phase: "loading"; stage: Stage | null }
-  | { phase: "found"; device: Device; cached: boolean }
+  | { phase: "found"; device: Device; cached: boolean; stale?: boolean }
   | { phase: "not_found"; message: string }
-  | { phase: "error"; message: string };
+  | { phase: "error"; message: string; suggestions?: string[] };
 
 const EXAMPLES = [
   { cat: "노트북", q: "맥북프로 m2" },
@@ -60,9 +60,9 @@ function useDevice(query: string, nonce: number, refresh: boolean): FetchState |
           }
         }
         if (!result) throw new Error("no result");
-        if (result.status === "found") setState({ phase: "found", device: result.device, cached: result.cached });
+        if (result.status === "found") setState({ phase: "found", device: result.device, cached: result.cached, stale: result.stale });
         else if (result.status === "not_found") setState({ phase: "not_found", message: result.message });
-        else setState({ phase: "error", message: result.message });
+        else setState({ phase: "error", message: result.message, suggestions: result.suggestions });
       } catch (e) {
         if (ac.signal.aborted) return;
         void e;
@@ -156,6 +156,10 @@ export default function DeltaApp({ embed, initial }: { embed: boolean; initial: 
           onSelect={setSel}
           onRetry={(i) => retry(i, false)}
           onRefresh={(i) => retry(i, true)}
+          onReplace={(i, q) => {
+            pushNext.current = true;
+            (i === 0 ? setA : setB)(slot(q));
+          }}
           onAddCompare={(q) => {
             pushNext.current = true;
             setB(slot(q));

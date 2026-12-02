@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseSearchCards, strictMatch, upperNormal } from "@/lib/geekbench";
 import { normalizeDevice } from "@/lib/schema";
-import { __resetGeminiState, extractJson, englishQuery, isCacheable, nameContradictsQuery, parseKeys, pruneToQuery, searchDevice, verifyAgainstEvidence, type D1Like } from "@/lib/spec-search";
+import { __resetGeminiState, extractJson, englishQuery, htmlToText, loadCooldowns, isCacheable, parse429, quotaMessage, nameContradictsQuery, parseKeys, pruneToQuery, searchDevice, verifyAgainstEvidence, type D1Like } from "@/lib/spec-search";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -129,7 +129,7 @@ describe("쿼터 방어막", () => {
     const bodies: Array<Record<string, unknown>> = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       if (url.includes("en.wikipedia.org") && url.includes("list=search")) return Response.json({ query: { search: [{ title: "Mac mini" }] } });
-      if (url.includes("en.wikipedia.org")) return Response.json({ query: { pages: { 1: { title: "Mac mini", extract: wiki } } } });
+      if (url.includes("en.wikipedia.org")) return Response.json({ parse: { title: "Mac mini", text: `<p>${wiki}</p>` } });
       if (url.includes(":generateContent")) {
         bodies.push(JSON.parse(String(init?.body)));
         return gemini(DEVICE_JSON);
@@ -152,7 +152,7 @@ describe("쿼터 방어막", () => {
     const modes: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
       if (url.includes("en.wikipedia.org") && url.includes("list=search")) return Response.json({ query: { search: [{ title: "Mac mini" }] } });
-      if (url.includes("en.wikipedia.org")) return Response.json({ query: { pages: { 1: { title: "Mac mini", extract: wiki } } } });
+      if (url.includes("en.wikipedia.org")) return Response.json({ parse: { title: "Mac mini", text: `<p>${wiki}</p>` } });
       if (url.includes(":generateContent")) {
         const grounded = !!JSON.parse(String(init?.body)).tools;
         modes.push(grounded ? "grounded" : "json");
@@ -169,7 +169,7 @@ describe("쿼터 방어막", () => {
     const wiki = "The Mac mini with the Apple M5 chip weighs 670 g and has a 10-core CPU. ".repeat(30);
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       if (url.includes("en.wikipedia.org") && url.includes("list=search")) return Response.json({ query: { search: [{ title: "Mac mini" }] } });
-      if (url.includes("en.wikipedia.org")) return Response.json({ query: { pages: { 1: { title: "Mac mini", extract: wiki } } } });
+      if (url.includes("en.wikipedia.org")) return Response.json({ parse: { title: "Mac mini", text: `<p>${wiki}</p>` } });
       if (url.includes(":generateContent")) return new Response("{}", { status: 429 });
       return new Response("", { status: 404 });
     }));
@@ -177,7 +177,7 @@ describe("쿼터 방어막", () => {
     const r = await searchDevice({ GEMINI_API_KEY: "k", DB: db, AI: { run: async () => ({ response: DEVICE_JSON }) } }, "맥미니 m5");
     expect(r.status).toBe("found");
     if (r.status === "found") expect(r.device.provenance).toBe("backup");
-    expect(rows.size).toBe(0);
+    expect([...rows.keys()].filter((k) => k.startsWith("clean_v1:"))).toHaveLength(0);
   });
 
   it("교차검증·캐시 판정 규칙", () => {
@@ -194,5 +194,81 @@ describe("쿼터 방어막", () => {
     expect(englishQuery("맥북에어 15 m4")).toBe("MacBook Air 15 m4");
     expect(nameContradictsQuery("Mac mini (M6 or M5 Pro)", "맥미니 m5")).toBe(true);
     expect(nameContradictsQuery("Mac mini (M5)", "맥미니 m5")).toBe(false);
+  });
+});
+
+describe("한도 초과 안내 · 캐시 활용", () => {
+  it("429 본문의 retryDelay 와 일일 한도 종류를 읽는다", async () => {
+    const res = Response.json({ error: { details: [
+      { "@type": "type.googleapis.com/google.rpc.QuotaFailure", violations: [{ quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier" }] },
+      { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "73393s" },
+    ] } }, { status: 429 });
+    expect(await parse429(res)).toEqual({ retryAfterSec: 73393, quotaId: "GenerateRequestsPerDayPerProjectPerModel-FreeTier" });
+    expect(quotaMessage(73393)).toContain("약 21시간 후");
+    expect(quotaMessage(90)).toContain("약 2분 후");
+  });
+
+  it("일일 한도로 막힌 모델은 쿨다운 동안 다시 호출하지 않는다", async () => {
+    let calls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (!url.includes(":generateContent")) return new Response("", { status: 404 });
+      calls++;
+      return Response.json({ error: { details: [{ "@type": "x.RetryInfo", retryDelay: "3600s" }] } }, { status: 429 });
+    }));
+    const r1 = await searchDevice({ GEMINI_API_KEY: "k" }, "맥미니 m5");
+    const first = calls;
+    const r2 = await searchDevice({ GEMINI_API_KEY: "k" }, "맥미니 m5");
+    expect(calls).toBe(first);
+    expect(r1).toMatchObject({ status: "error", code: "quota", retryAfterSec: 3600 });
+    expect(r2).toMatchObject({ status: "error", code: "quota" });
+  });
+
+  it("한도 초과 시 만료된 캐시라도 stale 로 보여 준다", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 429 })));
+    const old = JSON.stringify(normalizeDevice({ raw: DEVICE_JSON, provenance: "grounded", sources: [] }));
+    const db: D1Like = { prepare: () => { const st = { bind: () => st, first: async () => ({ payload: old, updated_at: 1 }), all: async () => ({ results: [] }), run: async () => ({}) }; return st as never; } };
+    const r = await searchDevice({ GEMINI_API_KEY: "k", DB: db }, "맥미니 m5");
+    expect(r).toMatchObject({ status: "found", cached: true, stale: true });
+  });
+
+  it("캐시가 없으면 비슷한 캐시 기기를 추천한다", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 429 })));
+    const db: D1Like = { prepare: () => { const st = { bind: () => st, first: async () => null, all: async () => ({ results: [{ name: "Mac mini (M4)" }] }), run: async () => ({}) }; return st as never; } };
+    const r = await searchDevice({ GEMINI_API_KEY: "k", DB: db }, "맥미니 m5");
+    expect(r).toMatchObject({ status: "error", code: "quota", suggestions: ["Mac mini (M4)"] });
+  });
+
+  it("위키 HTML 의 스펙 표를 텍스트 행으로 살린다", () => {
+    const t = htmlToText('<table><tr><th>Chip</th><td>Apple M2<sup>[3]</sup></td></tr><tr><th>Memory</th><td>8 GB<br>16 GB</td></tr></table>');
+    expect(t).toContain("Chip | Apple M2");
+    expect(t).toContain("Memory | 8 GB / 16 GB");
+  });
+});
+
+describe("isolate 간 쿨다운 공유", () => {
+  it("일일 한도 쿨다운을 quota_v1: 로 D1 에 남기고, 다른 isolate 가 읽어 호출을 건너뛴다", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (!url.includes(":generateContent")) return new Response("", { status: 404 });
+      return Response.json({ error: { details: [{ "@type": "x.RetryInfo", retryDelay: "73000s" }] } }, { status: 429 });
+    }));
+    const { db, rows } = memDb();
+    await searchDevice({ GEMINI_API_KEY: "k", DB: db }, "맥미니 m5");
+    const keys = [...rows.keys()];
+    expect(keys.length).toBeGreaterThan(0);
+    expect(keys.every((k) => k.startsWith("quota_v1:"))).toBe(true);
+
+    // 새 isolate 를 흉내: 메모리 초기화 후 D1 에서 읽어 온다
+    __resetGeminiState();
+    const until = Date.now() + 3_600_000;
+    const shared: D1Like = { prepare: () => { const st = { bind: () => st, first: async () => null, all: async () => ({ results: keys.map((k) => ({ cache_key: k, updated_at: until })) }), run: async () => ({}) }; return st as never; } };
+    await loadCooldowns(shared);
+    let calls = 0;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url.includes(":generateContent")) calls++;
+      return new Response("", { status: 404 });
+    }));
+    const r = await searchDevice({ GEMINI_API_KEY: "k", DB: shared }, "맥미니 m5");
+    expect(calls).toBe(0);
+    expect(r).toMatchObject({ status: "error", code: "quota" });
   });
 });

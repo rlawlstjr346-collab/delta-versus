@@ -61,9 +61,9 @@ export async function getSpecEnv(): Promise<SpecEnv> {
 export type ErrorCode = "quota" | "timeout" | "network" | "parse" | "upstream" | "config";
 
 export type SearchResult =
-  | { status: "found"; device: Device; cached: boolean }
+  | { status: "found"; device: Device; cached: boolean; /** 만료된 캐시를 한도 초과 중 임시로 보여주는 경우 */ stale?: boolean }
   | { status: "not_found"; query: string; message: string }
-  | { status: "error"; code: ErrorCode; message: string; retryable: true };
+  | { status: "error"; code: ErrorCode; message: string; retryable: true; /** 다시 시도 가능까지 남은 초 (한도 초과 시) */ retryAfterSec?: number; /** 캐시에 있는 비슷한 기기 */ suggestions?: string[] };
 
 export type Stage = "spec" | "bench" | "sheet";
 
@@ -72,9 +72,18 @@ export class UpstreamError extends Error {
     public code: ErrorCode,
     message: string,
     public status = 0,
+    /** 429 응답의 RetryInfo.retryDelay (초) */
+    public retryAfterSec = 0,
   ) {
     super(message);
   }
+}
+
+/** 한도 초과 안내 — 남은 시간이 길면(일일 한도) 대략적인 시간을 함께 알려 준다 */
+export function quotaMessage(retryAfterSec: number): string {
+  if (retryAfterSec >= 3600) return `오늘 사용할 수 있는 실시간 검색 한도를 모두 사용했습니다. 약 ${Math.ceil(retryAfterSec / 3600)}시간 후 다시 시도해 주세요. 이미 검색된 기기는 지금도 바로 볼 수 있습니다.`;
+  if (retryAfterSec >= 60) return `검색 요청이 잠시 몰렸습니다. 약 ${Math.ceil(retryAfterSec / 60)}분 후 다시 시도해 주세요.`;
+  return "검색 요청이 잠시 몰렸습니다. 잠시 후 다시 시도해 주세요.";
 }
 
 const ERROR_TEXT: Record<ErrorCode, string> = {
@@ -115,14 +124,14 @@ function memSet(key: string, payload: string): void {
   while (mem.size > MEM_MAX) mem.delete(mem.keys().next().value!);
 }
 
-async function readCache(db: D1Like | undefined, q: string): Promise<Device | null> {
+async function readCache(db: D1Like | undefined, q: string, allowStale = false): Promise<Device | null> {
   const key = `${PREFIX}alias:${aliasKey(q)}`;
   const local = memGet(key);
   if (local) return JSON.parse(local) as Device;
   if (!db) return null;
   try {
     const row = await db.prepare("SELECT payload, updated_at FROM device_cache WHERE cache_key = ?1").bind(key).first<{ payload: string; updated_at: number }>();
-    if (!row || Date.now() - row.updated_at > CACHE_MAX_AGE) return null;
+    if (!row || (!allowStale && Date.now() - row.updated_at > CACHE_MAX_AGE)) return null;
     const d = JSON.parse(row.payload) as Device;
     if (d.schema !== "clean_v1" || !isCacheable(d)) return null;
     memSet(key, row.payload);
@@ -253,7 +262,8 @@ export const PARSE_MODELS = ["gemini-2.5-flash-lite", "gemini-3.5-flash-lite", "
 
 const API = "https://generativelanguage.googleapis.com/v1beta";
 const MODELS_TTL = 60 * 60 * 1000;
-const KEY_COOLDOWN = 10 * 60 * 1000;
+/** 429 쿨다운 상한 — retryDelay 가 이보다 길어도 이 시간 뒤엔 한 번 다시 확인한다 */
+const MAX_COOLDOWN = 6 * 60 * 60 * 1000;
 
 let modelList: { at: number; names: Set<string> | null } | null = null;
 /** 404 를 받은 모델 — 이 isolate 수명 동안 체인에서 제외 */
@@ -289,9 +299,45 @@ export async function resolveChain(key: string | undefined, models: string[]): P
   return models.filter((m) => !deadModels.has(m) && (!avail || avail.has(m)));
 }
 
+// 10분 이상 걸리는 한도(일일 한도 등)는 D1 에 공유해 다른 isolate 도 막힌 모델을 다시 부르지 않게 한다.
+// 스펙 캐시(clean_v1:)와 분리된 quota_v1: 접두어, updated_at 에 만료 시각을 담는다.
+const QUOTA_PREFIX = "quota_v1:";
+const SHARE_MIN_MS = 10 * 60 * 1000;
+const pendingCool = new Map<string, number>();
+
+export async function loadCooldowns(db: D1Like | undefined): Promise<void> {
+  if (!db) return;
+  try {
+    const { results } = await db
+      .prepare("SELECT cache_key, updated_at FROM device_cache WHERE cache_key LIKE 'quota_v1:%' AND updated_at > ?1")
+      .bind(Date.now())
+      .all<{ cache_key: string; updated_at: number }>();
+    for (const r of results) {
+      const slot = r.cache_key.slice(QUOTA_PREFIX.length);
+      cooling.set(slot, Math.max(cooling.get(slot) ?? 0, r.updated_at));
+    }
+  } catch {
+    // 공유 상태를 못 읽어도 검색은 계속한다
+  }
+}
+
+export async function saveCooldowns(db: D1Like | undefined): Promise<void> {
+  if (!db || pendingCool.size === 0) return;
+  const sql = "INSERT INTO device_cache (cache_key, payload, updated_at) VALUES (?1, '{}', ?2) ON CONFLICT(cache_key) DO UPDATE SET updated_at = excluded.updated_at";
+  const stmts = [...pendingCool].map(([slot, until]) => db.prepare(sql).bind(`${QUOTA_PREFIX}${slot}`, until));
+  pendingCool.clear();
+  try {
+    if (db.batch) await db.batch(stmts);
+    else await Promise.all(stmts.map((st) => st.run()));
+  } catch {
+    // 무시
+  }
+}
+
 /** 테스트 전용: isolate 메모리 상태 초기화 */
 export function __resetGeminiState(): void {
   mem.clear();
+  pendingCool.clear();
   modelList = null;
   deadModels.clear();
   cooling.clear();
@@ -300,6 +346,23 @@ export function __resetGeminiState(): void {
 function thinkingConfig(model: string): Record<string, unknown> {
   // 2.5 계열은 thinkingBudget, 3.x · *-latest 계열은 thinkingBudget:0 을 400 으로 거부하므로 thinkingLevel 사용
   return model.startsWith("gemini-2.5") ? { thinkingBudget: 0 } : { thinkingLevel: "minimal" };
+}
+
+const UNKNOWN_RETRY_SEC = 30 * 60;
+
+/** 429 본문의 RetryInfo · QuotaFailure 를 읽는다 (일일 한도면 수 시간, 분당 한도면 수십 초) */
+export async function parse429(res: Response): Promise<{ retryAfterSec: number; quotaId: string }> {
+  try {
+    const d = (await res.json()) as { error?: { details?: Array<{ "@type"?: string; retryDelay?: string; violations?: Array<{ quotaId?: string }> }> } };
+    const det = d.error?.details ?? [];
+    const delay = det.find((x) => x["@type"]?.endsWith("RetryInfo"))?.retryDelay ?? "";
+    const quotaId = det.find((x) => x["@type"]?.endsWith("QuotaFailure"))?.violations?.[0]?.quotaId ?? "";
+    const sec = Number.parseFloat(delay);
+    // RetryInfo 가 없는 429(예: 3.x 그라운딩 무료 한도 없음)는 근거 없이 '1분 후'라 안내하지 않도록 30분으로 본다
+    return { retryAfterSec: Number.isFinite(sec) && sec > 0 ? Math.ceil(sec) : /PerDay/i.test(quotaId) ? 6 * 3600 : UNKNOWN_RETRY_SEC, quotaId };
+  } catch {
+    return { retryAfterSec: UNKNOWN_RETRY_SEC, quotaId: "" };
+  }
 }
 
 async function callGemini(model: string, key: string, prompt: string, mode: CallMode): Promise<GeminiOut> {
@@ -318,7 +381,10 @@ async function callGemini(model: string, key: string, prompt: string, mode: Call
   } catch (e) {
     throw new UpstreamError(e instanceof Error && e.name === "TimeoutError" ? "timeout" : "network", String(e));
   }
-  if (res.status === 429) throw new UpstreamError("quota", `${model} 429`, 429);
+  if (res.status === 429) {
+    const { retryAfterSec, quotaId } = await parse429(res);
+    throw new UpstreamError("quota", `${model} 429 ${quotaId} retry ${retryAfterSec}s`, 429, retryAfterSec);
+  }
   if (!res.ok) throw new UpstreamError("upstream", `${model} ${res.status}`, res.status);
   type Chunk = { web?: { uri?: string; title?: string } };
   let data: {
@@ -363,12 +429,19 @@ export async function runChain(keys: string[], models: string[], prompt: string,
   let lastError = new UpstreamError("config", keys.length ? "no usable model" : "no key");
   if (!keys.length) throw lastError;
   const chain = await resolveChain(keys[0], models);
+  const skipped: string[] = [];
+  /** 한도 초과 중 가장 먼저 풀리는 시각까지 남은 초 */
+  let soonest = Infinity;
+  const quotaError = () => new UpstreamError("quota", `${mode} chain exhausted (${skipped.length} cooling)`, 429, Number.isFinite(soonest) ? soonest : 60);
   for (const model of chain) {
     let parseRetry = 1;
     for (let ki = 0; ki < keys.length; ki++) {
       const slot = `${ki}|${model}|${mode}`;
-      if ((cooling.get(slot) ?? 0) > Date.now()) {
-        lastError = new UpstreamError("quota", `${model} cooling`, 429);
+      const until = cooling.get(slot) ?? 0;
+      if (until > Date.now()) {
+        skipped.push(`${model}#${ki + 1}`);
+        soonest = Math.min(soonest, Math.ceil((until - Date.now()) / 1000));
+        lastError = quotaError();
         continue;
       }
       try {
@@ -380,7 +453,12 @@ export async function runChain(keys: string[], models: string[], prompt: string,
         lastError = e instanceof UpstreamError ? e : new UpstreamError("upstream", String(e));
         console.warn(`[spec-search] ${mode} ${model} key#${ki + 1}: ${lastError.code} ${lastError.message.slice(0, 160)}`);
         if (lastError.status === 429) {
-          cooling.set(slot, Date.now() + KEY_COOLDOWN);
+          const wait = Math.max(30, lastError.retryAfterSec || 60);
+          const until = Date.now() + Math.min(wait * 1000, MAX_COOLDOWN);
+          cooling.set(slot, until);
+          if (until - Date.now() >= SHARE_MIN_MS) pendingCool.set(slot, until);
+          soonest = Math.min(soonest, wait);
+          lastError = quotaError();
           continue;
         }
         if (lastError.status === 404) deadModels.add(model);
@@ -392,6 +470,7 @@ export async function runChain(keys: string[], models: string[], prompt: string,
       }
     }
   }
+  if (skipped.length) console.info(`[spec-search] ${mode} skipped (quota cooldown): ${skipped.join(", ")}`);
   throw lastError;
 }
 
@@ -468,17 +547,42 @@ function excerpt(text: string, focus: string[], max = 5000): string {
   return parts.join("\n").slice(0, max);
 }
 
+/** HTML → 줄 단위 텍스트. 표는 행마다 "셀 | 셀" 로 보존, 각주·편집 링크 제거 */
+export function htmlToText(html: string): string {
+  return decodeEntities(
+    html
+      .slice(0, 2_000_000)
+      .replace(/<(script|style|noscript|svg|sup)[\s\S]*?<\/\1>/gi, " ")
+      .replace(/<span class="mw-editsection"[\s\S]*?<\/span>\s*<\/span>/gi, " ")
+      .replace(/<\/t[dh]>\s*/gi, " | ")
+      .replace(/<br\s*\/?>/gi, " / ")
+      .replace(/<\/(p|div|li|tr|h\d|dt|dd|caption)>/gi, "\n"),
+  )
+    .replace(/\[\d+\]/g, "")
+    .replace(/[ \t]+/g, " ")
+    .replace(/ ?\| ?\n/g, "\n")
+    .replace(/\n\s*\n+/g, "\n")
+    .trim();
+}
+
 async function wikiText(lang: "en" | "ko", q: string): Promise<{ text: string; sources: SourceLink[] }> {
   const api = `https://${lang}.wikipedia.org/w/api.php`;
   const s = await getJson<{ query?: { search?: Array<{ title: string }> } }>(`${api}?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=2&format=json`);
   const titles = (s?.query?.search ?? []).map((x) => x.title);
   if (titles.length === 0) return { text: "", sources: [] };
-  const ex = await getJson<{ query?: { pages?: Record<string, { title: string; extract?: string }> } }>(
-    `${api}?action=query&prop=extracts&explaintext=1&format=json&titles=${encodeURIComponent(titles.join("|"))}`,
-  );
-  const pages = Object.values(ex?.query?.pages ?? {}).filter((p) => p.extract);
+  // 요약 텍스트(explaintext)는 스펙 표를 지우므로, 렌더된 HTML 을 받아 표 행을 "셀 | 셀" 텍스트로 살린다
+  const focus = modelTokens(q);
+  const pages = (
+    await Promise.all(
+      titles.map(async (title) => {
+        const d = await getJson<{ parse?: { title?: string; text?: string } }>(`${api}?action=parse&page=${encodeURIComponent(title)}&prop=text&format=json&formatversion=2&disabletoc=1`);
+        const html = d?.parse?.text;
+        return html ? { title, extract: htmlToText(html) } : null;
+      }),
+    )
+  ).filter((p): p is { title: string; extract: string } => !!p && p.extract.length > 0);
   return {
-    text: pages.map((p) => `[Wikipedia ${lang}: ${p.title}]\n${excerpt(p.extract!, modelTokens(q))}`).join("\n\n"),
+    text: pages.map((p) => `[Wikipedia ${lang}: ${p.title}]\n${excerpt(p.extract, focus, 6000)}`).join("\n\n"),
     sources: pages.map((p) => ({ title: `${lang}.wikipedia.org`, url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g, "_"))}` })),
   };
 }
@@ -722,7 +826,24 @@ export async function searchDevice(env: SpecEnv, rawQuery: string, opts: SearchO
   }
   const today = opts.today ?? new Date().toISOString().slice(0, 10);
   const keys = parseKeys(env);
+  await loadCooldowns(env.DB);
+  /** 실시간 검색이 막혔을 때: 만료 캐시 → 비슷한 캐시 기기 추천 + 재시도 안내 */
+  const fail = async (code: ErrorCode, retryAfterSec: number, extra = ""): Promise<SearchResult> => {
+    const stale = await readCache(env.DB, query, true);
+    if (stale) return { status: "found", device: stale, cached: true, stale: true };
+    // 질의 그대로 → 모델 토큰을 뺀 제품군("Mac mini") 순으로, 처음 결과가 나온 단계만 쓴다 (무관한 기기 섞임 방지)
+    const en = englishQuery(query);
+    const family = en.split(" ").filter((t) => !modelTokens(t).length && !/^\d+$/.test(t)).join(" ");
+    let suggestions: string[] = [];
+    for (const term of [...new Set([query, en, family].filter((t) => t.trim().length >= 3))]) {
+      suggestions = await suggestFromCache(env.DB, term, 4);
+      if (suggestions.length) break;
+    }
+    const message = code === "quota" ? quotaMessage(retryAfterSec) : `${ERROR_TEXT[code]}${extra}`;
+    return { status: "error", code, message, retryable: true, ...(code === "quota" && retryAfterSec ? { retryAfterSec } : {}), ...(suggestions.length ? { suggestions } : {}) };
+  };
   const finish = async (device: Device): Promise<SearchResult> => {
+    await saveCooldowns(env.DB);
     stage("bench");
     await enrichWithGeekbench(device);
     stage("sheet");
@@ -758,6 +879,8 @@ export async function searchDevice(env: SpecEnv, rawQuery: string, opts: SearchO
     }
   }
 
+  await saveCooldowns(env.DB);
+
   // 3단: Gemini 전면 장애 → 같은 공개 근거 + Workers AI 임시 백업 (저장 안 함)
   if (!out) {
     try {
@@ -767,7 +890,7 @@ export async function searchDevice(env: SpecEnv, rawQuery: string, opts: SearchO
       console.warn(`[spec-search] backup: ${be.code} ${be.message.slice(0, 200)}`);
       // 1차 실패 원인을 우선 보고 (쿼터 초과를 감추지 않는다)
       const code = lastError.code !== "config" ? lastError.code : be.code;
-      return { status: "error", code, message: ERROR_TEXT[code], retryable: true };
+      return fail(code, lastError.retryAfterSec);
     }
   }
 
@@ -778,7 +901,7 @@ export async function searchDevice(env: SpecEnv, rawQuery: string, opts: SearchO
     }
     // 백업 자료에 없다는 것은 '기기 없음'의 근거가 되지 못한다 → 1차 장애 원인을 그대로 보고
     const code: ErrorCode = lastError.code === "config" ? "upstream" : lastError.code;
-    return { status: "error", code, message: `${ERROR_TEXT[code]} (임시 백업 검색 자료로는 공식 제원을 확인하지 못했습니다.)`, retryable: true };
+    return fail(code, lastError.retryAfterSec, " (임시 백업 검색 자료로는 공식 제원을 확인하지 못했습니다.)");
   }
   const parsed = normalizeDevice({ raw: out.json, provenance: out.grounded ? "grounded" : "backup", sources: out.sources });
   const device = parsed && pruneToQuery(parsed, query);

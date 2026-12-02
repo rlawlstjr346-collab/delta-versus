@@ -37,13 +37,15 @@ interface Props {
   onSelect: (i: number, sel: string) => void;
   onRetry: (i: number) => void;
   onRefresh: (i: number) => void;
+  /** 오류 화면에서 캐시된 비슷한 기기로 바꿔 보기 */
+  onReplace: (i: number, q: string) => void;
   onAddCompare: (q: string) => void;
   onRemoveCompare: (i: number) => void;
 }
 
 const BENCH_KEYS: MetricKey[] = ["gb6Single", "gb6Multi", "gb6Compute"];
 
-export default function SpecSheet({ embed, sides, onSelect, onRetry, onRefresh, onAddCompare, onRemoveCompare }: Props) {
+export default function SpecSheet({ embed, sides, onSelect, onRetry, onRefresh, onReplace, onAddCompare, onRemoveCompare }: Props) {
   const compare = sides.length === 2;
   const [adding, setAdding] = useState(false);
   const [modeIdx, setModeIdx] = useState(0);
@@ -125,6 +127,7 @@ export default function SpecSheet({ embed, sides, onSelect, onRetry, onRefresh, 
             onSelect={(sel) => onSelect(i, encodeSelection(sel))}
             onRetry={() => onRetry(i)}
             onRefresh={() => onRefresh(i)}
+            onReplace={(q) => onReplace(i, q)}
             onRemove={compare ? () => onRemoveCompare(i) : undefined}
           />
         ))}
@@ -449,6 +452,7 @@ function DeviceHead({
   onSelect,
   onRetry,
   onRefresh,
+  onReplace,
   onRemove,
 }: {
   side: SideState;
@@ -457,6 +461,7 @@ function DeviceHead({
   onSelect: (s: Selection) => void;
   onRetry: () => void;
   onRefresh: () => void;
+  onReplace: (q: string) => void;
   onRemove?: () => void;
 }) {
   const f = side.fetch;
@@ -500,6 +505,18 @@ function DeviceHead({
         <p className="head-query">{side.query}</p>
         <p className="status-msg">{f.phase === "not_found" ? "공식 제원을 찾지 못했습니다." : "검색을 완료하지 못했습니다."}</p>
         <p className="status-sub">{f.message}</p>
+        {f.phase === "error" && f.suggestions && f.suggestions.length > 0 && (
+          <div className="alt-picks">
+            <p className="alt-picks-label">이미 검색된 비슷한 기기</p>
+            <div className="alt-picks-list">
+              {f.suggestions.map((name) => (
+                <button key={name} type="button" className="ghost" onClick={() => onReplace(name)}>
+                  {name}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         <div className="head-actions">
           {f.phase === "error" ? (
             <button type="button" className="primary" onClick={onRetry}>
@@ -557,6 +574,9 @@ function DeviceHead({
           <Select label="디스플레이" value={selection.displayId ?? ""} options={variant.displays.map((d) => ({ value: d.id, label: d.label }))} onChange={(v) => set({ displayId: v })} />
         )}
       </div>
+      {f.phase === "found" && f.stale && (
+        <p className="notice">실시간 검색 한도로 이전에 저장된 스펙을 보여 드립니다. 한도가 풀리면 '최신 스펙 재검색'으로 갱신할 수 있습니다.</p>
+      )}
       {device.provenance === "backup" && (
         <p className="notice">실시간 공식 문서 검색이 일시적으로 제한되어 공개 백과·검색 자료로 정리한 임시 결과입니다. 저장되지 않으며, 재검색으로 다시 확인할 수 있습니다.</p>
       )}

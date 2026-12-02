@@ -46,6 +46,102 @@ const BLUE = "#0071E3";
 const GRID = "#E3E3E8";
 
 const rad = (d: number) => (d * Math.PI) / 180;
+
+/** 화면상 두 기기 점의 최소 간격(px) — 값이 0 이거나 매우 가까워도 점이 포개지지 않게 */
+export const MIN_SEP = 28;
+
+interface Pt {
+  x: number;
+  y: number;
+}
+export interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** 가까운 점들을 화면 공간에서 서로 반대 방향으로 밀어 최소 간격을 보장한다 (입력 순서 유지) */
+export function separatePoints(pts: Pt[], minSep = MIN_SEP): Pt[] {
+  const out = pts.map((p) => ({ ...p }));
+  for (let pass = 0; pass < 3; pass++) {
+    for (let i = 0; i < out.length; i++) {
+      for (let j = i + 1; j < out.length; j++) {
+        const dx = out[j].x - out[i].x;
+        const dy = out[j].y - out[i].y;
+        const d = Math.hypot(dx, dy);
+        if (d >= minSep) continue;
+        // 완전히 겹치면 대각선(좌하 ↔ 우상)으로 벌린다
+        const ux = d > 0.5 ? dx / d : Math.SQRT1_2;
+        const uy = d > 0.5 ? dy / d : -Math.SQRT1_2;
+        const push = (minSep - d) / 2;
+        out[i].x -= ux * push;
+        out[i].y -= uy * push;
+        out[j].x += ux * push;
+        out[j].y += uy * push;
+      }
+    }
+  }
+  return out;
+}
+
+const overlaps = (a: Box, b: Box, pad = 3) => a.x < b.x + b.w + pad && b.x < a.x + a.w + pad && a.y < b.y + b.h + pad && b.y < a.y + a.h + pad;
+
+/** 12.5px 라벨 폭 근사 (한글·전각 ≈ 12.5px, 그 외 ≈ 7.2px) */
+export function labelWidth(text: string): number {
+  let w = 0;
+  for (const ch of text) w += /[\u1100-\u11ff\u3000-\u9fff\uac00-\ud7af\uff00-\uffef]/.test(ch) ? 12.5 : 7.2;
+  return Math.ceil(w);
+}
+
+/**
+ * 점 라벨 배치: 우상 → 우하 → 좌상 → 좌하 후보 중 다른 라벨·장애물·경계와 겹치지 않는 첫 자리.
+ * 모두 겹치면 겹침이 가장 적은 후보를 고른다.
+ */
+export function placeLabels(points: Array<Pt & { text: string }>, obstacles: Box[], bounds: { w: number; h: number }): Array<{ x: number; y: number; anchor: "start" | "end"; text: string }> {
+  const taken: Box[] = [...obstacles];
+  const H = 16;
+  const maxW = Math.max(80, bounds.w * 0.58);
+  return points.map((p) => {
+    // 좁은 화면에선 긴 기기명을 말줄임
+    let text = p.text;
+    while (labelWidth(text) > maxW && text.length > 4) text = `${text.slice(0, -2).trimEnd()}…`;
+    const lw = labelWidth(text);
+    const cands = [
+      { x: p.x + 14, y: p.y - 12, anchor: "start" as const },
+      { x: p.x + 14, y: p.y + 22, anchor: "start" as const },
+      { x: p.x - 14, y: p.y - 12, anchor: "end" as const },
+      { x: p.x - 14, y: p.y + 22, anchor: "end" as const },
+      { x: p.x + 14, y: p.y - 32, anchor: "start" as const },
+      { x: p.x + 14, y: p.y + 42, anchor: "start" as const },
+      { x: p.x - 14, y: p.y - 32, anchor: "end" as const },
+    ];
+    const boxOf = (c: (typeof cands)[number]): Box => ({ x: c.anchor === "start" ? c.x : c.x - lw, y: c.y - H + 3, w: lw, h: H });
+    const score = (c: (typeof cands)[number]) => {
+      const b = boxOf(c);
+      // 화면 밖은 겹침보다 나쁘다 (읽을 수 없음)
+      const out = b.x < 2 || b.y < 2 || b.x + b.w > bounds.w - 2 || b.y + b.h > bounds.h - 2 ? 5 : 0;
+      return taken.filter((t) => overlaps(b, t)).length * 2 + out;
+    };
+    let best = cands[0];
+    let bestScore = Infinity;
+    for (const c of cands) {
+      const sc = score(c);
+      if (sc < bestScore) {
+        best = c;
+        bestScore = sc;
+      }
+      if (sc === 0) break;
+    }
+    // 그래도 경계를 넘으면 안쪽으로 당긴다
+    const b0 = boxOf(best);
+    const dx = b0.x < 4 ? 4 - b0.x : b0.x + b0.w > bounds.w - 4 ? bounds.w - 4 - (b0.x + b0.w) : 0;
+    const dy = b0.y < 4 ? 4 - b0.y : b0.y + b0.h > bounds.h - 4 ? bounds.h - 4 - (b0.y + b0.h) : 0;
+    const placed = { ...best, x: best.x + dx, y: best.y + dy, text };
+    taken.push(boxOf(placed));
+    return placed;
+  });
+}
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
 function prefersReducedMotion(): boolean {
@@ -235,13 +331,42 @@ export default function SpecStage3D({ axes, points, focusAxis, badge, focusNonce
   ];
   const origin = project(0, 0, 0);
 
-  const placed = points.map((p) => {
+  const axisGeo = axisVecs.map((v, i) => {
+    const end = project(...v);
+    const ang = Math.atan2(end.y - origin.y, end.x - origin.x);
+    const lw = axes[i].label.length * 12 + 22;
+    const lx = clamp(end.x + Math.cos(ang) * 30, lw / 2 + 4, w - lw / 2 - 4);
+    const ly = clamp(end.y + Math.sin(ang) * 22, 16, h - 16);
+    return { end, ang, lw, lx, ly };
+  });
+
+  const raw = points.map((p) => {
     const [x, y, z] = p.coords.map((v) => v ?? 0) as [number, number, number];
     const top = project(x, y, z);
     const floor = project(x, 0, z);
     return { ...p, top, floor, partial: p.coords.some((v) => v === null) };
   });
+  // 근접·동일 좌표 분리 (깊이는 원래 값 유지)
+  const sep = separatePoints(raw.map((p) => p.top));
+  const shifted = raw.map((p, i) => ({ ...p, top: { ...p.top, x: sep[i].x, y: sep[i].y } }));
+  const dotBoxes: Box[] = shifted.map((p) => ({ x: p.top.x - 9, y: p.top.y - 9, w: 18, h: 18 }));
+  const axisBoxes: Box[] = axisGeo.map((g) => ({ x: g.lx - g.lw / 2, y: g.ly - 13, w: g.lw, h: 26 }));
+  const labelPos = placeLabels(
+    shifted.map((p) => ({ x: p.top.x, y: p.top.y, text: p.label })),
+    [
+      ...dotBoxes,
+      ...axisBoxes,
+      { x: origin.x - 6, y: origin.y - 6, w: 12, h: 12 },
+      // HTML 오버레이: 우하단 줌 컨트롤 · 우상단 안내 pill
+      { x: w - 180, y: h - 56, w: 180, h: 56 },
+      ...(raw.some((p) => p.partial) ? [{ x: w - Math.min(w - 24, 430), y: 0, w: Math.min(w - 24, 430), h: 44 }] : []),
+    ],
+    { w, h },
+  );
+  const placed = shifted.map((p, i) => ({ ...p, labelAt: labelPos[i] }));
   const sorted = [...placed].sort((a, b) => b.top.depth - a.top.depth);
+  // 두 점이 가까우면 % 배지가 점을 가리므로 숨긴다 (수치 % 는 상단 비교 지표에 표시)
+  const showBadge = placed.length === 2 && Math.hypot(placed[0].top.x - placed[1].top.x, placed[0].top.y - placed[1].top.y) >= 72;
 
   const zoomPct = Math.round(cam.zoom * 100);
 
@@ -273,20 +398,16 @@ export default function SpecStage3D({ axes, points, focusAxis, badge, focusNonce
         ))}
 
         {/* 주축 */}
-        {axisVecs.map((v, i) => {
-          const end = project(...v);
+        {axisVecs.map((_, i) => {
+          const { end, ang, lw, lx, ly } = axisGeo[i];
           const focused = focusAxis === i;
           const color = focused ? BLUE : INK;
           const sw = focused ? 3.6 : 2.8;
-          const ang = Math.atan2(end.y - origin.y, end.x - origin.x);
           const ah = 11;
           const tip = { x: end.x + Math.cos(ang) * 4, y: end.y + Math.sin(ang) * 4 };
           const left = { x: tip.x - ah * Math.cos(ang - 0.42), y: tip.y - ah * Math.sin(ang - 0.42) };
           const right = { x: tip.x - ah * Math.cos(ang + 0.42), y: tip.y - ah * Math.sin(ang + 0.42) };
           const label = axes[i].label;
-          const lw = label.length * 12 + 22;
-          const lx = clamp(end.x + Math.cos(ang) * 30, lw / 2 + 4, w - lw / 2 - 4);
-          const ly = clamp(end.y + Math.sin(ang) * 22, 16, h - 16);
           return (
             <g key={`axis-${i}`}>
               <line x1={origin.x} y1={origin.y} x2={end.x} y2={end.y} stroke={color} strokeWidth={sw} strokeLinecap="round" />
@@ -304,7 +425,7 @@ export default function SpecStage3D({ axes, points, focusAxis, badge, focusNonce
         {placed.length === 2 && (
           <g>
             <line x1={placed[0].top.x} y1={placed[0].top.y} x2={placed[1].top.x} y2={placed[1].top.y} stroke="#86868B" strokeWidth={1.6} />
-            {badge && (
+            {badge && showBadge && (
               <g>
                 <rect
                   x={(placed[0].top.x + placed[1].top.x) / 2 - (badge.text.length * 7.5 + 20) / 2}
@@ -327,8 +448,8 @@ export default function SpecStage3D({ axes, points, focusAxis, badge, focusNonce
           <g key={`dot-${p.id}`}>
             <circle cx={p.top.x} cy={p.top.y} r={13} fill={p.color} opacity={0.14} />
             <circle cx={p.top.x} cy={p.top.y} r={7.5} fill={p.color} stroke="#FFFFFF" strokeWidth={2} />
-            <text x={p.top.x + 14} y={p.top.y - 12} fontSize={12.5} fontWeight={600} fill={p.color}>
-              {p.label}
+            <text x={p.labelAt.x} y={p.labelAt.y} textAnchor={p.labelAt.anchor} fontSize={12.5} fontWeight={600} fill={p.color} stroke="#F5F5F7" strokeWidth={3} paintOrder="stroke">
+              {p.labelAt.text}
             </text>
           </g>
         ))}
