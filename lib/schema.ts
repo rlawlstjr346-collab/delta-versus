@@ -66,7 +66,7 @@ export const METRIC_KEYS = Object.keys(METRICS) as MetricKey[];
 export type MetricMap = Partial<Record<MetricKey, number>>;
 
 export interface BenchSource {
-  kind: "geekbench_chart" | "geekbench_search" | "web_grounded" | "web_sourced" | "web_backup";
+  kind: "geekbench_table" | "geekbench_sourced" | "geekbench_chart" | "geekbench_search" | "web_grounded" | "web_sourced" | "web_backup";
   label: string;
   url?: string;
 }

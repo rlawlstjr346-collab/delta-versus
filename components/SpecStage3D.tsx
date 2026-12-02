@@ -101,7 +101,8 @@ export function labelWidth(text: string): number {
 export function placeLabels(points: Array<Pt & { text: string }>, obstacles: Box[], bounds: { w: number; h: number }): Array<{ x: number; y: number; anchor: "start" | "end"; text: string }> {
   const taken: Box[] = [...obstacles];
   const H = 16;
-  const maxW = Math.max(80, bounds.w * 0.58);
+  // 좁은 화면(모바일)은 라벨을 더 짧게 — 두 기기 이름이 서로·점을 덮지 않게
+  const maxW = Math.max(80, bounds.w * (bounds.w < 520 ? 0.36 : 0.58));
   return points.map((p) => {
     // 좁은 화면에선 긴 기기명을 말줄임
     let text = p.text;
@@ -117,11 +118,18 @@ export function placeLabels(points: Array<Pt & { text: string }>, obstacles: Box
       { x: p.x - 14, y: p.y - 32, anchor: "end" as const },
     ];
     const boxOf = (c: (typeof cands)[number]): Box => ({ x: c.anchor === "start" ? c.x : c.x - lw, y: c.y - H + 3, w: lw, h: H });
+    // 경계를 넘는 후보는 안쪽으로 당긴 위치로 평가한다 (당겨서 읽히면 화면 밖이 아니다)
+    const inside = (c: (typeof cands)[number]) => {
+      const b0 = boxOf(c);
+      const dx = b0.x < 4 ? 4 - b0.x : b0.x + b0.w > bounds.w - 4 ? bounds.w - 4 - (b0.x + b0.w) : 0;
+      const dy = b0.y < 4 ? 4 - b0.y : b0.y + b0.h > bounds.h - 4 ? bounds.h - 4 - (b0.y + b0.h) : 0;
+      return { c: { ...c, x: c.x + dx, y: c.y + dy }, drift: Math.abs(dx) + Math.abs(dy) };
+    };
     const score = (c: (typeof cands)[number]) => {
-      const b = boxOf(c);
-      // 화면 밖은 겹침보다 나쁘다 (읽을 수 없음)
-      const out = b.x < 2 || b.y < 2 || b.x + b.w > bounds.w - 2 || b.y + b.h > bounds.h - 2 ? 5 : 0;
-      return taken.filter((t) => overlaps(b, t)).length * 2 + out;
+      const { c: k, drift } = inside(c);
+      const b = boxOf(k);
+      // 장애물(다른 점·라벨·축 라벨·UI) 겹침이 가장 나쁘고, 많이 당겨져 점에서 멀어지는 건 약한 감점
+      return taken.filter((t) => overlaps(b, t)).length * 4 + (drift > 40 ? 1 : 0) + (lw > bounds.w - 8 ? 5 : 0);
     };
     let best = cands[0];
     let bestScore = Infinity;
@@ -133,11 +141,7 @@ export function placeLabels(points: Array<Pt & { text: string }>, obstacles: Box
       }
       if (sc === 0) break;
     }
-    // 그래도 경계를 넘으면 안쪽으로 당긴다
-    const b0 = boxOf(best);
-    const dx = b0.x < 4 ? 4 - b0.x : b0.x + b0.w > bounds.w - 4 ? bounds.w - 4 - (b0.x + b0.w) : 0;
-    const dy = b0.y < 4 ? 4 - b0.y : b0.y + b0.h > bounds.h - 4 ? bounds.h - 4 - (b0.y + b0.h) : 0;
-    const placed = { ...best, x: best.x + dx, y: best.y + dy, text };
+    const placed = { ...inside(best).c, text };
     taken.push(boxOf(placed));
     return placed;
   });
@@ -366,7 +370,36 @@ export default function SpecStage3D({ axes, points, focusAxis, badge, focusNonce
   const placed = shifted.map((p, i) => ({ ...p, labelAt: labelPos[i] }));
   const sorted = [...placed].sort((a, b) => b.top.depth - a.top.depth);
   // 두 점이 가까우면 % 배지가 점을 가리므로 숨긴다 (수치 % 는 상단 비교 지표에 표시)
-  const showBadge = placed.length === 2 && Math.hypot(placed[0].top.x - placed[1].top.x, placed[0].top.y - placed[1].top.y) >= 72;
+  const showBadge = placed.length === 2;
+  // % 배지: 연결선 중점에서 수직 방향으로 비켜 점·라벨·축 라벨과 겹치지 않는 첫 자리
+  let badgeBox: Box | null = null;
+  if (badge && placed.length === 2) {
+    const [a, b] = placed;
+    const bw = labelWidth(badge.text) + 20;
+    const mx = (a.top.x + b.top.x) / 2;
+    const my = (a.top.y + b.top.y) / 2;
+    const len = Math.hypot(b.top.x - a.top.x, b.top.y - a.top.y) || 1;
+    const nx = -(b.top.y - a.top.y) / len;
+    const ny = (b.top.x - a.top.x) / len;
+    const labelBoxes: Box[] = placed.map((p) => {
+      const lw = labelWidth(p.labelAt.text);
+      return { x: p.labelAt.anchor === "start" ? p.labelAt.x : p.labelAt.x - lw, y: p.labelAt.y - 13, w: lw, h: 16 };
+    });
+    const dotsPad = dotBoxes.map((d) => ({ x: d.x - 4, y: d.y - 4, w: d.w + 8, h: d.h + 8 }));
+    const ux = (b.top.x - a.top.x) / len;
+    const uy = (b.top.y - a.top.y) / len;
+    const cands: Box[] = [];
+    for (const o of [0, 28, -28, 48, -48, 68, -68]) for (const t of [0, 30, -30]) cands.push({ x: mx + nx * o + ux * t - bw / 2, y: my + ny * o + uy * t - 12, w: bw, h: 24 });
+    // 점을 가리면 탈락, 라벨·축 라벨과 겹치면 감점, 화면 밖이면 탈락 → 가장 나은 자리
+    const score = (c: Box) =>
+      (c.x < 2 || c.y < 2 || c.x + c.w > w - 2 || c.y + c.h > h - 2 ? 1000 : 0) +
+      dotsPad.filter((o) => overlaps(c, o)).length * 1000 +
+      labelBoxes.filter((o) => overlaps(c, o)).length * 10 +
+      axisBoxes.filter((o) => overlaps(c, o)).length * 5 +
+      (overlaps(c, { x: w - 180, y: h - 56, w: 180, h: 56 }) ? 50 : 0);
+    const best = cands.map((c, i) => ({ c, s: score(c) + i * 0.01 })).sort((p, q) => p.s - q.s)[0];
+    badgeBox = best && best.s < 1000 ? best.c : null;
+  }
 
   const zoomPct = Math.round(cam.zoom * 100);
 
@@ -425,17 +458,10 @@ export default function SpecStage3D({ axes, points, focusAxis, badge, focusNonce
         {placed.length === 2 && (
           <g>
             <line x1={placed[0].top.x} y1={placed[0].top.y} x2={placed[1].top.x} y2={placed[1].top.y} stroke="#86868B" strokeWidth={1.6} />
-            {badge && showBadge && (
+            {badge && showBadge && badgeBox && (
               <g>
-                <rect
-                  x={(placed[0].top.x + placed[1].top.x) / 2 - (badge.text.length * 7.5 + 20) / 2}
-                  y={(placed[0].top.y + placed[1].top.y) / 2 - 12}
-                  width={badge.text.length * 7.5 + 20}
-                  height={24}
-                  rx={12}
-                  fill={badge.color}
-                />
-                <text x={(placed[0].top.x + placed[1].top.x) / 2} y={(placed[0].top.y + placed[1].top.y) / 2 + 4.5} textAnchor="middle" fontSize={12.5} fontWeight={600} fill="#FFFFFF" className="num">
+                <rect x={badgeBox.x} y={badgeBox.y} width={badgeBox.w} height={badgeBox.h} rx={12} fill={badge.color} />
+                <text x={badgeBox.x + badgeBox.w / 2} y={badgeBox.y + 16.5} textAnchor="middle" fontSize={12.5} fontWeight={600} fill="#FFFFFF" className="num">
                   {badge.text}
                 </text>
               </g>

@@ -32,6 +32,16 @@ describe("3D 성능 모드 겹침 방지", () => {
     }
     expect(hit(boxes[0], boxes[1])).toBe(false);
   });
+  it("좁은 화면에서는 라벨이 다른 기기 점을 덮지 않는다", () => {
+    const names = ["Apple MacBook Pro (M2 Series)", "MacBook Air (15-inch, M4, 2025)"];
+    const pts = [{ x: 150, y: 205 }, { x: 205, y: 184 }];
+    const dots = pts.map((p) => ({ x: p.x - 9, y: p.y - 9, w: 18, h: 18 }));
+    const pos = placeLabels(pts.map((p, i) => ({ ...p, text: names[i] })), dots, { w: 358, h: 300 });
+    pos.forEach((p, i) => {
+      const b = { x: p.anchor === "start" ? p.x : p.x - p.text.length * 7.2, y: p.y - 13, w: p.text.length * 7.2, h: 16 };
+      expect(hit(b, dots[1 - i])).toBe(false);
+    });
+  });
   it("화면 오른쪽 끝의 라벨은 왼쪽으로 뒤집는다", () => {
     const [pos] = placeLabels([{ x: 880, y: 200, text: "MacBook Air (15-inch, M4, 2025)" }], [], { w: 900, h: 440 });
     expect(pos.anchor).toBe("end");

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { parseSearchCards, strictMatch, upperNormal } from "@/lib/geekbench";
+import chips from "@/lib/geekbench-chips.json";
+import { lookupCompute, lookupCpu, strictMatch } from "@/lib/geekbench";
 import { normalizeDevice } from "@/lib/schema";
-import { __resetGeminiState, extractJson, englishQuery, htmlToText, loadCooldowns, isCacheable, parse429, quotaMessage, nameContradictsQuery, parseKeys, pruneToQuery, searchDevice, verifyAgainstEvidence, type D1Like } from "@/lib/spec-search";
+import { __resetGeminiState, extractJson, englishQuery, enrichWithGeekbench, htmlToText, numberInEvidence, specLinks, loadCooldowns, isCacheable, parse429, quotaMessage, nameContradictsQuery, parseKeys, pruneToQuery, searchDevice, verifyAgainstEvidence, type D1Like } from "@/lib/spec-search";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -18,10 +19,23 @@ describe("Geekbench 엄격 매칭", () => {
     expect(strictMatch("Apple M4 Pro", "Apple M4")).toBe(false);
     expect(strictMatch("Apple M4 Max", "M4 Max")).toBe(true);
   });
-  it("검색 결과 상위 정상 분위수", () => {
-    expect(upperNormal([100, 2000, 2100, 2200, 2300, 2400, 2500, 2600])).toBe(2400);
-    const cards = parseSearchCards(`<div class='col-12 list-col'><div class='list-col-model'>Mac16,1 Apple M4</div><span class='list-col-text-score'>3,800</span><span class='list-col-text-score'>14,900</span></div>`);
-    expect(cards[0].scores).toEqual([3800, 14900]);
+  it("참조 테이블에서 코어 tier 가 맞는 행을 고르고, 값은 테이블 그대로다", () => {
+    const m5pro15 = lookupCpu("Apple M5 Pro", 15)!;
+    expect(m5pro15.matched).toBe("Apple M5 Pro 15-Core");
+    expect(m5pro15.single).toBe(chips.cpu["Apple M5 Pro 15-Core"].single);
+    expect(lookupCpu("Apple M5 Pro", 18)!.matched).toBe("Apple M5 Pro 18-Core");
+  });
+  it("다른 코어 tier 의 점수를 대신 붙이지 않는다", () => {
+    const r = lookupCompute("Apple M5 Pro", 16);
+    if (r) expect(r.matched).not.toMatch(/\b(?!16)\d+-Core/);
+  });
+  it("갤럭시 기기는 갤럭시 전용 칩 행을 쓴다", () => {
+    expect(lookupCpu("Snapdragon 8 Elite", null, true)!.matched).toBe("Qualcomm Snapdragon 8 Elite for Galaxy");
+    expect(lookupCpu("Snapdragon 8 Elite")!.matched).toBe("Qualcomm Snapdragon 8 Elite");
+  });
+  it("데스크톱 RTX 와 Laptop 을 구분한다", () => {
+    expect(lookupCompute("NVIDIA GeForce RTX 5080")!.matched).toBe("NVIDIA GeForce RTX 5080");
+    expect(lookupCompute("NVIDIA GeForce RTX 5080 Laptop GPU")!.matched).toBe("NVIDIA GeForce RTX 5080 Laptop");
   });
 });
 
@@ -192,7 +206,8 @@ describe("쿼터 방어막", () => {
     const mixed = normalizeDevice({ raw: { ...DEVICE_JSON, variants: [...DEVICE_JSON.variants, { label: "M6", tiers: [{ label: "M6", processor: "Apple M6" }] }] }, provenance: "sourced", sources: [] })!;
     expect(pruneToQuery(mixed, "맥미니 m5").variants.map((v) => v.label)).toEqual(["기본"]);
     expect(englishQuery("맥북에어 15 m4")).toBe("MacBook Air 15 m4");
-    expect(nameContradictsQuery("Mac mini (M6 or M5 Pro)", "맥미니 m5")).toBe(true);
+    expect(nameContradictsQuery("Mac mini (M6 or M5 Pro)", "맥미니 m5")).toBe(false);
+    expect(nameContradictsQuery("Mac mini (M6)", "맥미니 m5")).toBe(true);
     expect(nameContradictsQuery("Mac mini (M5)", "맥미니 m5")).toBe(false);
   });
 });
@@ -270,5 +285,73 @@ describe("isolate 간 쿨다운 공유", () => {
     const r = await searchDevice({ GEMINI_API_KEY: "k", DB: shared }, "맥미니 m5");
     expect(calls).toBe(0);
     expect(r).toMatchObject({ status: "error", code: "quota" });
+  });
+});
+
+describe("맥미니 m5 공식 통합 라인업", () => {
+  const mix = () =>
+    normalizeDevice({
+      raw: {
+        name: "Mac mini (M6 or M5 Pro)",
+        brand: "Apple",
+        domain: "computer",
+        variants: [{ label: "Mac mini (2026)", tiers: [
+          { label: "M6", processor: "Apple M6", ramGb: "16,24", metrics: { cpuCores: 10, gpuCores: 12 } },
+          { label: "M5 Pro 15코어", processor: "Apple M5 Pro", ramGb: "24,48", metrics: { cpuCores: 15, gpuCores: 16 } },
+          { label: "M5 Pro 18코어", processor: "Apple M5 Pro", ramGb: "48,64", metrics: { cpuCores: 18, gpuCores: 20 } },
+        ] }],
+      },
+      provenance: "sourced",
+      sources: [],
+    })!;
+  it("이름이 M6 와 M5 Pro 를 함께 부르면 둘 다 남기고 M5 Pro 를 기본 선택으로 올린다", () => {
+    const d = pruneToQuery(mix(), "맥미니 m5");
+    expect(d.variants[0].tiers.map((t) => t.processor)).toEqual(["Apple M5 Pro", "Apple M5 Pro", "Apple M6"]);
+  });
+  it("공식 통합이 아닌데 다른 칩만 섞이면 여전히 걸러낸다", () => {
+    const d = pruneToQuery({ ...mix(), name: "Mac mini (M5 Pro)" }, "맥미니 m5");
+    expect(d.variants[0].tiers.map((t) => t.processor)).toEqual(["Apple M5 Pro", "Apple M5 Pro"]);
+  });
+  it("제품명이 짧아도 같은 모델의 다른 칩 구성이 근거에 있으면 남긴다", () => {
+    const d = pruneToQuery({ ...mix(), name: "Mac mini" }, "맥미니 m5", "Mac mini Apple M6 chip … Apple M5 Pro chip");
+    expect(d.variants[0].tiers.map((t) => t.processor)).toEqual(["Apple M5 Pro", "Apple M5 Pro", "Apple M6"]);
+    expect(pruneToQuery({ ...mix(), name: "Mac mini" }, "맥미니 m5", "Apple M5 Pro chip only").variants[0].tiers).toHaveLength(2);
+    // 별도 variant 로 나뉘어도 공식 사양서에 함께 있으면 남긴다
+    const split = { ...mix(), name: "Mac mini", variants: [{ ...mix().variants[0], id: "v0", label: "Mac mini (M6)", tiers: [mix().variants[0].tiers[0]] }, { ...mix().variants[0], id: "v1", label: "Mac mini (M5 Pro)", tiers: mix().variants[0].tiers.slice(1) }] };
+    expect(pruneToQuery(split, "맥미니 m5", "Apple M6 chip … Apple M5 Pro chip").variants.map((v) => v.label)).toEqual(["Mac mini (M5 Pro)", "Mac mini (M6)"]);
+    expect(pruneToQuery(split, "맥미니 m5").variants.map((v) => v.label)).toEqual(["Mac mini (M5 Pro)"]);
+  });
+  it("tier 마다 자기 코어 수의 Geekbench 6 점수가 붙는다", async () => {
+    const d = await enrichWithGeekbench(pruneToQuery(mix(), "맥미니 m5"));
+    const [p15, p18, m6] = d.variants[0].tiers;
+    expect(p15.metrics.gb6Multi).toBe(chips.cpu["Apple M5 Pro 15-Core"].multi);
+    expect(p18.metrics.gb6Multi).toBe(chips.cpu["Apple M5 Pro 18-Core"].multi);
+    expect(m6.metrics.gb6Single).toBe(chips.cpu["Apple M6"].single);
+    expect(p15.metrics.gb6Multi).not.toBe(p18.metrics.gb6Multi);
+  });
+  it("위키 각주에서 공식 기술 사양 링크만 고른다", () => {
+    const links = specLinks('<a href="https://support.apple.com/en-us/128108">"Mac mini (M6 or M5 Pro) - Tech Specs"</a><a href="https://www.apple.com/newsroom/x">news</a><a href="https://www.apple.com/mac-mini/specs/">"Mac mini - Technical Specifications"</a>');
+    expect(links.map((l) => l.url)).toEqual(["https://support.apple.com/en-us/128108", "https://www.apple.com/mac-mini/specs/"]);
+  });
+});
+
+describe("표에 없는 신규 칩", () => {
+  const unknown = () =>
+    normalizeDevice({
+      raw: { name: "Zeta Book 9", brand: "Zeta", domain: "computer", variants: [{ label: "기본", tiers: [{ label: "Z1", processor: "Zeta Z1 Quantum", metrics: { gb6Single: 3120, gb6Multi: 15480 } }] }] },
+      provenance: "sourced",
+      sources: [],
+    })!;
+  it("근거 본문에 그대로 있는 Geekbench 6 수치만 채택하고 chip_gb6: 에 저장한다", async () => {
+    const { db, rows } = memDb();
+    const d = await enrichWithGeekbench(unknown(), { db, evidence: "Zeta Z1 Quantum scores 3,120 single-core and 15,480 multi-core in Geekbench 6." });
+    expect(d.variants[0].tiers[0].metrics).toMatchObject({ gb6Single: 3120, gb6Multi: 15480 });
+    expect([...rows.keys()].some((k) => k.startsWith("chip_gb6:"))).toBe(true);
+  });
+  it("근거에 없는 숫자(모델 추측)는 버린다", async () => {
+    const d = await enrichWithGeekbench(unknown(), { evidence: "Zeta Z1 Quantum is a new chip." });
+    expect(d.variants[0].tiers[0].metrics.gb6Single).toBeUndefined();
+    expect(numberInEvidence(3120, "score 31200")).toBe(false);
+    expect(numberInEvidence(3120, "score 3,120 pts")).toBe(true);
   });
 });

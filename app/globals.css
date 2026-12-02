@@ -389,6 +389,8 @@ a:hover {
   max-width: var(--sheet);
   margin: 0 auto;
   padding: 2.5rem var(--gutter) 4rem;
+  /* 숨겨진 용어 툴팁 등 절대배치 요소가 가로 스크롤을 만들지 않게 (clip 은 스크롤 컨테이너를 만들지 않아 sticky 에 영향 없음) */
+  overflow-x: clip;
 }
 .sheet.embed {
   padding: 1.25rem var(--gutter) 1.5rem;
@@ -1021,7 +1023,7 @@ button.callout.on .callout-value {
   bottom: calc(100% + 8px);
   z-index: 50;
   width: max-content;
-  max-width: 16rem;
+  max-width: min(16rem, calc(100vw - 2rem));
   padding: 0.6rem 0.75rem;
   border-radius: 10px;
   background: var(--ink);
