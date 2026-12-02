@@ -192,8 +192,117 @@ export interface UniversalSpace3D {
   peers: UniversalSpacePeer[];
 }
 
+export const SPEC_SCHEMA_VERSION = "v10" as const;
+
+export interface ProcessorOption {
+  id: string;
+  label: string;
+  cpuName: string;
+  cpuCores?: number | null;
+  /** Strictly valid GPU option IDs combinable with this processor */
+  gpuIds: string[];
+  /** Concrete installed RAM sizes (GB) valid with this processor (never "Up to") */
+  ramOptionsGb: number[];
+  /** Optional storage sizes (GB) valid with this processor */
+  storageOptionsGb?: number[];
+  /** Memory bandwidth (GB/s) if applicable (e.g. Apple M2 100 / M2 Pro 200 / M2 Max 400) */
+  ramBandwidthGbps?: number | null;
+  /** Optional chassis weight offset (kg) for heavier cooling on higher-tier chip */
+  weightDeltaKg?: number;
+}
+
+export interface GpuOption {
+  id: string;
+  label: string;
+  gpuName: string;
+  vramGb?: number | null;
+  weightDeltaKg?: number;
+}
+
+export interface PanelOption {
+  id: string;
+  label: string;
+  screenInch: number;
+  resolution: string;
+  panelType: "IPS" | "OLED" | "Mini-LED" | "TN" | "VA" | "LCD";
+  refreshHz: number;
+  colorGamut: string;
+  brightnessNits: number;
+}
+
+export interface ExtraOptionItem {
+  id: string;
+  label: string;
+  weightDeltaG?: number;
+  specNote?: string;
+}
+
+export interface ExtraOptionAxis {
+  id: string;
+  label: string;
+  options: ExtraOptionItem[];
+}
+
+export interface StorageCouplingRule {
+  minStorageGb: number;
+  ramGb?: number;
+  processorId?: string;
+}
+
+/**
+ * Tier 1 — Physical Chassis / Form Factor Submodel (e.g. 13" M2 vs 14" M2 Pro/Max vs 16" M2 Pro/Max)
+ */
+export interface SubModelConfig {
+  id: string;
+  label: string;
+  fullName: string;
+  shortName: string;
+  releaseYear: number;
+  screenInch?: number | null;
+  resolution?: string;
+  panelType?: "IPS" | "OLED" | "Mini-LED" | "TN" | "VA" | "LCD";
+  refreshHz?: number | null;
+  colorGamut?: string;
+  brightnessNits?: number | null;
+  batteryWh?: number | null;
+  batteryMah?: number | null;
+  chargerSpec?: string;
+  ports?: string[];
+  weightKg?: number | null;
+  weightG?: number | null;
+  tdpW?: number | null;
+  ramStandard?: string;
+  ramExpandable?: boolean;
+  ramSlotsCount?: number;
+  maxRamGb?: number | null;
+  // Tier 2 — Multi-dimensional option matrix inside this chassis
+  processors: ProcessorOption[];
+  gpus: GpuOption[];
+  ramOptionsGb: number[];
+  storageOptionsGb: number[];
+  panelOptions?: PanelOption[];
+  extraAxes?: ExtraOptionAxis[];
+  storageCoupling?: StorageCouplingRule[];
+}
+
+export interface ChipBenchmarksMap {
+  cpu: Record<string, { single: number; multi: number; source: string }>;
+  gpu: Record<string, { compute: number; source: string }>;
+}
+
+export interface ParametricSelection {
+  subModelId: string;
+  processorId?: string;
+  gpuId?: string;
+  ramGb?: number;
+  storageGb?: number;
+  panelId?: string;
+  extraSelections?: Record<string, string>;
+}
+
 export interface UniversalDeviceSpec {
   schemaVersion: 3;
+  schemaTag?: string;
   slug: string;
   canonicalName: string;
   shortName: string;
@@ -206,6 +315,12 @@ export interface UniversalDeviceSpec {
   aliases: string[];
   relatedModels: string[];
   trims: UniversalTrimOption[];
+  /** V4.0 Tier 1+2 Parametric SubModels & Option Matrix */
+  subModels?: SubModelConfig[];
+  /** V4.0 Default initial parametric selection */
+  defaultSelection?: ParametricSelection;
+  /** V4.0 Pre-resolved Geekbench 6 map per processor/gpu option for 0ms client recalculation */
+  chipBenchmarks?: ChipBenchmarksMap;
   heroMetrics: UniversalHeroMetric[];
   quantBars: UniversalQuantBar[];
   specGroups: UniversalSpecGroup[];

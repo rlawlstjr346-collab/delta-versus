@@ -5,9 +5,19 @@ import {
   inspectQueryIdentity,
   type QueryGuardResult,
 } from "./catalog";
-import { compileUniversalSpec, extractRawHardwareFacts, type RawHardwareFacts } from "./compiler";
-import { fetchLiveGeekbenchCompute, fetchLiveGeekbenchCpu } from "./geekbench";
-import type { ResolveResult, SuggestItem, UniversalDeviceSpec } from "./types";
+import {
+  compileUniversalSpec,
+  extractRawHardwareFacts,
+  hasLegacyContamination,
+  type RawHardwareFacts,
+} from "./compiler";
+import {
+  fetchLiveGeekbenchCompute,
+  fetchLiveGeekbenchCpu,
+  validateHardwareSanity,
+} from "./geekbench";
+import type { ChipBenchmarksMap, ResolveResult, SuggestItem, UniversalDeviceSpec } from "./types";
+import { SPEC_SCHEMA_VERSION } from "./types";
 import {
   isUniversalCompatibleWithGuard,
   normalizeUniversalSpec,
@@ -15,10 +25,10 @@ import {
   universalToLegacyShim,
 } from "./universal";
 
-export const D1_CACHE_PREFIX = "v9:";
-const D1_SLUG_PREFIX = "v9:slug:";
+export const D1_CACHE_PREFIX = `${SPEC_SCHEMA_VERSION}:`;
+const D1_SLUG_PREFIX = `${SPEC_SCHEMA_VERSION}:slug:`;
 const EVIDENCE_TIMEOUT_MS = 2200;
-const GEMINI_GROUNDED_TIMEOUT_MS = 9000;
+const GEMINI_GROUNDED_TIMEOUT_MS = 10500;
 const GEEKBENCH_LIVE_TIMEOUT_MS = 2600;
 const MAX_MEMORY_CACHE = 180;
 
@@ -130,7 +140,7 @@ async function readD1Universal(
       if (!row?.payload) continue;
       const parsed = JSON.parse(row.payload) as unknown;
       const normalized = normalizeUniversalSpec(parsed);
-      if (normalized) {
+      if (normalized && !hasLegacyContamination(normalized)) {
         if (!envOverride) setMemoryCached(k, normalized);
         return normalized;
       }
@@ -204,12 +214,12 @@ export async function searchD1DeviceCache(query: string, limit = 6): Promise<Sug
     const res = q
       ? await db
           .prepare(
-            "SELECT payload FROM device_cache WHERE cache_key LIKE 'v9:slug:%' AND (lower(cache_key) LIKE ?1 OR lower(payload) LIKE ?1) ORDER BY updated_at DESC LIMIT ?2"
+            "SELECT payload FROM device_cache WHERE cache_key LIKE 'v10:slug:%' AND (lower(cache_key) LIKE ?1 OR lower(payload) LIKE ?1) ORDER BY updated_at DESC LIMIT ?2"
           )
           .bind(pattern, limit * 2)
           .all<{ payload?: string }>()
       : await db
-          .prepare("SELECT payload FROM device_cache WHERE cache_key LIKE 'v9:slug:%' ORDER BY updated_at DESC LIMIT ?1")
+          .prepare("SELECT payload FROM device_cache WHERE cache_key LIKE 'v10:slug:%' ORDER BY updated_at DESC LIMIT ?1")
           .bind(limit)
           .all<{ payload?: string }>();
 
@@ -456,36 +466,34 @@ async function gatherOpenWorldEvidence(rawQuery: string, timeoutMs: number): Pro
 }
 
 // ============================================================================
-// ATOMIC HARDWARE FACTS PROMPT (ZERO PROSE, ZERO PEERS, GEEKBENCH 6 UNIFIED)
+// V4.0 PARAMETRIC 2-TIER ATOMIC FACTS PROMPT (SUBMODELS × OPTION MATRIX)
 // ============================================================================
 
 function buildAtomicFactsPrompt(rawQuery: string, evidence: string): string {
   const evidenceBlock = evidence ? `\n[외부 근거]\n${evidence}\n` : "";
 
-  return `전 세계 정식 출시 테크 기기의 원자 하드웨어 팩트(RawHardwareFacts) JSON 추출기. 검색어: "${rawQuery}"${evidenceBlock}
+  return `전 세계 정식 출시 테크 기기의 V4.0 2계층 파라메트릭 원자 팩트(RawHardwareFacts) JSON 추출기. 검색어: "${rawQuery}"${evidenceBlock}
 필수 규칙:
-1. Google Search와 제조사 공식 스펙·Geekbench 6 실측 근거로 사실만 추출하라. 가격(원/만원/$), 홍보 문구, "Up to ..." 범위 표기 절대 금지!
+1. Google Search와 제조사 공식 규격서(Apple Tech Specs, Lenovo PSREF 등)·Geekbench 6 실측 근거로 사실만 추출하라. 가격(원/만원/$), 홍보 문구, "Up to ..." 범위 표기 절대 금지!
 2. 오직 미출시 허구 모델(맥미니 M7, 아이폰 99, RTX 9090)이나 물리적 모순(맥북 라이젠)만 {"status":"not_found"} 반환.
-3. 세부 세대 없는 시리즈명은 현행 대표 정식 출시 모델로 채우고 relatedModels에 타 세대·파생 3~4개 기재.
-4. specGroups·checkPoints·peers는 절대 생성하지 마라(서버 컴파일러가 결정론적으로 조립함).
-5. 모든 컴퓨팅 기기(mac/laptop/desktop/phone/tablet/umpc/console/gpu/cpu)의 벤치마크는 **오직 Geekbench 6 단일 척도**만 기입하라:
-   - gb6Single: Geekbench 6 Single-Core 점수 (Cinebench 2024 절대 금지!)
-   - gb6Multi: Geekbench 6 Multi-Core 점수 (반드시 gb6Single의 2~8배 수준, Cinebench R23/2024 절대 금지!)
-   - gb6Compute: Geekbench 6 Compute OpenCL/Metal 점수 (3DMark Time Spy 절대 금지!)
-6. 기본 대표 트림(trims[0])의 실제 장착 수치만 기입:
-   - installedRamGb: 기본 출고 단일 정수(예: 16 또는 32; "Up to 96GB" 절대 금지!), maxRamGb: 최대 지원 용량 정수
-   - brightnessNits: 기본 트림 표준 패널 밝기(nits)
-   - batteryWh: 노트북 물리 정격 Wh(25~105 범위 숫자 — '시간' 절대 금지!)
-   - weightKg: 노트북 본체 무게(kg 소수 2자리)
-   - cpuName / gpuName: 정확한 영문 정식 칩 모델명 (노트북 외장 GPU는 반드시 "Laptop GPU" 또는 정식 모바일 명칭 표기!)
-7. 단일 정식 SKU 물리 제원 고정 (유사 라인업 스펙 혼합 절대 금지):
-   - 선택한 단일 정식 모델의 공식 PSREF/제조사 규격서 제원만 일관되게 추출하라.
-   - MacBook Pro 13 (M2, 2022) 확정 시 13형 공식 사양(500 nits, 58.2 Wh, 1.40 kg)만 기입하고 14형 M2 Pro(1000 nits, 1.60 kg) 제원을 절대 섞지 마라. MacBook Air 15 (M4, 2025)는 15.3형 공식 사양(500 nits, 66.5 Wh, 1.51 kg, 16GB RAM)을 정확히 추출하라.
-   - ThinkPad P16(풀체급 약 2.95kg/94Wh), P16v(밸류 약 2.22kg/90Wh), P16s(슬림 약 1.71~1.82kg/57~86Wh)처럼 접미사 한 글자로 섀시가 다른 모델의 무게·배터리·CPU/GPU를 절대 타 라인업과 섞지 마라.
-8. 중국어·일본어 한자 절대 금지. 마크다운/줄바꿈 없는 1줄(minified) 순수 JSON 객체 하나만 출력.
+3. specGroups·checkPoints·peers는 절대 생성하지 마라(서버 컴파일러가 결정론적으로 조립함).
+4. **계층 1 — 물리 섀시/폼팩터 서브모델 분리(subModels[], 최대 4개)**:
+   - 포괄 라인업·세대 검색(예: "맥북프로 m2", "맥북 에어 m3", "아이패드 프로 m4", "아이폰 16", "갤럭시 S25", "씽크패드 P14s Gen 5", "애플워치 10") 시 물리 크기·디스플레이·배터리·무게가 다른 정식 서브모델들을 절대 1개로 합치지 말고 각각 독립된 subModels 항목으로 분리하라!
+   - 예: "맥북프로 m2" → ① 13형 (M2, 2022)[13.3" IPS 500nits 60Hz, 58.2Wh, 1.40kg, M2만], ② 14형 (M2 Pro · Max, 2023)[14.2" Mini-LED 1000nits 120Hz, 70Wh, 1.60kg, M2 Pro/Max], ③ 16형 (M2 Pro · Max, 2023)[16.2" Mini-LED 1000nits 120Hz, 100Wh, 2.15kg, M2 Pro/Max]. 세상에 없는 "14인치 M2" 합성 절대 금지!
+   - 특정 세부 모델 검색(예: "ThinkPad P16v Gen 2", "MacBook Pro 14 M4") 시 defaultSubModelId를 해당 섀시로 지정하고 내부 전체 CTO/BTO 옵션을 채워라.
+   - 유사 라인업 혼합 절대 금지: ThinkPad P16(2.95kg/94Wh) ≠ P16v(2.22kg/90Wh) ≠ P16s(1.71~1.82kg/57·75·86Wh); MacBook Air 15 M4(15.3" 500nits, 66.5Wh, 1.51kg, 16GB 기본).
+5. **계층 2 — 각 subModel 내부 다차원 상세 스펙 매트릭스**:
+   - processors[]: 정식 CPU/칩 옵션들({id,label,cpuName,cpuCores,gpuIds,ramOptionsGb,ramBandwidthGbps,weightDeltaKg}) — gpuIds는 해당 CPU와 실제 조합 가능한 gpus[].id만 기재! ramOptionsGb는 실제 구성 가능한 구체 정수 배열만(예: [8,16,24] 또는 [16,32] 또는 [32,64,96])!
+   - gpus[]: 정식 GPU 옵션들({id,label,gpuName,vramGb,weightDeltaKg}) — 노트북 외장 GPU는 반드시 "Laptop GPU" 등 정식 모바일 명칭 표기!
+   - storageOptionsGb[]: 정식 SSD/저장용량 정수 배열(GB 단위: 256, 512, 1024, 2048 등).
+   - panelOptions[]: 선택형 디스플레이 패널이 2종 이상 존재하는 모델(예: ThinkPad WUXGA IPS 300nits vs WQUXGA IPS 800nits vs OLED 400nits)일 때 기재.
+   - extraAxes[]: 스마트폰/태블릿 연결(Wi-Fi/5G), 워치 크기·소재, 카메라 바디/렌즈킷 등 실제 변형 축이 있을 때 기재(고정 단품이면 생략).
+   - storageCoupling[]: 저장용량별 RAM/코어 차등 모델(예: iPad Pro M4 1TB 이상 16GB RAM)일 때 기재.
+6. 벤치마크는 **오직 Geekbench 6 단일 척도**만(Cinebench R23/2024·3DMark·SSD 속도 절대 금지!). 배터리 batteryWh는 물리 정격 Wh 숫자(25~105, '시간' 절대 금지!).
+7. 중국어·일본어 한자 절대 금지. 마크다운/줄바꿈 없는 1줄(minified) 순수 JSON 객체 하나만 출력.
 
-스키마(실제 기기 원자 팩트로 치환):
-{"status":"verified_released","facts":{"slug":"kebab-id","canonicalName":"Official Brand Model Name","shortName":"Short Name","brand":"Brand","domain":"mac|laptop|desktop|phone|tablet|umpc|console|camera|audio|monitor|wearable|gpu|cpu","categoryLabel":"한글 세부 카테고리","releaseYear":<연도정수>,"aliases":["별칭"],"relatedModels":["타세대1","타세대2","타세대3"],"trims":[{"id":"t1","label":"대표 트림 한줄","cpuName":"Exact CPU Name","cpuCores":<코어정수>,"gpuName":"Exact GPU Name","vramGb":<전용VRAM정수또는null>,"installedRamGb":<장착RAM정수>,"storageGb":<SSD_GB정수>}],"cpuName":"Exact CPU Name","cpuCores":<코어정수>,"gpuName":"Exact GPU Name","vramGb":<정수또는null>,"installedRamGb":<정수>,"storageGb":<정수>,"ramStandard":"DDR5-5600 또는 통합 메모리","ramExpandable":<true|false>,"ramSlotsCount":<0|1|2>,"maxRamGb":<정수>,"gb6Single":<GB6싱글정수>,"gb6Multi":<GB6멀티정수>,"gb6Compute":<GB6컴퓨트정수>,"screenInch":<숫자>,"resolution":"해상도","panelType":"IPS|OLED|Mini-LED|TN|VA","refreshHz":<정수>,"colorGamut":"색역","brightnessNits":<정수>,"batteryWh":<숫자>,"batteryMah":<스마트폰mAh정수또는null>,"chargerSpec":"충전 W 규격","ports":["포트1","포트2","포트3"],"weightKg":<소수2자리>,"weightG":<소형기기g정수또는null>,"tdpW":<정수또는null>,"sensorMp":<카메라MP또는null>,"burstFps":<카메라fps또는null>,"ibisStops":<스톱또는null>,"cipaShots":<매수또는null>,"batteryHours":<오디오/워치시간또는null>,"driverMm":<mm또는null>,"btVersion":<숫자또는null>,"ancDb":<dB또는null>,"responseMs":<모니터ms또는null>,"ppiDensity":<PPI또는null>,"bandwidthGbps":<GPU대역폭또는null>,"boostGhz":<CPU클럭또는null>,"l3CacheMb":<L3캐시또는null>,"sources":["제조사 공식 제원"]}}`;
+스키마:
+{"status":"verified_released","facts":{"slug":"kebab-id","canonicalName":"Official Lineup or Model Name","shortName":"Short Name","brand":"Brand","domain":"mac|laptop|desktop|phone|tablet|umpc|console|camera|audio|monitor|wearable|gpu|cpu","categoryLabel":"한글 세부 카테고리","releaseYear":<연도정수>,"aliases":["별칭"],"relatedModels":["타세대1","타세대2","타세대3"],"defaultSubModelId":"sub-id","subModels":[{"id":"sub-id","label":"탭 라벨(예: 14형 M2 Pro·Max)","fullName":"Official Submodel Full Name","shortName":"Short Submodel Name","releaseYear":<연도정수>,"screenInch":<숫자>,"resolution":"해상도","panelType":"IPS|OLED|Mini-LED|TN|VA","refreshHz":<정수>,"colorGamut":"색역","brightnessNits":<정수>,"batteryWh":<숫자또는null>,"batteryMah":<정수또는null>,"chargerSpec":"충전 규격","ports":["포트1","포트2"],"weightKg":<소수2자리또는null>,"weightG":<정수또는null>,"ramStandard":"DDR5-5600 또는 통합 메모리","ramExpandable":<true|false>,"ramSlotsCount":<0|1|2>,"maxRamGb":<정수>,"processors":[{"id":"p1","label":"칩 표시명","cpuName":"Exact CPU Name","cpuCores":<코어정수>,"gpuIds":["g1"],"ramOptionsGb":[16,32],"ramBandwidthGbps":<정수또는null>,"weightDeltaKg":0}],"gpus":[{"id":"g1","label":"GPU 표시명","gpuName":"Exact GPU Name","vramGb":<정수또는null>,"weightDeltaKg":0}],"ramOptionsGb":[16,32],"storageOptionsGb":[512,1024,2048],"panelOptions":[{"id":"pn1","label":"패널 옵션명","screenInch":<숫자>,"resolution":"해상도","panelType":"IPS|OLED|Mini-LED","refreshHz":<정수>,"colorGamut":"색역","brightnessNits":<정수>}],"extraAxes":[{"id":"ax1","label":"축 이름","options":[{"id":"o1","label":"옵션1"}]}]}],"gb6Single":<GB6싱글정수>,"gb6Multi":<GB6멀티정수>,"gb6Compute":<GB6컴퓨트정수>,"sources":["제조사 공식 제원"]}}`;
 }
 
 const COMPUTING_DOMAINS = new Set([
@@ -511,6 +519,76 @@ async function compileWithLiveGeekbench(
 
   const isLaptopContext =
     facts.domain === "laptop" || facts.domain === "mac" || facts.domain === "umpc";
+
+  const chipBenchmarks: ChipBenchmarksMap = { cpu: {}, gpu: {} };
+
+  if (facts.subModels && facts.subModels.length > 0) {
+    // Collect unique CPUs and GPUs across all submodels (capped for Worker latency budget)
+    const uniqueCpuByName = new Map<string, { ids: string[]; cpuCores?: number | null }>();
+    const uniqueGpuByName = new Map<string, { ids: string[]; vramGb?: number | null }>();
+
+    for (const sm of facts.subModels) {
+      for (const p of sm.processors) {
+        const key = p.cpuName.trim();
+        if (!key) continue;
+        const entry = uniqueCpuByName.get(key) ?? { ids: [], cpuCores: p.cpuCores };
+        entry.ids.push(p.id);
+        uniqueCpuByName.set(key, entry);
+      }
+      for (const g of sm.gpus) {
+        const key = g.gpuName.trim();
+        if (!key) continue;
+        const entry = uniqueGpuByName.get(key) ?? { ids: [], vramGb: g.vramGb };
+        entry.ids.push(g.id);
+        uniqueGpuByName.set(key, entry);
+      }
+    }
+
+    const cpuJobs = Array.from(uniqueCpuByName.entries()).slice(0, 6);
+    const gpuJobs = Array.from(uniqueGpuByName.entries()).slice(0, 6);
+
+    await Promise.all([
+      ...cpuJobs.map(async ([name, meta]) => {
+        const liveCpu =
+          facts.domain === "gpu"
+            ? null
+            : await fetchLiveGeekbenchCpu([name], GEEKBENCH_LIVE_TIMEOUT_MS);
+        const sane = validateHardwareSanity({
+          domain: facts.domain,
+          cpuName: name,
+          cpuCores: meta.cpuCores,
+          liveCpu,
+        });
+        for (const id of meta.ids) {
+          chipBenchmarks.cpu[id] = {
+            single: sane.gb6Single,
+            multi: sane.gb6Multi,
+            source: sane.cpuSource,
+          };
+        }
+      }),
+      ...gpuJobs.map(async ([name, meta]) => {
+        const liveCompute =
+          facts.domain === "cpu"
+            ? null
+            : await fetchLiveGeekbenchCompute([name], GEEKBENCH_LIVE_TIMEOUT_MS, isLaptopContext);
+        const sane = validateHardwareSanity({
+          domain: facts.domain,
+          gpuName: name,
+          vramGb: meta.vramGb,
+          liveCompute,
+        });
+        for (const id of meta.ids) {
+          chipBenchmarks.gpu[id] = {
+            compute: sane.gb6Compute,
+            source: sane.computeSource,
+          };
+        }
+      }),
+    ]);
+
+    return compileUniversalSpec(facts, { chipBenchmarks });
+  }
 
   const cpuCandidates = [facts.cpuName, facts.trims?.[0]?.cpuName, facts.canonicalName].filter(
     (s): s is string => Boolean(s && s.trim().length >= 3)
@@ -548,7 +626,7 @@ async function callGeminiGrounded(
   try {
     const generationConfig: Record<string, unknown> = {
       temperature: 0.1,
-      maxOutputTokens: 1800,
+      maxOutputTokens: 2800,
     };
     if (model === "gemini-2.5-flash") {
       generationConfig.thinkingConfig = { thinkingBudget: 0 };
@@ -609,7 +687,7 @@ async function callWorkersAiFallback(
           },
           { role: "user", content: prompt },
         ],
-        max_tokens: 1600,
+        max_tokens: 2400,
         temperature: 0.1,
       })) as { response?: string | Record<string, unknown> };
 

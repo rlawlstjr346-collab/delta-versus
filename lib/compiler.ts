@@ -5,7 +5,15 @@ import {
   type LiveGeekbenchCpu,
 } from "./geekbench";
 import type {
+  ChipBenchmarksMap,
+  ExtraOptionAxis,
+  GpuOption,
   InspectionPoint,
+  PanelOption,
+  ParametricSelection,
+  ProcessorOption,
+  StorageCouplingRule,
+  SubModelConfig,
   TechDomain,
   UniversalDeviceSpec,
   UniversalHeroMetric,
@@ -14,7 +22,7 @@ import type {
   UniversalSpecGroup,
   UniversalTrimOption,
 } from "./types";
-import { DOMAIN_LABELS } from "./types";
+import { DOMAIN_LABELS, SPEC_SCHEMA_VERSION } from "./types";
 import { DOMAIN_SLOT_TEMPLATES, getSlotFamilyForDomain, slugifyTech, type DomainSlotFamily } from "./universal";
 
 export interface RawTrimFact {
@@ -30,8 +38,8 @@ export interface RawTrimFact {
 
 /**
  * Atomic hardware facts extracted from Grounded LLM / official sources.
- * Strictly primitive numbers, booleans, and short hardware identifiers —
- * ZERO free-form prose for specGroups titles or marketing checkPoints!
+ * V4.0 supports 2-tier parametric `subModels[]` + multi-dimensional option matrices
+ * while remaining 100% compatible with flat atomic single-SKU facts.
  */
 export interface RawHardwareFacts {
   slug?: string;
@@ -44,6 +52,10 @@ export interface RawHardwareFacts {
   aliases?: string[];
   relatedModels?: string[];
   trims?: RawTrimFact[];
+
+  /** V4.0 Tier 1+2 Parametric SubModels (physical form factors + internal option axes) */
+  subModels?: SubModelConfig[];
+  defaultSubModelId?: string;
 
   // Computing / Mobile / Console silicon & memory facts
   cpuName?: string;
@@ -105,6 +117,26 @@ export interface RawHardwareFacts {
 export interface CompileOptions {
   liveCpu?: LiveGeekbenchCpu | null;
   liveCompute?: LiveGeekbenchCompute | null;
+  chipBenchmarks?: ChipBenchmarksMap;
+}
+
+export interface CompiledSelectionView {
+  spec: UniversalDeviceSpec;
+  selection: ParametricSelection;
+  activeSubModel: SubModelConfig | null;
+  activeProcessor: ProcessorOption | null;
+  activeGpu: GpuOption | null;
+  activePanel: PanelOption | null;
+  trimSummaryLabel: string;
+  available: {
+    subModels: SubModelConfig[];
+    processors: ProcessorOption[];
+    gpus: GpuOption[];
+    ramOptionsGb: number[];
+    storageOptionsGb: number[];
+    panelOptions: PanelOption[];
+    extraAxes: ExtraOptionAxis[];
+  };
 }
 
 const VALID_DOMAINS = new Set<TechDomain>([
@@ -154,6 +186,15 @@ function toPosNum(raw: unknown): number | null {
   return null;
 }
 
+function toSignedNum(raw: unknown): number {
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  if (typeof raw === "string") {
+    const n = Number(raw);
+    if (Number.isFinite(n)) return n;
+  }
+  return 0;
+}
+
 function normalizePanelType(raw: unknown): "IPS" | "OLED" | "Mini-LED" | "TN" | "VA" | "LCD" {
   const s = cleanAtomicString(raw).toLowerCase();
   if (/oled|amoled|poled|qd-oled|woled|tandem/.test(s)) return "OLED";
@@ -175,17 +216,257 @@ function formatMetricDisplay(num: number, unit: string, spaceBeforeUnit?: boolea
   return `${formatted}${spaceBeforeUnit ? " " : ""}${unit}`;
 }
 
-function formatStorage(gb: number | null | undefined): string {
-  if (!gb || gb <= 0) return "512GB NVMe SSD";
-  if (gb >= 1000 && gb % 1000 === 0) return `${gb / 1000}TB NVMe SSD`;
-  if (gb === 1024) return "1TB NVMe SSD";
-  if (gb === 2048) return "2TB NVMe SSD";
-  if (gb === 4096) return "4TB NVMe SSD";
-  return `${Math.round(gb)}GB NVMe SSD`;
+export function formatStorageCompact(gb: number | null | undefined): string {
+  if (!gb || gb <= 0) return "512GB";
+  if (gb >= 1000 && gb % 1000 === 0) return `${gb / 1000}TB`;
+  if (gb === 1024) return "1TB";
+  if (gb === 2048) return "2TB";
+  if (gb === 4096) return "4TB";
+  if (gb === 8192) return "8TB";
+  return `${Math.round(gb)}GB`;
+}
+
+function formatStorageFull(gb: number | null | undefined): string {
+  return `${formatStorageCompact(gb)} NVMe SSD`;
+}
+
+function normalizeNumberArray(raw: unknown, min: number, max: number): number[] {
+  if (!Array.isArray(raw)) return [];
+  const set = new Set<number>();
+  for (const item of raw) {
+    const n = toPosNum(item);
+    if (n !== null && n >= min && n <= max) {
+      set.add(Math.round(n));
+    }
+  }
+  return Array.from(set).sort((a, b) => a - b);
 }
 
 /**
- * Extracts normalized `RawHardwareFacts` from raw JSON returned by Gemini or Workers AI.
+ * Parses and sanitizes an individual SubModelConfig from LLM / API JSON.
+ */
+function parseSubModelConfig(
+  raw: unknown,
+  idx: number,
+  parent: {
+    canonicalName: string;
+    brand: string;
+    domain: TechDomain;
+    releaseYear: number;
+  }
+): SubModelConfig | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+  const label = cleanAtomicString(o.label);
+  const fullName = cleanAtomicString(o.fullName ?? o.canonicalName, label || parent.canonicalName);
+  if (!fullName) return null;
+
+  const id = slugifyTech(cleanAtomicString(o.id, label || `sub-${idx + 1}`));
+  const shortName = cleanAtomicString(o.shortName, fullName).slice(0, 32);
+  const releaseYear = toPosNum(o.releaseYear) ?? parent.releaseYear;
+  const isAppleMac =
+    parent.domain === "mac" || (/apple/i.test(parent.brand) && /mac/i.test(fullName));
+
+  // Parse GPUs first so processor.gpuIds can strictly validate against them
+  const rawGpus = Array.isArray(o.gpus) ? o.gpus : [];
+  const gpus: GpuOption[] = rawGpus
+    .map((g, gIdx): GpuOption | null => {
+      if (!g || typeof g !== "object") return null;
+      const go = g as Record<string, unknown>;
+      const gpuName = cleanAtomicString(go.gpuName ?? go.label);
+      if (!gpuName) return null;
+      const gid = slugifyTech(cleanAtomicString(go.id, `gpu-${gIdx + 1}`));
+      const glabel = cleanAtomicString(go.label, gpuName);
+      const vramGb = toPosNum(go.vramGb);
+      const weightDeltaKg = Math.max(-0.5, Math.min(0.6, toSignedNum(go.weightDeltaKg)));
+      return {
+        id: gid,
+        label: glabel,
+        gpuName,
+        vramGb,
+        weightDeltaKg: weightDeltaKg || undefined,
+      };
+    })
+    .filter((g): g is GpuOption => Boolean(g));
+
+  const validGpuIds = new Set(gpus.map((g) => g.id));
+  const subRamOptions = normalizeNumberArray(o.ramOptionsGb, 4, 512);
+  const subStorageOptions = normalizeNumberArray(o.storageOptionsGb, 64, 16384);
+
+  const rawProcs = Array.isArray(o.processors) ? o.processors : [];
+  const processors: ProcessorOption[] = rawProcs
+    .map((p, pIdx): ProcessorOption | null => {
+      if (!p || typeof p !== "object") return null;
+      const po = p as Record<string, unknown>;
+      const cpuName = cleanAtomicString(po.cpuName ?? po.label);
+      if (!cpuName) return null;
+      const pid = slugifyTech(cleanAtomicString(po.id, `cpu-${pIdx + 1}`));
+      const plabel = cleanAtomicString(po.label, cpuName);
+      const cpuCores = toPosNum(po.cpuCores);
+
+      const rawGpuIds = Array.isArray(po.gpuIds)
+        ? po.gpuIds.map((x) => slugifyTech(cleanAtomicString(x))).filter((x) => validGpuIds.has(x))
+        : [];
+      const gpuIds = rawGpuIds.length > 0 ? rawGpuIds : gpus.map((g) => g.id);
+
+      const procRams = normalizeNumberArray(po.ramOptionsGb, 4, 512);
+      const ramOptionsGb =
+        procRams.length > 0 ? procRams : subRamOptions.length > 0 ? subRamOptions : [16];
+      const procStorages = normalizeNumberArray(po.storageOptionsGb, 64, 16384);
+      const ramBandwidthGbps = toPosNum(po.ramBandwidthGbps);
+      const weightDeltaKg = Math.max(-0.5, Math.min(0.6, toSignedNum(po.weightDeltaKg)));
+
+      return {
+        id: pid,
+        label: plabel,
+        cpuName,
+        cpuCores,
+        gpuIds,
+        ramOptionsGb,
+        storageOptionsGb: procStorages.length > 0 ? procStorages : undefined,
+        ramBandwidthGbps,
+        weightDeltaKg: weightDeltaKg || undefined,
+      };
+    })
+    .filter((p): p is ProcessorOption => Boolean(p));
+
+  const rawPanels = Array.isArray(o.panelOptions) ? o.panelOptions : [];
+  const panelOptions: PanelOption[] = rawPanels
+    .map((pn, pIdx): PanelOption | null => {
+      if (!pn || typeof pn !== "object") return null;
+      const pno = pn as Record<string, unknown>;
+      const screenInch = toPosNum(pno.screenInch) ?? toPosNum(o.screenInch) ?? 14;
+      const resolution = cleanAtomicString(pno.resolution ?? o.resolution, "1920×1200");
+      const panelType = normalizePanelType(pno.panelType ?? o.panelType);
+      const refreshHz = toPosNum(pno.refreshHz) ?? toPosNum(o.refreshHz) ?? 60;
+      const colorGamut = cleanAtomicString(pno.colorGamut ?? o.colorGamut, "sRGB 100%");
+      const brightnessNits = toPosNum(pno.brightnessNits) ?? toPosNum(o.brightnessNits) ?? 400;
+      const plabel = cleanAtomicString(
+        pno.label,
+        `${screenInch}형 ${panelType} (${Math.round(brightnessNits)} nits, ${Math.round(refreshHz)}Hz)`
+      );
+      return {
+        id: slugifyTech(cleanAtomicString(pno.id, `panel-${pIdx + 1}`)),
+        label: plabel,
+        screenInch,
+        resolution,
+        panelType,
+        refreshHz: Math.round(refreshHz),
+        colorGamut,
+        brightnessNits: Math.round(brightnessNits),
+      };
+    })
+    .filter((p): p is PanelOption => Boolean(p));
+
+  const rawExtraAxes = Array.isArray(o.extraAxes) ? o.extraAxes : [];
+  const extraAxes: ExtraOptionAxis[] = rawExtraAxes
+    .map((ax, aIdx): ExtraOptionAxis | null => {
+      if (!ax || typeof ax !== "object") return null;
+      const axo = ax as Record<string, unknown>;
+      const axLabel = cleanAtomicString(axo.label);
+      const opts = Array.isArray(axo.options)
+        ? axo.options
+            .map((item, iIdx) => {
+              if (!item || typeof item !== "object") {
+                if (typeof item === "string" && cleanAtomicString(item)) {
+                  return { id: slugifyTech(cleanAtomicString(item) || `opt-${iIdx + 1}`), label: cleanAtomicString(item) };
+                }
+                return null;
+              }
+              const io = item as Record<string, unknown>;
+              const ilabel = cleanAtomicString(io.label);
+              if (!ilabel) return null;
+              const weightDeltaG = toSignedNum(io.weightDeltaG);
+              const specNote = cleanAtomicString(io.specNote);
+              return {
+                id: slugifyTech(cleanAtomicString(io.id, `opt-${iIdx + 1}`)),
+                label: ilabel,
+                weightDeltaG: weightDeltaG || undefined,
+                specNote: specNote || undefined,
+              };
+            })
+            .filter((x): x is NonNullable<typeof x> => Boolean(x))
+        : [];
+      if (!axLabel || opts.length < 2) return null;
+      return {
+        id: slugifyTech(cleanAtomicString(axo.id, `axis-${aIdx + 1}`)),
+        label: axLabel,
+        options: opts,
+      };
+    })
+    .filter((a): a is ExtraOptionAxis => Boolean(a));
+
+  const rawCoupling = Array.isArray(o.storageCoupling) ? o.storageCoupling : [];
+  const storageCoupling: StorageCouplingRule[] = rawCoupling
+    .map((r): StorageCouplingRule | null => {
+      if (!r || typeof r !== "object") return null;
+      const ro = r as Record<string, unknown>;
+      const minStorageGb = toPosNum(ro.minStorageGb);
+      if (!minStorageGb) return null;
+      const ramGb = toPosNum(ro.ramGb) ?? undefined;
+      const processorId = cleanAtomicString(ro.processorId)
+        ? slugifyTech(cleanAtomicString(ro.processorId))
+        : undefined;
+      return { minStorageGb: Math.round(minStorageGb), ramGb, processorId };
+    })
+    .filter((r): r is StorageCouplingRule => Boolean(r));
+
+  const ports = Array.isArray(o.ports)
+    ? o.ports.map((p) => cleanAtomicString(p)).filter(Boolean)
+    : typeof o.ports === "string"
+    ? cleanAtomicString(o.ports)
+        .split(/[·,]/)
+        .map((p) => p.trim())
+        .filter(Boolean)
+    : [];
+
+  const ramExpandable =
+    typeof o.ramExpandable === "boolean" ? o.ramExpandable : isAppleMac ? false : false;
+  const maxRamFromProcs = processors.flatMap((p) => p.ramOptionsGb);
+  const allRam = Array.from(new Set([...subRamOptions, ...maxRamFromProcs])).sort((a, b) => a - b);
+  const maxRamGb =
+    toPosNum(o.maxRamGb) ?? (allRam.length > 0 ? allRam[allRam.length - 1] : 16);
+
+  return {
+    id,
+    label: label || fullName,
+    fullName,
+    shortName,
+    releaseYear: Math.round(releaseYear),
+    screenInch: toPosNum(o.screenInch) ?? panelOptions[0]?.screenInch ?? null,
+    resolution: cleanAtomicString(o.resolution) || panelOptions[0]?.resolution || "",
+    panelType: o.panelType ? normalizePanelType(o.panelType) : panelOptions[0]?.panelType,
+    refreshHz: toPosNum(o.refreshHz) ?? panelOptions[0]?.refreshHz ?? null,
+    colorGamut: cleanAtomicString(o.colorGamut) || panelOptions[0]?.colorGamut || "",
+    brightnessNits: toPosNum(o.brightnessNits) ?? panelOptions[0]?.brightnessNits ?? null,
+    batteryWh: toPosNum(o.batteryWh),
+    batteryMah: toPosNum(o.batteryMah),
+    chargerSpec: cleanAtomicString(o.chargerSpec),
+    ports,
+    weightKg: toPosNum(o.weightKg),
+    weightG: toPosNum(o.weightG),
+    tdpW: toPosNum(o.tdpW),
+    ramStandard: cleanAtomicString(o.ramStandard, isAppleMac ? "통합 메모리" : "DDR5"),
+    ramExpandable,
+    ramSlotsCount:
+      typeof o.ramSlotsCount === "number" && Number.isFinite(o.ramSlotsCount)
+        ? Math.max(0, Math.min(4, Math.round(o.ramSlotsCount)))
+        : ramExpandable
+        ? 2
+        : 0,
+    maxRamGb: Math.round(maxRamGb),
+    processors,
+    gpus,
+    ramOptionsGb: allRam.length > 0 ? allRam : [16],
+    storageOptionsGb: subStorageOptions.length > 0 ? subStorageOptions : [256, 512, 1024],
+    panelOptions: panelOptions.length > 0 ? panelOptions : undefined,
+    extraAxes: extraAxes.length > 0 ? extraAxes : undefined,
+    storageCoupling: storageCoupling.length > 0 ? storageCoupling : undefined,
+  };
+}
+
+/**
+ * Extracts normalized `RawHardwareFacts` (including V4.0 `subModels[]`) from raw JSON.
  */
 export function extractRawHardwareFacts(raw: unknown): RawHardwareFacts | null {
   if (!raw || typeof raw !== "object") return null;
@@ -196,6 +477,8 @@ export function extractRawHardwareFacts(raw: unknown): RawHardwareFacts | null {
 
   const rawDom = cleanAtomicString(o.domain, "other").toLowerCase() as TechDomain;
   const domain: TechDomain = VALID_DOMAINS.has(rawDom) ? rawDom : "other";
+  const releaseYear = Math.round(toPosNum(o.releaseYear) ?? 2024);
+
   const metrics =
     o.metrics && typeof o.metrics === "object" && !Array.isArray(o.metrics)
       ? (o.metrics as Record<string, unknown>)
@@ -205,6 +488,20 @@ export function extractRawHardwareFacts(raw: unknown): RawHardwareFacts | null {
       ? (o.specs as Record<string, unknown>)
       : {};
 
+  // Parse V4.0 SubModels if provided
+  const rawSubModels = Array.isArray(o.subModels) ? o.subModels : [];
+  const subModels: SubModelConfig[] = rawSubModels
+    .slice(0, 4)
+    .map((sm, idx) =>
+      parseSubModelConfig(sm, idx, { canonicalName, brand, domain, releaseYear })
+    )
+    .filter((sm): sm is SubModelConfig => Boolean(sm));
+
+  const firstSub = subModels[0];
+  const firstProc = firstSub?.processors[0];
+  const firstGpu =
+    firstSub?.gpus.find((g) => firstProc?.gpuIds.includes(g.id)) ?? firstSub?.gpus[0];
+
   const rawTrims = Array.isArray(o.trims) ? o.trims : [];
   const trims: RawTrimFact[] = rawTrims
     .map((item, idx): RawTrimFact | null => {
@@ -213,25 +510,28 @@ export function extractRawHardwareFacts(raw: unknown): RawHardwareFacts | null {
           return {
             id: `trim-${idx + 1}`,
             label: cleanAtomicString(item),
-            cpuName: cleanAtomicString(o.cpuName ?? specs.processor),
-            gpuName: cleanAtomicString(o.gpuName ?? specs.graphics),
-            installedRamGb: sanitizeInstalledRamGb(o.installedRamGb, 16),
-            storageGb: toPosNum(o.storageGb) ?? 512,
+            cpuName: cleanAtomicString(o.cpuName ?? firstProc?.cpuName ?? specs.processor),
+            gpuName: cleanAtomicString(o.gpuName ?? firstGpu?.gpuName ?? specs.graphics),
+            installedRamGb: sanitizeInstalledRamGb(o.installedRamGb ?? firstSub?.ramOptionsGb[0], 16),
+            storageGb: toPosNum(o.storageGb) ?? firstSub?.storageOptionsGb[0] ?? 512,
           };
         }
         return null;
       }
       const to = item as Record<string, unknown>;
-      const cpuName = cleanAtomicString(to.cpuName ?? o.cpuName ?? specs.processor);
-      const gpuName = cleanAtomicString(to.gpuName ?? o.gpuName ?? specs.graphics);
-      const installedRamGb = sanitizeInstalledRamGb(to.installedRamGb ?? to.ramGb ?? o.installedRamGb, 16);
-      const storageGb = toPosNum(to.storageGb ?? o.storageGb) ?? 512;
-      const vramGb = toPosNum(to.vramGb ?? o.vramGb);
-      const cpuCores = toPosNum(to.cpuCores ?? o.cpuCores);
+      const cpuName = cleanAtomicString(to.cpuName ?? o.cpuName ?? firstProc?.cpuName ?? specs.processor);
+      const gpuName = cleanAtomicString(to.gpuName ?? o.gpuName ?? firstGpu?.gpuName ?? specs.graphics);
+      const installedRamGb = sanitizeInstalledRamGb(
+        to.installedRamGb ?? to.ramGb ?? o.installedRamGb ?? firstSub?.ramOptionsGb[0],
+        16
+      );
+      const storageGb = toPosNum(to.storageGb ?? o.storageGb) ?? firstSub?.storageOptionsGb[0] ?? 512;
+      const vramGb = toPosNum(to.vramGb ?? o.vramGb ?? firstGpu?.vramGb);
+      const cpuCores = toPosNum(to.cpuCores ?? o.cpuCores ?? firstProc?.cpuCores);
       const rawLabel = cleanAtomicString(to.label);
       const label =
         rawLabel ||
-        [cpuName || canonicalName, `${installedRamGb}GB`, storageGb >= 1000 ? `${Math.round(storageGb / 1000)}TB` : `${storageGb}GB`]
+        [cpuName || canonicalName, `${installedRamGb}GB`, formatStorageCompact(storageGb)]
           .filter(Boolean)
           .join(" · ");
 
@@ -249,16 +549,18 @@ export function extractRawHardwareFacts(raw: unknown): RawHardwareFacts | null {
     .filter((t): t is RawTrimFact => Boolean(t));
 
   const primaryTrim = trims[0];
-  const cpuName = cleanAtomicString(o.cpuName ?? primaryTrim?.cpuName ?? specs.processor);
-  const gpuName = cleanAtomicString(o.gpuName ?? primaryTrim?.gpuName ?? specs.graphics);
+  const cpuName = cleanAtomicString(firstProc?.cpuName ?? o.cpuName ?? primaryTrim?.cpuName ?? specs.processor);
+  const gpuName = cleanAtomicString(firstGpu?.gpuName ?? o.gpuName ?? primaryTrim?.gpuName ?? specs.graphics);
   const installedRamGb = sanitizeInstalledRamGb(
-    primaryTrim?.installedRamGb ?? o.installedRamGb ?? metrics.ram_gb,
+    firstProc?.ramOptionsGb[0] ?? primaryTrim?.installedRamGb ?? o.installedRamGb ?? metrics.ram_gb,
     domain === "phone" ? 8 : 16
   );
 
   const isAppleMac = domain === "mac" || (/apple/i.test(brand) && /mac/i.test(canonicalName));
   const ramExpandable =
-    typeof o.ramExpandable === "boolean"
+    typeof firstSub?.ramExpandable === "boolean"
+      ? firstSub.ramExpandable
+      : typeof o.ramExpandable === "boolean"
       ? o.ramExpandable
       : isAppleMac
       ? false
@@ -267,27 +569,34 @@ export function extractRawHardwareFacts(raw: unknown): RawHardwareFacts | null {
         );
 
   const ramSlotsCount =
-    typeof o.ramSlotsCount === "number" && Number.isFinite(o.ramSlotsCount)
+    firstSub?.ramSlotsCount ??
+    (typeof o.ramSlotsCount === "number" && Number.isFinite(o.ramSlotsCount)
       ? Math.max(0, Math.min(4, Math.round(o.ramSlotsCount)))
       : ramExpandable
       ? 2
-      : 0;
+      : 0);
 
-  const maxRamGb = toPosNum(o.maxRamGb) ?? (ramExpandable ? Math.max(installedRamGb * 2, 64) : installedRamGb);
+  const maxRamGb =
+    firstSub?.maxRamGb ??
+    toPosNum(o.maxRamGb) ??
+    (ramExpandable ? Math.max(installedRamGb * 2, 64) : installedRamGb);
 
-  const portsRaw = Array.isArray(o.ports)
-    ? o.ports.map((p) => cleanAtomicString(p)).filter(Boolean)
-    : typeof o.ports === "string"
-    ? cleanAtomicString(o.ports)
-        .split(/[·,]/)
-        .map((p) => p.trim())
-        .filter(Boolean)
-    : typeof specs.ports_wireless === "string"
-    ? cleanAtomicString(specs.ports_wireless)
-        .split(/[·,]/)
-        .map((p) => p.trim())
-        .filter(Boolean)
-    : [];
+  const portsRaw =
+    firstSub?.ports && firstSub.ports.length > 0
+      ? firstSub.ports
+      : Array.isArray(o.ports)
+      ? o.ports.map((p) => cleanAtomicString(p)).filter(Boolean)
+      : typeof o.ports === "string"
+      ? cleanAtomicString(o.ports)
+          .split(/[·,]/)
+          .map((p) => p.trim())
+          .filter(Boolean)
+      : typeof specs.ports_wireless === "string"
+      ? cleanAtomicString(specs.ports_wireless)
+          .split(/[·,]/)
+          .map((p) => p.trim())
+          .filter(Boolean)
+      : [];
 
   return {
     slug: cleanAtomicString(o.slug) || slugifyTech(canonicalName),
@@ -296,7 +605,7 @@ export function extractRawHardwareFacts(raw: unknown): RawHardwareFacts | null {
     brand,
     domain,
     categoryLabel: cleanAtomicString(o.categoryLabel, DOMAIN_LABELS[domain]),
-    releaseYear: toPosNum(o.releaseYear) ?? 2024,
+    releaseYear,
     aliases: Array.isArray(o.aliases) ? o.aliases.map((a) => cleanAtomicString(a)).filter(Boolean).slice(0, 10) : [],
     relatedModels: Array.isArray(o.relatedModels)
       ? Array.from(
@@ -308,32 +617,36 @@ export function extractRawHardwareFacts(raw: unknown): RawHardwareFacts | null {
         ).slice(0, 5)
       : [],
     trims,
+    subModels: subModels.length > 0 ? subModels : undefined,
+    defaultSubModelId: cleanAtomicString(o.defaultSubModelId)
+      ? slugifyTech(cleanAtomicString(o.defaultSubModelId))
+      : undefined,
     cpuName,
-    cpuCores: toPosNum(o.cpuCores ?? primaryTrim?.cpuCores),
+    cpuCores: firstProc?.cpuCores ?? toPosNum(o.cpuCores ?? primaryTrim?.cpuCores),
     gpuName,
-    vramGb: toPosNum(o.vramGb ?? primaryTrim?.vramGb ?? metrics.vram_gb),
+    vramGb: firstGpu?.vramGb ?? toPosNum(o.vramGb ?? primaryTrim?.vramGb ?? metrics.vram_gb),
     installedRamGb,
-    storageGb: toPosNum(o.storageGb ?? primaryTrim?.storageGb) ?? 512,
-    ramStandard: cleanAtomicString(o.ramStandard, isAppleMac ? "통합 메모리" : "DDR5"),
+    storageGb: firstSub?.storageOptionsGb[0] ?? toPosNum(o.storageGb ?? primaryTrim?.storageGb) ?? 512,
+    ramStandard: firstSub?.ramStandard ?? cleanAtomicString(o.ramStandard, isAppleMac ? "통합 메모리" : "DDR5"),
     ramExpandable,
     ramSlotsCount,
     maxRamGb,
     gb6Single: toPosNum(o.gb6Single ?? metrics.gb6_single),
     gb6Multi: toPosNum(o.gb6Multi ?? metrics.gb6_multi ?? metrics.cb_r23_multi),
     gb6Compute: toPosNum(o.gb6Compute ?? metrics.gb6_compute ?? metrics.gpu_compute ?? metrics.opencl_score),
-    screenInch: toPosNum(o.screenInch ?? metrics.screen_inch),
-    resolution: cleanAtomicString(o.resolution),
-    panelType: normalizePanelType(o.panelType ?? specs.display_panel),
-    refreshHz: toPosNum(o.refreshHz ?? metrics.refresh_hz),
-    colorGamut: cleanAtomicString(o.colorGamut),
-    brightnessNits: toPosNum(o.brightnessNits ?? metrics.brightness_nits),
-    batteryWh: toPosNum(o.batteryWh ?? metrics.battery_wh),
-    batteryMah: toPosNum(o.batteryMah ?? metrics.battery_mah),
-    chargerSpec: cleanAtomicString(o.chargerSpec),
+    screenInch: firstSub?.screenInch ?? toPosNum(o.screenInch ?? metrics.screen_inch),
+    resolution: firstSub?.resolution || cleanAtomicString(o.resolution),
+    panelType: firstSub?.panelType ?? normalizePanelType(o.panelType ?? specs.display_panel),
+    refreshHz: firstSub?.refreshHz ?? toPosNum(o.refreshHz ?? metrics.refresh_hz),
+    colorGamut: firstSub?.colorGamut || cleanAtomicString(o.colorGamut),
+    brightnessNits: firstSub?.brightnessNits ?? toPosNum(o.brightnessNits ?? metrics.brightness_nits),
+    batteryWh: firstSub?.batteryWh ?? toPosNum(o.batteryWh ?? metrics.battery_wh),
+    batteryMah: firstSub?.batteryMah ?? toPosNum(o.batteryMah ?? metrics.battery_mah),
+    chargerSpec: firstSub?.chargerSpec || cleanAtomicString(o.chargerSpec),
     ports: portsRaw,
-    weightKg: toPosNum(o.weightKg ?? metrics.weight_kg),
-    weightG: toPosNum(o.weightG ?? metrics.weight_g),
-    tdpW: toPosNum(o.tdpW ?? metrics.tdp_w),
+    weightKg: firstSub?.weightKg ?? toPosNum(o.weightKg ?? metrics.weight_kg),
+    weightG: firstSub?.weightG ?? toPosNum(o.weightG ?? metrics.weight_g),
+    tdpW: firstSub?.tdpW ?? toPosNum(o.tdpW ?? metrics.tdp_w),
     sensorMp: toPosNum(o.sensorMp ?? metrics.sensor_mp),
     sensorType: cleanAtomicString(o.sensorType),
     burstFps: toPosNum(o.burstFps ?? metrics.burst_fps),
@@ -361,10 +674,28 @@ export function extractRawHardwareFacts(raw: unknown): RawHardwareFacts | null {
 /**
  * 100% Deterministic Hardware Inspection Checkpoints — ZERO LLM marketing slogans!
  */
-function compileDeterministicCheckpoints(
+export function compileDeterministicCheckpoints(
   family: DomainSlotFamily,
-  facts: RawHardwareFacts,
-  sane: ReturnType<typeof validateHardwareSanity>
+  facts: {
+    panelType?: string;
+    ramExpandable?: boolean;
+    ramStandard?: string;
+    ramSlotsCount?: number;
+    maxRamGb?: number | null;
+    chargerSpec?: string;
+    ports?: string[];
+    tdpW?: number | null;
+    batteryMah?: number | null;
+    sensorMp?: number | null;
+    ibisStops?: number | null;
+    ancDb?: number | null;
+    batteryHours?: number | null;
+    btVersion?: number | null;
+    refreshHz?: number | null;
+    vramGb?: number | null;
+    socketSpec?: string;
+  },
+  sane: { installedRamGb: number; batteryWh: number }
 ): InspectionPoint[] {
   const panel = normalizePanelType(facts.panelType);
   const panelCheck: InspectionPoint =
@@ -375,6 +706,14 @@ function compileDeterministicCheckpoints(
           value: "OLED 번인(잔상) · 한지 현상 · 녹조 점검",
           detail: "흰색·저휘도 회색 단색 화면으로 상단 바 잔상과 화면 균일도를 반드시 확인하세요.",
           tone: "caution",
+        }
+      : panel === "Mini-LED"
+      ? {
+          id: "cp-panel",
+          label: "패널 검수",
+          value: "Mini-LED 블루밍 · 로컬 디밍 균일도 · 불량화소 점검",
+          detail: "어두운 배경의 흰색 커서 이동 시 과도한 빛 번짐(블루밍) 및 코팅 손상 유무를 확인하세요.",
+          tone: "neutral",
         }
       : {
           id: "cp-panel",
@@ -391,14 +730,14 @@ function compileDeterministicCheckpoints(
           id: "cp-ram",
           label: "메모리 확장성",
           value: `SODIMM 슬롯 자가 증설 가능 (최대 ${ramMax}GB)`,
-          detail: `기본 장착 ${sane.installedRamGb}GB (${facts.ramStandard || "DDR5"}) · ${facts.ramSlotsCount || 2}슬롯 교체·증설 지원`,
+          detail: `선택 구성 ${sane.installedRamGb}GB (${facts.ramStandard || "DDR5"}) · ${facts.ramSlotsCount || 2}슬롯 교체·증설 지원`,
           tone: "positive",
         }
       : {
           id: "cp-ram",
           label: "메모리 확장성",
           value: "온보드 고정 메모리 — 출고 후 용량 증설 불가",
-          detail: `기본 장착 ${sane.installedRamGb}GB (${facts.ramStandard || "통합 메모리"}) 고정 구조이므로 구매 전 용량 확인이 필수입니다.`,
+          detail: `선택 구성 ${sane.installedRamGb}GB (${facts.ramStandard || "통합 메모리"}) 고정 구조이므로 구매 전 용량 확인이 필수입니다.`,
           tone: "caution",
         };
 
@@ -423,7 +762,7 @@ function compileDeterministicCheckpoints(
         value: facts.ramExpandable
           ? `DIMM 슬롯 자가 증설 가능 (최대 ${ramMax}GB)`
           : "온보드 고정 메모리 — 출고 후 용량 증설 불가",
-        detail: `기본 장착 ${sane.installedRamGb}GB (${facts.ramStandard || "DDR5"}) 기준 메모리 정상 인식 여부를 확인하세요.`,
+        detail: `선택 구성 ${sane.installedRamGb}GB (${facts.ramStandard || "DDR5"}) 기준 메모리 정상 인식 여부를 확인하세요.`,
         tone: facts.ramExpandable ? "positive" : "caution",
       },
       {
@@ -588,7 +927,6 @@ function compileDeterministicCheckpoints(
     ];
   }
 
-  // wearable / console_umpc
   return [
     panelCheck,
     {
@@ -601,16 +939,641 @@ function compileDeterministicCheckpoints(
     {
       id: "cp-controls",
       label: "외관 · 조작부",
-      value: family === "console_umpc" ? "아날로그 스틱 쏠림(드리프트) 및 트리거·버튼 입력 점검" : "용두·버튼 유격, 센서부 스크래치 및 방수 패킹 상태 확인",
+      value:
+        family === "console_umpc"
+          ? "아날로그 스틱 쏠림(드리프트) 및 트리거·버튼 입력 점검"
+          : "용두·버튼 유격, 센서부 스크래치 및 방수 패킹 상태 확인",
       detail: "모든 물리 버튼과 센서, 무선 연결 정상 작동 여부를 점검하세요.",
       tone: "neutral",
     },
   ];
 }
 
+// ============================================================================
+// LEGACY CONTAMINATION DETECTOR (BLOCKS STALE PRE-V10 EDGE/D1 RESPONSES)
+// ============================================================================
+
+const LEGACY_POLLUTION_CHECKPOINT_RE = /외관\s*점검|최신\s*업데이트/;
+const LEGACY_POLLUTION_BAR_RE = /3DMark|SSD\s*속도|MB\/s|Cinebench/i;
+
 /**
- * 100% Deterministic Compiler: takes atomic `RawHardwareFacts` + optional live Geekbench 6 medians
- * and compiles a fully aligned, sanity-gated, zero-peer, zero-marketing `UniversalDeviceSpec`.
+ * Returns true if a cached/incoming spec carries pre-V10 contamination
+ * (e.g. "17시간" in battery_wh, "3DMark 5521", "SSD 속도 6651MB/s", "외관 점검", "Up to").
+ */
+export function hasLegacyContamination(spec: UniversalDeviceSpec | null | undefined): boolean {
+  if (!spec) return true;
+  if (spec.schemaTag !== SPEC_SCHEMA_VERSION) return true;
+
+  const family = getSlotFamilyForDomain(spec.domain);
+  const isComputing =
+    family === "computing_portable" ||
+    family === "desktop" ||
+    family === "phone_tablet" ||
+    family === "console_umpc";
+
+  if (isComputing) {
+    const batHero = spec.heroMetrics.find((m) => m.slotKey === "battery_wh");
+    if (batHero && /시간|hours?/i.test(batHero.displayValue)) return true;
+
+    for (const bar of spec.quantBars) {
+      if (LEGACY_POLLUTION_BAR_RE.test(`${bar.label} ${bar.displayValue} ${bar.source}`)) {
+        return true;
+      }
+    }
+  }
+
+  for (const cp of spec.checkPoints) {
+    if (LEGACY_POLLUTION_CHECKPOINT_RE.test(`${cp.label} ${cp.value}`)) {
+      return true;
+    }
+  }
+
+  for (const g of spec.specGroups) {
+    for (const r of g.rows) {
+      if (/\bup\s+to\b/i.test(r.value)) return true;
+    }
+  }
+
+  return false;
+}
+
+// ============================================================================
+// V4.0 ZERO-LATENCY CLIENT & SERVER PARAMETRIC COMPILER (`compileSelection`)
+// ============================================================================
+
+function closestInArray(arr: number[], target: number | undefined): number {
+  if (arr.length === 0) return target ?? 16;
+  if (target === undefined || !Number.isFinite(target)) return arr[0];
+  if (arr.includes(target)) return target;
+  let best = arr[0];
+  let bestDist = Math.abs(arr[0] - target);
+  for (const v of arr) {
+    const d = Math.abs(v - target);
+    if (d < bestDist) {
+      best = v;
+      bestDist = d;
+    }
+  }
+  return best;
+}
+
+export function normalizeParametricSelection(
+  spec: UniversalDeviceSpec,
+  rawSel?: Partial<ParametricSelection> | null
+): {
+  selection: ParametricSelection;
+  subModel: SubModelConfig | null;
+  processor: ProcessorOption | null;
+  gpu: GpuOption | null;
+  panel: PanelOption | null;
+  available: CompiledSelectionView["available"];
+} {
+  const subModels = spec.subModels ?? [];
+  if (subModels.length === 0) {
+    return {
+      selection: { subModelId: "default" },
+      subModel: null,
+      processor: null,
+      gpu: null,
+      panel: null,
+      available: {
+        subModels: [],
+        processors: [],
+        gpus: [],
+        ramOptionsGb: [],
+        storageOptionsGb: [],
+        panelOptions: [],
+        extraAxes: [],
+      },
+    };
+  }
+
+  const def = spec.defaultSelection;
+  const subModel =
+    subModels.find((s) => s.id === rawSel?.subModelId) ??
+    subModels.find((s) => s.id === def?.subModelId) ??
+    subModels[0];
+
+  const processors = subModel.processors ?? [];
+  let processor =
+    processors.find((p) => p.id === rawSel?.processorId) ??
+    (rawSel?.subModelId === subModel.id && def?.subModelId === subModel.id
+      ? processors.find((p) => p.id === def?.processorId)
+      : undefined) ??
+    processors[0] ??
+    null;
+
+  // Storage options (may couple to RAM/processor on devices like iPad Pro M4!)
+  const baseStorages =
+    processor?.storageOptionsGb && processor.storageOptionsGb.length > 0
+      ? processor.storageOptionsGb
+      : subModel.storageOptionsGb;
+  const storageGb =
+    baseStorages.length > 0
+      ? closestInArray(baseStorages, rawSel?.storageGb ?? def?.storageGb)
+      : undefined;
+
+  // Apply storageCoupling if defined (e.g. 1TB/2TB unlocks 16GB RAM + 10-core CPU)
+  let coupledRamGb: number | undefined;
+  if (storageGb && subModel.storageCoupling && subModel.storageCoupling.length > 0) {
+    const matchingRules = subModel.storageCoupling
+      .filter((r) => storageGb >= r.minStorageGb)
+      .sort((a, b) => b.minStorageGb - a.minStorageGb);
+    const activeRule = matchingRules[0];
+    if (activeRule) {
+      if (activeRule.processorId && !rawSel?.processorId) {
+        const coupledProc = processors.find((p) => p.id === activeRule.processorId);
+        if (coupledProc) processor = coupledProc;
+      }
+      if (activeRule.ramGb) coupledRamGb = activeRule.ramGb;
+    }
+  }
+
+  // Strictly dependent GPUs for active processor
+  const allGpus = subModel.gpus ?? [];
+  const allowedGpus =
+    processor && processor.gpuIds.length > 0
+      ? allGpus.filter((g) => processor!.gpuIds.includes(g.id))
+      : allGpus;
+  const gpuPool = allowedGpus.length > 0 ? allowedGpus : allGpus;
+  const gpu =
+    gpuPool.find((g) => g.id === rawSel?.gpuId) ??
+    (rawSel?.processorId === processor?.id ? gpuPool.find((g) => g.id === def?.gpuId) : undefined) ??
+    gpuPool[0] ??
+    null;
+
+  // Strictly dependent RAM options for active processor
+  const ramPool =
+    processor && processor.ramOptionsGb.length > 0
+      ? processor.ramOptionsGb
+      : subModel.ramOptionsGb;
+  const ramGb =
+    coupledRamGb ??
+    (ramPool.length > 0 ? closestInArray(ramPool, rawSel?.ramGb ?? def?.ramGb) : undefined);
+
+  const panelOptions = subModel.panelOptions ?? [];
+  const panel =
+    panelOptions.find((p) => p.id === rawSel?.panelId) ?? panelOptions[0] ?? null;
+
+  const extraAxes = subModel.extraAxes ?? [];
+  const extraSelections: Record<string, string> = {};
+  for (const ax of extraAxes) {
+    const picked = rawSel?.extraSelections?.[ax.id] ?? def?.extraSelections?.[ax.id];
+    const valid = ax.options.find((o) => o.id === picked) ?? ax.options[0];
+    if (valid) extraSelections[ax.id] = valid.id;
+  }
+
+  return {
+    selection: {
+      subModelId: subModel.id,
+      processorId: processor?.id,
+      gpuId: gpu?.id,
+      ramGb,
+      storageGb,
+      panelId: panel?.id,
+      extraSelections: Object.keys(extraSelections).length > 0 ? extraSelections : undefined,
+    },
+    subModel,
+    processor,
+    gpu,
+    panel,
+    available: {
+      subModels,
+      processors,
+      gpus: gpuPool,
+      ramOptionsGb: ramPool,
+      storageOptionsGb: baseStorages,
+      panelOptions,
+      extraAxes,
+    },
+  };
+}
+
+/**
+ * 0ms Pure Synchronous Selection Recompiler:
+ * Recomputes KPI 4-col, Benchmark 3-bars, 3D coords, Spec Groups, and Checkpoints
+ * instantaneously whenever the user switches SubModel, CPU, GPU, RAM, Storage, Panel, or Extra Axis!
+ */
+export function compileSelection(
+  spec: UniversalDeviceSpec,
+  rawSel?: Partial<ParametricSelection> | null
+): CompiledSelectionView {
+  const norm = normalizeParametricSelection(spec, rawSel);
+  const { selection, subModel, processor, gpu, panel, available } = norm;
+
+  if (!subModel) {
+    return {
+      spec,
+      selection,
+      activeSubModel: null,
+      activeProcessor: null,
+      activeGpu: null,
+      activePanel: null,
+      trimSummaryLabel: spec.trims[0]?.label ?? "기본 구성",
+      available,
+    };
+  }
+
+  const family = getSlotFamilyForDomain(spec.domain);
+  const tmpl = DOMAIN_SLOT_TEMPLATES[family];
+
+  // 1) Look up pre-resolved Geekbench 6 benchmarks for selected CPU & GPU (fallback through sanity gate)
+  const cachedCpu = processor ? spec.chipBenchmarks?.cpu?.[processor.id] : undefined;
+  const cachedGpu = gpu ? spec.chipBenchmarks?.gpu?.[gpu.id] : undefined;
+
+  const extraWeightKg =
+    (processor?.weightDeltaKg ?? 0) +
+    (gpu?.weightDeltaKg ?? 0) +
+    (subModel.extraAxes ?? []).reduce((sum, ax) => {
+      const picked = ax.options.find((o) => o.id === selection.extraSelections?.[ax.id]);
+      return sum + (picked?.weightDeltaG ? picked.weightDeltaG / 1000 : 0);
+    }, 0);
+
+  const rawWeightKg =
+    subModel.weightKg !== null && subModel.weightKg !== undefined
+      ? Math.round((subModel.weightKg + extraWeightKg) * 100) / 100
+      : subModel.weightG
+      ? Math.round((subModel.weightG / 1000 + extraWeightKg) * 100) / 100
+      : null;
+
+  const activeBrightnessNits = panel?.brightnessNits ?? subModel.brightnessNits ?? null;
+  const activePanelType = panel?.panelType ?? subModel.panelType ?? "IPS";
+  const activeScreenInch = panel?.screenInch ?? subModel.screenInch ?? null;
+  const activeResolution = panel?.resolution ?? subModel.resolution ?? "";
+  const activeRefreshHz = panel?.refreshHz ?? subModel.refreshHz ?? 60;
+  const activeColorGamut = panel?.colorGamut ?? subModel.colorGamut ?? "sRGB 100%";
+
+  const sane = validateHardwareSanity({
+    domain: spec.domain,
+    cpuName: processor?.cpuName ?? subModel.fullName,
+    cpuCores: processor?.cpuCores,
+    gpuName: gpu?.gpuName ?? processor?.cpuName,
+    vramGb: gpu?.vramGb,
+    gb6Single: cachedCpu?.single ?? null,
+    gb6Multi: cachedCpu?.multi ?? null,
+    gb6Compute: cachedGpu?.compute ?? null,
+    batteryWh: subModel.batteryWh,
+    weightKg: rawWeightKg,
+    brightnessNits: activeBrightnessNits,
+    installedRamGb: selection.ramGb ?? subModel.ramOptionsGb[0] ?? 16,
+  });
+
+  const cpuSource = cachedCpu?.source || sane.cpuSource;
+  const computeSource = cachedGpu?.source || sane.computeSource;
+
+  // Start from existing slot values for non-PC metrics (camera/audio/monitor/wearable/gpu/cpu)
+  const slotValues = new Map<string, number>();
+  for (const h of spec.heroMetrics) {
+    if (h.quant.numericValue !== null) slotValues.set(h.slotKey, h.quant.numericValue);
+  }
+  for (const b of spec.quantBars) {
+    slotValues.set(b.slotKey, b.numericValue);
+  }
+
+  // Override with live selected chassis/chip/panel/RAM values
+  const isComputing =
+    family === "computing_portable" ||
+    family === "desktop" ||
+    family === "phone_tablet" ||
+    family === "console_umpc" ||
+    family === "gpu" ||
+    family === "cpu";
+
+  if (isComputing) {
+    slotValues.set("gb6_single", sane.gb6Single);
+    slotValues.set("gb6_multi", sane.gb6Multi);
+    slotValues.set("gb6_compute", sane.gb6Compute);
+  }
+  if (activeBrightnessNits !== null && activeBrightnessNits > 0) {
+    slotValues.set("brightness_nits", sane.brightnessNits || Math.round(activeBrightnessNits));
+  }
+  if (rawWeightKg !== null && rawWeightKg > 0) {
+    slotValues.set("weight_kg", sane.weightKg || rawWeightKg);
+    slotValues.set("weight_g", Math.round((sane.weightKg || rawWeightKg) * 1000));
+  } else if (subModel.weightG && subModel.weightG > 0) {
+    const wg = Math.round(subModel.weightG + extraWeightKg * 1000);
+    slotValues.set("weight_g", wg);
+  }
+  if (subModel.batteryWh && subModel.batteryWh > 0) {
+    slotValues.set("battery_wh", sane.batteryWh);
+  }
+  if (subModel.batteryMah && subModel.batteryMah > 0) {
+    slotValues.set("battery_mah", Math.round(subModel.batteryMah));
+  }
+  if (subModel.tdpW && subModel.tdpW > 0) {
+    slotValues.set("tdp_w", Math.round(subModel.tdpW));
+  }
+  if (gpu?.vramGb && gpu.vramGb > 0) {
+    slotValues.set("vram_gb", Math.round(gpu.vramGb));
+  }
+  if (activeRefreshHz && family === "monitor") {
+    slotValues.set("refresh_hz", Math.round(activeRefreshHz));
+  }
+  if (activeScreenInch && family === "monitor") {
+    slotValues.set("screen_inch", Number(activeScreenInch.toFixed(1)));
+  }
+
+  // 2) Rebuild Quant Bars (3 slots)
+  const quantBars: UniversalQuantBar[] = tmpl.barSlots.map((slot) => {
+    const num = slotValues.get(slot.slotKey) ?? slot.fallbackValue;
+    slotValues.set(slot.slotKey, num);
+    const source =
+      slot.slotKey === "gb6_single" || slot.slotKey === "gb6_multi"
+        ? cpuSource
+        : slot.slotKey === "gb6_compute"
+        ? computeSource
+        : slot.defaultSource;
+    const ceiling = Math.max(slot.ceiling, Math.round(num * 1.12));
+    return {
+      id: slot.slotKey,
+      slotKey: slot.slotKey,
+      label: slot.label,
+      displayValue: formatMetricDisplay(
+        num,
+        slot.unit,
+        slot.unit.length >= 2 && slot.unit !== "Hz" && slot.unit !== "GB" && slot.unit !== "MP"
+      ),
+      numericValue: num,
+      barValue: num,
+      unit: slot.unit,
+      ceiling,
+      higherIsBetter: slot.higherIsBetter,
+      source,
+      focus3d: slot.focus3d,
+    };
+  });
+
+  // 3) Rebuild Hero Metrics (4 slots)
+  const heroMetrics: UniversalHeroMetric[] = tmpl.heroSlots.map((slot) => {
+    const num = slotValues.get(slot.slotKey) ?? slot.fallbackValue;
+    slotValues.set(slot.slotKey, num);
+    return {
+      id: slot.slotKey,
+      slotKey: slot.slotKey,
+      label: slot.label,
+      displayValue: formatMetricDisplay(num, slot.unit, slot.spaceBeforeUnit),
+      subLabel:
+        slot.slotKey === "brightness_nits"
+          ? `${activePanelType} · ${Math.round(activeRefreshHz)}Hz`
+          : slot.defaultSubLabel,
+      quant: {
+        numericValue: num,
+        unit: slot.unit,
+        higherIsBetter: slot.higherIsBetter,
+        spaceBeforeUnit: slot.spaceBeforeUnit,
+        suffix: slot.suffix,
+      },
+      focus3d: slot.focus3d,
+    };
+  });
+
+  // 4) Rebuild Spec Groups for active chassis + chip + GPU + RAM + Storage + Panel
+  const specGroups: UniversalSpecGroup[] =
+    family === "computing_portable" || family === "desktop" || family === "phone_tablet" || family === "console_umpc"
+      ? tmpl.specGroups.map((gDef) => ({
+          id: gDef.id,
+          title: gDef.title,
+          rows: gDef.rows.map((rDef) => {
+            if (rDef.key === "processor") {
+              const cpuLabel = processor
+                ? processor.cpuCores
+                  ? `${processor.cpuName} (${Math.round(processor.cpuCores)}코어)`
+                  : processor.label
+                : spec.specGroups[0]?.rows[0]?.value ?? subModel.fullName;
+              return { key: rDef.key, label: rDef.label, value: cpuLabel };
+            }
+            if (rDef.key === "graphics") {
+              const gpuLabel = gpu
+                ? gpu.vramGb
+                  ? `${gpu.gpuName} (${Math.round(gpu.vramGb)}GB VRAM)`
+                  : gpu.label
+                : spec.specGroups[0]?.rows[1]?.value ?? `${spec.brand} 그래픽`;
+              return { key: rDef.key, label: rDef.label, value: gpuLabel };
+            }
+            if (rDef.key === "memory_storage") {
+              const ramGb = sane.installedRamGb;
+              const bwStr = processor?.ramBandwidthGbps ? ` · ${Math.round(processor.ramBandwidthGbps)}GB/s` : "";
+              const ramMax = Math.max(ramGb, subModel.maxRamGb ?? ramGb);
+              const ramExpandText = subModel.ramExpandable
+                ? `SODIMM ${subModel.ramSlotsCount || 2}슬롯 (최대 ${ramMax}GB 확장)`
+                : "온보드 고정 (증설 불가)";
+              const storageStr = formatStorageFull(selection.storageGb ?? subModel.storageOptionsGb[0] ?? 512);
+              return {
+                key: rDef.key,
+                label: rDef.label,
+                value: `${ramGb}GB ${subModel.ramStandard || "DDR5"}${bwStr} (${ramExpandText}) · ${storageStr}`,
+              };
+            }
+            if (rDef.key === "display_panel") {
+              const panelStr = [
+                activeScreenInch ? `${activeScreenInch}인치` : "",
+                activeResolution,
+                `${activePanelType} 패널`,
+                `${sane.brightnessNits || activeBrightnessNits || 400} nits`,
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              return { key: rDef.key, label: rDef.label, value: panelStr };
+            }
+            if (rDef.key === "display_refresh") {
+              return {
+                key: rDef.key,
+                label: rDef.label,
+                value: `${Math.round(activeRefreshHz)}Hz · ${activeColorGamut}`,
+              };
+            }
+            if (rDef.key === "charging_power") {
+              const val =
+                family === "computing_portable"
+                  ? `${sane.batteryWh}Wh 배터리 · ${subModel.chargerSpec || "USB-C PD 충전"}`
+                  : family === "phone_tablet"
+                  ? `${Math.round(subModel.batteryMah ?? 4600).toLocaleString("ko-KR")}mAh · ${subModel.chargerSpec || "고속 충전"}`
+                  : subModel.chargerSpec || `${Math.round(subModel.tdpW ?? 120)}W 정격 전력`;
+              return { key: rDef.key, label: rDef.label, value: val };
+            }
+            if (rDef.key === "ports_wireless") {
+              const extraNotes = (subModel.extraAxes ?? [])
+                .map((ax) => ax.options.find((o) => o.id === selection.extraSelections?.[ax.id])?.specNote)
+                .filter(Boolean);
+              const basePorts =
+                subModel.ports && subModel.ports.length > 0
+                  ? subModel.ports.slice(0, 6).join(" · ")
+                  : "USB-C / Thunderbolt · Wi-Fi · Bluetooth";
+              return {
+                key: rDef.key,
+                label: rDef.label,
+                value: [basePorts, ...extraNotes].filter(Boolean).join(" · "),
+              };
+            }
+            const origRow = spec.specGroups.flatMap((g) => g.rows).find((r) => r.key === rDef.key);
+            return { key: rDef.key, label: rDef.label, value: origRow?.value ?? "제조사 공식 출고 사양" };
+          }),
+        }))
+      : spec.specGroups;
+
+  // 5) Rebuild Deterministic Checkpoints (reacts live to IPS vs Mini-LED vs OLED & RAM & Wh!)
+  const checkPoints = compileDeterministicCheckpoints(
+    family,
+    {
+      panelType: activePanelType,
+      ramExpandable: subModel.ramExpandable,
+      ramStandard: subModel.ramStandard,
+      ramSlotsCount: subModel.ramSlotsCount,
+      maxRamGb: subModel.maxRamGb,
+      chargerSpec: subModel.chargerSpec,
+      ports: subModel.ports,
+      tdpW: subModel.tdpW,
+      batteryMah: subModel.batteryMah,
+      refreshHz: activeRefreshHz,
+      vramGb: gpu?.vramGb,
+    },
+    sane
+  );
+
+  // 6) Rebuild Synchronized 3D Coordinates (ZERO peers!)
+  const primaryCoords: [number, number, number] = [
+    slotValues.get(tmpl.primarySlotKeys[0]) ?? tmpl.primaryBounds[0][0],
+    slotValues.get(tmpl.primarySlotKeys[1]) ?? tmpl.primaryBounds[1][0],
+    slotValues.get(tmpl.primarySlotKeys[2]) ?? tmpl.primaryBounds[2][0],
+  ];
+  const secondaryCoords: [number, number, number] | undefined =
+    tmpl.secondaryAxes && tmpl.secondarySlotKeys && tmpl.secondaryBounds
+      ? [
+          slotValues.get(tmpl.secondarySlotKeys[0]) ?? tmpl.secondaryBounds[0][0],
+          slotValues.get(tmpl.secondarySlotKeys[1]) ?? tmpl.secondaryBounds[1][0],
+          slotValues.get(tmpl.secondarySlotKeys[2]) ?? tmpl.secondaryBounds[2][0],
+        ]
+      : undefined;
+
+  const space3d: UniversalSpace3D = {
+    primaryModeLabel: tmpl.primaryModeLabel,
+    primaryAxes: tmpl.primaryAxes,
+    primaryCoords,
+    primaryBounds: tmpl.primaryBounds,
+    secondaryModeLabel: tmpl.secondaryModeLabel,
+    secondaryAxes: tmpl.secondaryAxes,
+    secondaryCoords,
+    secondaryBounds: tmpl.secondaryBounds,
+    peers: [],
+  };
+
+  // Build crisp 1-line trim summary label for sticky header & KREAM preview
+  const extraParts = (subModel.extraAxes ?? [])
+    .map((ax) => ax.options.find((o) => o.id === selection.extraSelections?.[ax.id])?.label)
+    .filter(Boolean);
+  const trimSummaryLabel =
+    [
+      processor?.label,
+      gpu && gpu.label !== processor?.label ? gpu.label : null,
+      selection.ramGb ? `${selection.ramGb}GB` : null,
+      selection.storageGb ? formatStorageCompact(selection.storageGb) : null,
+      ...extraParts,
+    ]
+      .filter(Boolean)
+      .join(" · ") || subModel.label;
+
+  const compiledSpec: UniversalDeviceSpec = {
+    ...spec,
+    canonicalName: subModel.fullName || spec.canonicalName,
+    shortName: subModel.shortName || subModel.label || spec.shortName,
+    releaseYear: subModel.releaseYear || spec.releaseYear,
+    trims: [{ id: "selected", label: trimSummaryLabel }],
+    heroMetrics,
+    quantBars,
+    specGroups,
+    checkPoints,
+    space3d,
+  };
+
+  return {
+    spec: compiledSpec,
+    selection,
+    activeSubModel: subModel,
+    activeProcessor: processor,
+    activeGpu: gpu,
+    activePanel: panel,
+    trimSummaryLabel,
+    available,
+  };
+}
+
+/**
+ * Builds a single synthetic SubModelConfig when raw facts describe a single-SKU device without explicit `subModels`.
+ */
+function buildFallbackSubModelFromFacts(
+  facts: RawHardwareFacts,
+  sane: ReturnType<typeof validateHardwareSanity>
+): SubModelConfig {
+  const cpuName = cleanAtomicString(facts.trims?.[0]?.cpuName ?? facts.cpuName, `${facts.brand} 프로세서`);
+  const gpuName = cleanAtomicString(facts.trims?.[0]?.gpuName ?? facts.gpuName, `${facts.brand} 그래픽`);
+  const gpuId = slugifyTech(gpuName) || "gpu-1";
+  const procId = slugifyTech(cpuName) || "cpu-1";
+  const ramGb = sane.installedRamGb;
+  const storageGb = facts.trims?.[0]?.storageGb ?? facts.storageGb ?? 512;
+
+  const isComputing =
+    facts.domain === "mac" ||
+    facts.domain === "laptop" ||
+    facts.domain === "desktop" ||
+    facts.domain === "phone" ||
+    facts.domain === "tablet" ||
+    facts.domain === "umpc" ||
+    facts.domain === "console";
+
+  return {
+    id: slugifyTech(facts.shortName || facts.canonicalName || "default"),
+    label: facts.shortName || facts.canonicalName,
+    fullName: facts.canonicalName,
+    shortName: (facts.shortName || facts.canonicalName).slice(0, 32),
+    releaseYear: Math.round(facts.releaseYear ?? 2024),
+    screenInch: facts.screenInch,
+    resolution: facts.resolution,
+    panelType: normalizePanelType(facts.panelType),
+    refreshHz: facts.refreshHz,
+    colorGamut: facts.colorGamut,
+    brightnessNits: sane.brightnessNits || facts.brightnessNits,
+    batteryWh: sane.batteryWh || facts.batteryWh,
+    batteryMah: facts.batteryMah,
+    chargerSpec: facts.chargerSpec,
+    ports: facts.ports,
+    weightKg: sane.weightKg || facts.weightKg,
+    weightG: facts.weightG,
+    tdpW: facts.tdpW,
+    ramStandard: facts.ramStandard,
+    ramExpandable: facts.ramExpandable,
+    ramSlotsCount: facts.ramSlotsCount,
+    maxRamGb: facts.maxRamGb,
+    processors: isComputing
+      ? [
+          {
+            id: procId,
+            label: facts.cpuCores ? `${cpuName} (${Math.round(facts.cpuCores)}코어)` : cpuName,
+            cpuName,
+            cpuCores: facts.cpuCores,
+            gpuIds: [gpuId],
+            ramOptionsGb: [ramGb],
+          },
+        ]
+      : [],
+    gpus: isComputing
+      ? [
+          {
+            id: gpuId,
+            label: facts.vramGb ? `${gpuName} (${Math.round(facts.vramGb)}GB)` : gpuName,
+            gpuName,
+            vramGb: facts.vramGb,
+          },
+        ]
+      : [],
+    ramOptionsGb: isComputing ? [ramGb] : [],
+    storageOptionsGb: isComputing ? [Math.round(storageGb)] : [],
+  };
+}
+
+/**
+ * 100% Deterministic V4.0 Compiler:
+ * Takes atomic `RawHardwareFacts` (with optional `subModels[]`) + live Geekbench 6 scores/map
+ * and compiles a fully aligned, sanity-gated, zero-peer, zero-marketing `UniversalDeviceSpec` (`schemaTag: "v10"`).
  */
 export function compileUniversalSpec(
   facts: RawHardwareFacts,
@@ -643,7 +1606,54 @@ export function compileUniversalSpec(
     liveCompute: options.liveCompute,
   });
 
-  // Resolve numeric values per fixed slotKey
+  // Build universal subModels array (either from facts.subModels or synthesized single-SKU subModel)
+  const subModels: SubModelConfig[] =
+    facts.subModels && facts.subModels.length > 0
+      ? facts.subModels
+      : [buildFallbackSubModelFromFacts(facts, sane)];
+
+  // Populate pre-resolved Geekbench 6 map for EVERY processor & GPU option across ALL subModels!
+  const chipBenchmarks: ChipBenchmarksMap = {
+    cpu: { ...(options.chipBenchmarks?.cpu ?? {}) },
+    gpu: { ...(options.chipBenchmarks?.gpu ?? {}) },
+  };
+
+  for (const sm of subModels) {
+    for (const proc of sm.processors) {
+      if (!chipBenchmarks.cpu[proc.id]) {
+        const ps = validateHardwareSanity({
+          domain,
+          cpuName: proc.cpuName,
+          cpuCores: proc.cpuCores,
+          gb6Single: proc.cpuName === cpuName ? sane.gb6Single : null,
+          gb6Multi: proc.cpuName === cpuName ? sane.gb6Multi : null,
+          liveCpu: proc.cpuName === cpuName ? options.liveCpu : null,
+        });
+        chipBenchmarks.cpu[proc.id] = {
+          single: ps.gb6Single,
+          multi: ps.gb6Multi,
+          source: ps.cpuSource,
+        };
+      }
+    }
+    for (const g of sm.gpus) {
+      if (!chipBenchmarks.gpu[g.id]) {
+        const gs = validateHardwareSanity({
+          domain,
+          gpuName: g.gpuName,
+          vramGb: g.vramGb,
+          gb6Compute: g.gpuName === gpuName ? sane.gb6Compute : null,
+          liveCompute: g.gpuName === gpuName ? options.liveCompute : null,
+        });
+        chipBenchmarks.gpu[g.id] = {
+          compute: gs.gb6Compute,
+          source: gs.computeSource,
+        };
+      }
+    }
+  }
+
+  // Non-PC slot values (camera, audio, monitor, wearable, gpu, cpu)
   const slotValues = new Map<string, number>();
   slotValues.set("gb6_single", sane.gb6Single);
   slotValues.set("gb6_multi", sane.gb6Multi);
@@ -675,7 +1685,6 @@ export function compileUniversalSpec(
   if (facts.boostGhz && facts.boostGhz > 0) slotValues.set("boost_ghz", Number(facts.boostGhz.toFixed(2)));
   if (facts.l3CacheMb && facts.l3CacheMb > 0) slotValues.set("l3_cache_mb", Math.round(facts.l3CacheMb));
 
-  // 1) Compile Fixed Quant Bars (3 slots — 100% Geekbench 6 unified for computing!)
   const quantBars: UniversalQuantBar[] = tmpl.barSlots.map((slot) => {
     const num = slotValues.get(slot.slotKey) ?? slot.fallbackValue;
     slotValues.set(slot.slotKey, num);
@@ -685,7 +1694,6 @@ export function compileUniversalSpec(
         : slot.slotKey === "gb6_compute"
         ? sane.computeSource
         : slot.defaultSource;
-
     const ceiling = Math.max(slot.ceiling, Math.round(num * 1.12));
     return {
       id: slot.slotKey,
@@ -706,7 +1714,6 @@ export function compileUniversalSpec(
     };
   });
 
-  // 2) Compile Fixed Hero Metrics (4 slots)
   const heroMetrics: UniversalHeroMetric[] = tmpl.heroSlots.map((slot) => {
     const num = slotValues.get(slot.slotKey) ?? slot.fallbackValue;
     slotValues.set(slot.slotKey, num);
@@ -727,16 +1734,14 @@ export function compileUniversalSpec(
     };
   });
 
-  // 3) Compile Fixed Spec Groups (100% deterministic row labels & clean formatting — ZERO "Up to", ZERO blanks!)
   const panelType = normalizePanelType(facts.panelType);
   const ramMax = Math.max(sane.installedRamGb, facts.maxRamGb ?? sane.installedRamGb);
   const ramExpandText = facts.ramExpandable
     ? `SODIMM ${facts.ramSlotsCount || 2}슬롯 (최대 ${ramMax}GB 확장)`
     : "온보드 고정 (증설 불가)";
-  const memoryStorageStr = `${sane.installedRamGb}GB ${facts.ramStandard || "DDR5"} (${ramExpandText}) · ${formatStorage(
+  const memoryStorageStr = `${sane.installedRamGb}GB ${facts.ramStandard || "DDR5"} (${ramExpandText}) · ${formatStorageFull(
     primaryTrim?.storageGb ?? facts.storageGb
   )}`;
-
   const displayPanelStr = [
     facts.screenInch ? `${facts.screenInch}인치` : "",
     facts.resolution || "",
@@ -745,14 +1750,12 @@ export function compileUniversalSpec(
   ]
     .filter(Boolean)
     .join(" · ");
-
   const displayRefreshStr = [
     facts.refreshHz ? `${Math.round(facts.refreshHz)}Hz` : "60Hz",
     facts.colorGamut || "sRGB 100%",
   ]
     .filter(Boolean)
     .join(" · ");
-
   const gpuDisplayStr = vramGb ? `${gpuName} (${Math.round(vramGb)}GB VRAM)` : gpuName;
   const cpuDisplayStr = cpuCores ? `${cpuName} (${Math.round(cpuCores)}코어)` : cpuName;
   const chargerDisplayStr =
@@ -761,7 +1764,6 @@ export function compileUniversalSpec(
       : family === "phone_tablet"
       ? `${Math.round(facts.batteryMah ?? 4600).toLocaleString("ko-KR")}mAh · ${facts.chargerSpec || "고속 충전"}`
       : facts.chargerSpec || `${Math.round(facts.tdpW ?? 120)}W 정격 전력`;
-
   const portsDisplayStr =
     facts.ports && facts.ports.length > 0
       ? facts.ports.slice(0, 6).join(" · ")
@@ -802,8 +1804,6 @@ export function compileUniversalSpec(
       if (key === "charging_power") return `정격 TDP ${Math.round(facts.tdpW ?? 120)}W`;
       return gpuName || "내장 그래픽 / PCIe 5.0";
     }
-
-    // computing_portable, desktop, phone_tablet, console_umpc, wearable
     if (key === "processor") return cpuDisplayStr;
     if (key === "graphics") return gpuDisplayStr;
     if (key === "memory_storage") return memoryStorageStr;
@@ -824,7 +1824,6 @@ export function compileUniversalSpec(
     })),
   }));
 
-  // 4) Trims (concrete installed RAM & storage, ZERO "Up to"!)
   const trims: UniversalTrimOption[] =
     facts.trims && facts.trims.length > 0
       ? facts.trims.map((t, idx) => ({
@@ -839,15 +1838,13 @@ export function compileUniversalSpec(
             id: "standard",
             label:
               family === "computing_portable" || family === "desktop" || family === "phone_tablet"
-                ? `${cpuName} · ${sane.installedRamGb}GB · ${formatStorage(facts.storageGb)}`
+                ? `${cpuName} · ${sane.installedRamGb}GB · ${formatStorageCompact(facts.storageGb)}`
                 : "표준 출고 구성",
           },
         ];
 
-  // 5) 100% Deterministic Checkpoints
   const checkPoints = compileDeterministicCheckpoints(family, facts, sane);
 
-  // 6) Synchronized Pure 3D Coordinates (ZERO peers!)
   const primaryCoords: [number, number, number] = [
     slotValues.get(tmpl.primarySlotKeys[0]) ?? tmpl.primaryBounds[0][0],
     slotValues.get(tmpl.primarySlotKeys[1]) ?? tmpl.primaryBounds[1][0],
@@ -875,12 +1872,7 @@ export function compileUniversalSpec(
   };
 
   const sources = Array.from(
-    new Set([
-      ...(facts.sources ?? []),
-      sane.cpuSource,
-      sane.computeSource,
-      "제조사 공식 제원",
-    ])
+    new Set([...(facts.sources ?? []), sane.cpuSource, sane.computeSource, "제조사 공식 제원"])
   ).slice(0, 5);
 
   const releaseYear =
@@ -888,8 +1880,24 @@ export function compileUniversalSpec(
       ? Math.round(facts.releaseYear)
       : 2024;
 
-  return {
+  const defaultSubModel =
+    subModels.find((s) => s.id === facts.defaultSubModelId) ?? subModels[0];
+  const defaultProc = defaultSubModel?.processors[0];
+  const defaultGpu =
+    defaultSubModel?.gpus.find((g) => defaultProc?.gpuIds.includes(g.id)) ??
+    defaultSubModel?.gpus[0];
+  const defaultSelection: ParametricSelection = {
+    subModelId: defaultSubModel.id,
+    processorId: defaultProc?.id,
+    gpuId: defaultGpu?.id,
+    ramGb: defaultProc?.ramOptionsGb[0] ?? defaultSubModel.ramOptionsGb[0],
+    storageGb: defaultProc?.storageOptionsGb?.[0] ?? defaultSubModel.storageOptionsGb[0],
+    panelId: defaultSubModel.panelOptions?.[0]?.id,
+  };
+
+  const baseSpec: UniversalDeviceSpec = {
     schemaVersion: 3,
+    schemaTag: SPEC_SCHEMA_VERSION,
     slug: facts.slug || slugifyTech(facts.canonicalName),
     canonicalName: facts.canonicalName,
     shortName: facts.shortName || facts.canonicalName.slice(0, 32),
@@ -901,6 +1909,9 @@ export function compileUniversalSpec(
     aliases: facts.aliases ?? [],
     relatedModels: facts.relatedModels ?? [],
     trims,
+    subModels,
+    defaultSelection,
+    chipBenchmarks,
     heroMetrics,
     quantBars,
     specGroups,
@@ -908,4 +1919,19 @@ export function compileUniversalSpec(
     space3d,
     sources,
   };
+
+  // Run `compileSelection` once on the default selection so top-level fields stay 100% synced with `subModels[0]`
+  if (facts.subModels && facts.subModels.length > 0) {
+    const initial = compileSelection(baseSpec, defaultSelection);
+    return {
+      ...initial.spec,
+      canonicalName: facts.canonicalName,
+      shortName: facts.shortName || initial.spec.shortName,
+      subModels,
+      defaultSelection: initial.selection,
+      chipBenchmarks,
+    };
+  }
+
+  return baseSpec;
 }

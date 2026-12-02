@@ -1818,8 +1818,22 @@ export function normalizeUniversalSpec(raw: unknown): UniversalDeviceSpec | null
     : [];
   if (sources.length === 0) sources.push("제조사 공식 제원", "공인 실측 DB");
 
+  const schemaTag = typeof obj.schemaTag === "string" ? obj.schemaTag : undefined;
+  const subModels = Array.isArray(obj.subModels)
+    ? (obj.subModels as UniversalDeviceSpec["subModels"])
+    : undefined;
+  const defaultSelection =
+    obj.defaultSelection && typeof obj.defaultSelection === "object"
+      ? (obj.defaultSelection as UniversalDeviceSpec["defaultSelection"])
+      : undefined;
+  const chipBenchmarks =
+    obj.chipBenchmarks && typeof obj.chipBenchmarks === "object"
+      ? (obj.chipBenchmarks as UniversalDeviceSpec["chipBenchmarks"])
+      : undefined;
+
   return {
     schemaVersion: 3,
+    schemaTag,
     slug,
     canonicalName,
     shortName,
@@ -1831,6 +1845,9 @@ export function normalizeUniversalSpec(raw: unknown): UniversalDeviceSpec | null
     aliases,
     relatedModels,
     trims,
+    subModels,
+    defaultSelection,
+    chipBenchmarks,
     heroMetrics,
     quantBars,
     specGroups,

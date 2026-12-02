@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
+import { hasLegacyContamination } from "@/lib/compiler";
 import { resolveDeviceQuery } from "@/lib/resolver";
+import { SPEC_SCHEMA_VERSION } from "@/lib/types";
 import { buildUniversalDanawaUrl, buildUniversalKreamUrl } from "@/lib/universal";
 
 const PUBLIC_HEADERS: Record<string, string> = {
@@ -39,6 +41,8 @@ export async function GET(request: Request) {
   const q = (url.searchParams.get("q") ?? url.searchParams.get("a") ?? "").trim();
   const b = (url.searchParams.get("b") ?? "").trim();
   const forceRefresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
+  const sv = url.searchParams.get("sv") ?? "";
+  const isCurrentSchemaReq = sv === SPEC_SCHEMA_VERSION;
 
   if (!q) {
     return NextResponse.json(
@@ -47,8 +51,16 @@ export async function GET(request: Request) {
     );
   }
 
+  const resolveFreshIfPolluted = async (queryStr: string) => {
+    const first = await resolveDeviceQuery(queryStr, { forceRefresh });
+    if (first.status === "found" && hasLegacyContamination(first.universal) && !forceRefresh) {
+      return resolveDeviceQuery(queryStr, { forceRefresh: true });
+    }
+    return first;
+  };
+
   if (!b) {
-    const res = await resolveDeviceQuery(q, { forceRefresh });
+    const res = await resolveFreshIfPolluted(q);
     if (res.status === "not_found") {
       return NextResponse.json(
         { mode: "single", status: "not_found", query: res.query, reason: res.reason, suggestions: res.suggestions },
@@ -59,16 +71,17 @@ export async function GET(request: Request) {
     return NextResponse.json(
       {
         mode: "single",
+        schemaVersion: SPEC_SCHEMA_VERSION,
         ...buildFoundPayload(res),
       },
-      { status: 200, headers: forceRefresh || isUnverified ? NO_STORE_HEADERS : PUBLIC_HEADERS }
+      {
+        status: 200,
+        headers: forceRefresh || isUnverified || !isCurrentSchemaReq ? NO_STORE_HEADERS : PUBLIC_HEADERS,
+      }
     );
   }
 
-  const [resA, resB] = await Promise.all([
-    resolveDeviceQuery(q, { forceRefresh }),
-    resolveDeviceQuery(b, { forceRefresh }),
-  ]);
+  const [resA, resB] = await Promise.all([resolveFreshIfPolluted(q), resolveFreshIfPolluted(b)]);
   const anyMissing = resA.status === "not_found" || resB.status === "not_found";
   const anyUnverified =
     (resA.status === "found" && Boolean(resA.unverifiedFallback)) ||
@@ -77,10 +90,14 @@ export async function GET(request: Request) {
   return NextResponse.json(
     {
       mode: "compare",
+      schemaVersion: SPEC_SCHEMA_VERSION,
       status: anyMissing ? "partial_or_not_found" : "found",
       a: resA.status === "found" ? buildFoundPayload(resA) : resA,
       b: resB.status === "found" ? buildFoundPayload(resB) : resB,
     },
-    { status: 200, headers: anyMissing || forceRefresh || anyUnverified ? NO_STORE_HEADERS : PUBLIC_HEADERS }
+    {
+      status: 200,
+      headers: anyMissing || forceRefresh || anyUnverified || !isCurrentSchemaReq ? NO_STORE_HEADERS : PUBLIC_HEADERS,
+    }
   );
 }

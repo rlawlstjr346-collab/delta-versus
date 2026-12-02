@@ -6,8 +6,15 @@ import {
   HOME_EXAMPLE_QUERIES,
   inspectQueryIdentity,
 } from "@/lib/catalog";
+import {
+  compileSelection,
+  formatStorageCompact,
+  hasLegacyContamination,
+  type CompiledSelectionView,
+} from "@/lib/compiler";
 import { compareNumericMetric, type NumericDiffResult } from "@/lib/diff";
 import type {
+  ParametricSelection,
   QuantMeta,
   ResolveResult,
   SuggestItem,
@@ -16,11 +23,11 @@ import type {
   UniversalQuantBar,
   UniversalSpecGroup,
 } from "@/lib/types";
+import { SPEC_SCHEMA_VERSION } from "@/lib/types";
 import {
   buildUniversalDanawaUrl,
   buildUniversalKreamUrl,
   inferMetricFocus3D,
-  resolveActiveUniversalView,
 } from "@/lib/universal";
 import { SpecStage3D, type StageFocusSpec } from "./SpecStage3D";
 
@@ -286,6 +293,235 @@ function DeviceAutocompleteInput({
   );
 }
 
+interface ParametricConfiguratorProps {
+  compiled: CompiledSelectionView;
+  side: "a" | "b";
+  compact?: boolean;
+  onChange: (next: ParametricSelection) => void;
+}
+
+function SelectChevronSvg() {
+  return (
+    <svg className="ac-select-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+      <path
+        d="M2.5 4.25L6 7.75L9.5 4.25"
+        stroke="currentColor"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+function ParametricConfigurator({ compiled, side, compact = false, onChange }: ParametricConfiguratorProps) {
+  const { selection, available } = compiled;
+  const hasSubModels = available.subModels.length >= 2;
+  const hasProcs = available.processors.length >= 1;
+  const hasGpus = available.gpus.length >= 1;
+  const hasRams = available.ramOptionsGb.length >= 1;
+  const hasStorages = available.storageOptionsGb.length >= 1;
+  const hasPanels = available.panelOptions.length >= 2;
+  const hasExtras = available.extraAxes.length >= 1;
+
+  const hasAnyMatrix = hasProcs || hasGpus || hasRams || hasStorages || hasPanels || hasExtras;
+  if (!hasSubModels && !hasAnyMatrix) return null;
+
+  const update = (patch: Partial<ParametricSelection>) => {
+    onChange({ ...selection, ...patch });
+  };
+
+  return (
+    <div
+      className={`ac-config-panel ${compact ? "is-compact" : ""}`}
+      data-testid={`config-panel-${side}`}
+    >
+      {/* Tier 1: Physical Submodel Segmented Switcher */}
+      {hasSubModels && (
+        <div
+          className="ac-submodel-seg"
+          role="tablist"
+          aria-label="세부 모델 폼팩터 선택"
+          data-testid={`submodel-bar-${side}`}
+        >
+          {available.subModels.map((sm) => {
+            const active = sm.id === selection.subModelId;
+            return (
+              <button
+                key={sm.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={`ac-submodel-btn ${active ? "is-active" : ""}`}
+                onClick={() =>
+                  onChange({
+                    subModelId: sm.id,
+                    processorId: undefined,
+                    gpuId: undefined,
+                    ramGb: selection.ramGb,
+                    storageGb: selection.storageGb,
+                    panelId: undefined,
+                  })
+                }
+                data-testid={`submodel-tab-${side}-${sm.id}`}
+              >
+                {sm.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Tier 2: Multi-Dimensional Inline Spec Selectors */}
+      {hasAnyMatrix && (
+        <div className={`ac-config-grid ${compact ? "is-compact" : ""}`} data-testid={`config-grid-${side}`}>
+          {hasProcs && (
+            <label className="ac-config-item">
+              <span className="ac-config-label">칩셋</span>
+              <span className="ac-config-select-box">
+                <select
+                  className="ac-select ac-config-select tabular"
+                  value={selection.processorId ?? ""}
+                  onChange={(e) =>
+                    update({
+                      processorId: e.target.value,
+                      gpuId: undefined,
+                    })
+                  }
+                  disabled={available.processors.length <= 1}
+                  data-testid={`cfg-processor-${side}`}
+                >
+                  {available.processors.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                    </option>
+                  ))}
+                </select>
+                <SelectChevronSvg />
+              </span>
+            </label>
+          )}
+
+          {hasGpus && (
+            <label className="ac-config-item">
+              <span className="ac-config-label">그래픽</span>
+              <span className="ac-config-select-box">
+                <select
+                  className="ac-select ac-config-select tabular"
+                  value={selection.gpuId ?? ""}
+                  onChange={(e) => update({ gpuId: e.target.value })}
+                  disabled={available.gpus.length <= 1}
+                  data-testid={`cfg-gpu-${side}`}
+                >
+                  {available.gpus.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.label}
+                    </option>
+                  ))}
+                </select>
+                <SelectChevronSvg />
+              </span>
+            </label>
+          )}
+
+          {hasRams && (
+            <label className="ac-config-item">
+              <span className="ac-config-label">메모리</span>
+              <span className="ac-config-select-box">
+                <select
+                  className="ac-select ac-config-select tabular"
+                  value={selection.ramGb ?? ""}
+                  onChange={(e) => update({ ramGb: Number(e.target.value) })}
+                  disabled={available.ramOptionsGb.length <= 1}
+                  data-testid={`cfg-ram-${side}`}
+                >
+                  {available.ramOptionsGb.map((gb) => (
+                    <option key={gb} value={gb}>
+                      {gb}GB
+                    </option>
+                  ))}
+                </select>
+                <SelectChevronSvg />
+              </span>
+            </label>
+          )}
+
+          {hasStorages && (
+            <label className="ac-config-item">
+              <span className="ac-config-label">저장공간</span>
+              <span className="ac-config-select-box">
+                <select
+                  className="ac-select ac-config-select tabular"
+                  value={selection.storageGb ?? ""}
+                  onChange={(e) => update({ storageGb: Number(e.target.value) })}
+                  disabled={available.storageOptionsGb.length <= 1}
+                  data-testid={`cfg-storage-${side}`}
+                >
+                  {available.storageOptionsGb.map((gb) => (
+                    <option key={gb} value={gb}>
+                      {formatStorageCompact(gb)}
+                    </option>
+                  ))}
+                </select>
+                <SelectChevronSvg />
+              </span>
+            </label>
+          )}
+
+          {hasPanels && (
+            <label className="ac-config-item">
+              <span className="ac-config-label">패널</span>
+              <span className="ac-config-select-box">
+                <select
+                  className="ac-select ac-config-select tabular"
+                  value={selection.panelId ?? ""}
+                  onChange={(e) => update({ panelId: e.target.value })}
+                  data-testid={`cfg-panel-${side}`}
+                >
+                  {available.panelOptions.map((pn) => (
+                    <option key={pn.id} value={pn.id}>
+                      {pn.label}
+                    </option>
+                  ))}
+                </select>
+                <SelectChevronSvg />
+              </span>
+            </label>
+          )}
+
+          {available.extraAxes.map((ax) => (
+            <label key={ax.id} className="ac-config-item">
+              <span className="ac-config-label">{ax.label}</span>
+              <span className="ac-config-select-box">
+                <select
+                  className="ac-select ac-config-select tabular"
+                  value={selection.extraSelections?.[ax.id] ?? ax.options[0]?.id ?? ""}
+                  onChange={(e) =>
+                    update({
+                      extraSelections: {
+                        ...(selection.extraSelections ?? {}),
+                        [ax.id]: e.target.value,
+                      },
+                    })
+                  }
+                  data-testid={`cfg-extra-${side}-${ax.id}`}
+                >
+                  {ax.options.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <SelectChevronSvg />
+              </span>
+            </label>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) {
   const [embedMode, setEmbedMode] = useState(initialEmbed);
   const [viewMode, setViewMode] = useState<"home" | "sheet">(initialEmbed ? "sheet" : "home");
@@ -307,6 +543,8 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
   const [queryB, setQueryB] = useState<string>("");
   const [trimIdA, setTrimIdA] = useState<string>("");
   const [trimIdB, setTrimIdB] = useState<string>("");
+  const [selectionA, setSelectionA] = useState<ParametricSelection | null>(null);
+  const [selectionB, setSelectionB] = useState<ParametricSelection | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingMode, setLoadingMode] = useState<"solo" | "compare">("solo");
   const [loadingStep, setLoadingStep] = useState<0 | 1 | 2>(0);
@@ -373,6 +611,8 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
     setQueryB("");
     setTrimIdA("");
     setTrimIdB("");
+    setSelectionA(null);
+    setSelectionB(null);
     setShowComparePicker(false);
     setEditingSlot(null);
     setKreamPreview(false);
@@ -395,13 +635,29 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
         };
       }
 
-      const qs = `q=${encodeURIComponent(clean)}${forceRefresh ? "&refresh=1" : ""}`;
-      const res = await fetch(`/api/v1/spec?${qs}`, {
-        method: "GET",
-        cache: forceRefresh ? "no-store" : "default",
-        headers: { Accept: "application/json" },
-      });
-      if (!res.ok) {
+      const fetchSpecOnce = async (bypass: boolean) => {
+        const qs = `q=${encodeURIComponent(clean)}&sv=${SPEC_SCHEMA_VERSION}${bypass ? "&refresh=1" : ""}`;
+        const res = await fetch(`/api/v1/spec?${qs}`, {
+          method: "GET",
+          cache: bypass ? "no-store" : "default",
+          headers: { Accept: "application/json" },
+        });
+        if (!res.ok) return null;
+        return (await res.json()) as {
+          status?: string;
+          source?: "catalog" | "d1" | "gemini" | "workers-ai";
+          unverifiedFallback?: boolean;
+          device?: ResolveResult extends { status: "found" } ? ResolveResult["device"] : never;
+          universal?: UniversalDeviceSpec;
+          pinnedTrimId?: string;
+          query?: string;
+          reason?: string;
+          suggestions?: ReturnType<typeof buildCatalogSuggestions>;
+        };
+      };
+
+      let json = await fetchSpecOnce(forceRefresh);
+      if (!json) {
         return {
           status: "not_found",
           query: clean,
@@ -409,21 +665,18 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
           suggestions: buildCatalogSuggestions(clean),
         };
       }
-      const json = (await res.json()) as {
-        status?: string;
-        source?: "catalog" | "d1" | "gemini" | "workers-ai";
-        device?: ResolveResult extends { status: "found" } ? ResolveResult["device"] : never;
-        universal?: UniversalDeviceSpec;
-        pinnedTrimId?: string;
-        query?: string;
-        reason?: string;
-        suggestions?: ReturnType<typeof buildCatalogSuggestions>;
-      };
+
+      // If any legacy pre-V10 contamination sneaks past an edge proxy, force a fresh V10 resolve once
+      if (!forceRefresh && json.status === "found" && hasLegacyContamination(json.universal)) {
+        const retried = await fetchSpecOnce(true);
+        if (retried) json = retried;
+      }
 
       if (json.status === "found" && json.universal && json.device) {
         return {
           status: "found",
           source: json.source ?? "gemini",
+          unverifiedFallback: Boolean(json.unverifiedFallback),
           device: json.device,
           universal: json.universal,
           pinnedTrimId: json.pinnedTrimId ?? json.universal.trims[0]?.id ?? "standard",
@@ -481,12 +734,21 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
         setStateA(resA);
         if (resA.status === "found") {
           setTrimIdA(resA.pinnedTrimId);
+          setSelectionA(
+            resA.universal.defaultSelection ??
+              (resA.universal.subModels?.[0] ? { subModelId: resA.universal.subModels[0].id } : null)
+          );
         }
         setStateB(resB);
         if (resB && resB.status === "found") {
           setTrimIdB(resB.pinnedTrimId);
+          setSelectionB(
+            resB.universal.defaultSelection ??
+              (resB.universal.subModels?.[0] ? { subModelId: resB.universal.subModels[0].id } : null)
+          );
         } else if (!resB) {
           setTrimIdB("");
+          setSelectionB(null);
         }
       } finally {
         setLoading(false);
@@ -525,16 +787,52 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialEmbed]);
 
-  const universalA = stateA && stateA.status === "found" ? stateA.universal : null;
-  const universalB = stateB && stateB.status === "found" ? stateB.universal : null;
+  const rawUniversalA = stateA && stateA.status === "found" ? stateA.universal : null;
+  const rawUniversalB = stateB && stateB.status === "found" ? stateB.universal : null;
+
+  const compiledA = useMemo(
+    () => (rawUniversalA ? compileSelection(rawUniversalA, selectionA) : null),
+    [rawUniversalA, selectionA]
+  );
+  const compiledB = useMemo(
+    () => (rawUniversalB ? compileSelection(rawUniversalB, selectionB) : null),
+    [rawUniversalB, selectionB]
+  );
+
+  const universalA = compiledA?.spec ?? rawUniversalA;
+  const universalB = compiledB?.spec ?? rawUniversalB;
 
   const viewA = useMemo(
-    () => (universalA ? resolveActiveUniversalView(universalA, trimIdA) : null),
-    [universalA, trimIdA]
+    () =>
+      universalA
+        ? {
+            trim: {
+              id: universalA.trims[0]?.id ?? trimIdA ?? "selected",
+              label: compiledA?.trimSummaryLabel ?? universalA.trims[0]?.label ?? "기본 구성",
+            },
+            heroMetrics: universalA.heroMetrics,
+            quantBars: universalA.quantBars,
+            specGroups: universalA.specGroups,
+            space3d: universalA.space3d,
+          }
+        : null,
+    [universalA, compiledA, trimIdA]
   );
   const viewB = useMemo(
-    () => (universalB ? resolveActiveUniversalView(universalB, trimIdB) : null),
-    [universalB, trimIdB]
+    () =>
+      universalB
+        ? {
+            trim: {
+              id: universalB.trims[0]?.id ?? trimIdB ?? "selected",
+              label: compiledB?.trimSummaryLabel ?? universalB.trims[0]?.label ?? "기본 구성",
+            },
+            heroMetrics: universalB.heroMetrics,
+            quantBars: universalB.quantBars,
+            specGroups: universalB.specGroups,
+            space3d: universalB.space3d,
+          }
+        : null,
+    [universalB, compiledB, trimIdB]
   );
 
   const isCompare = Boolean(universalA && universalB && viewA && viewB);
@@ -958,25 +1256,6 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                   </div>
 
                   <div className="ac-solo-controls">
-                    <div className="ac-select-wrap is-compact-head">
-                      <select
-                        className="ac-select tabular"
-                        aria-label={`${universalA.canonicalName} 사양 선택`}
-                        value={viewA.trim.id}
-                        onChange={(e) => setTrimIdA(e.target.value)}
-                        data-testid="select-trim-a"
-                      >
-                        {universalA.trims.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.label}
-                          </option>
-                        ))}
-                      </select>
-                      <svg className="ac-select-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                        <path d="M2.5 4.25L6 7.75L9.5 4.25" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                      </svg>
-                    </div>
-
                     <button
                       type="button"
                       className={`ac-add-compare-btn ${showComparePicker ? "is-open" : ""}`}
@@ -987,6 +1266,15 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                     </button>
                   </div>
                 </div>
+
+                {/* V4.0 2-Tier Parametric Submodel + Option Matrix Configurator */}
+                {compiledA && (
+                  <ParametricConfigurator
+                    compiled={compiledA}
+                    side="a"
+                    onChange={(next) => setSelectionA(next)}
+                  />
+                )}
 
                 {showComparePicker && (
                   <div className="ac-compare-picker" data-testid="compare-picker-panel">
@@ -1084,24 +1372,31 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                       </h1>
                     )}
 
-                    <div className="ac-select-wrap">
-                      <select
-                        className="ac-select tabular"
-                        aria-label={`${universalA.canonicalName} 사양 선택`}
-                        value={viewA.trim.id}
-                        onChange={(e) => setTrimIdA(e.target.value)}
-                        data-testid="select-trim-a"
-                      >
-                        {universalA.trims.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.label}
-                          </option>
-                        ))}
-                      </select>
-                      <svg className="ac-select-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                        <path d="M2.5 4.25L6 7.75L9.5 4.25" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                      </svg>
-                    </div>
+                    {compiledA ? (
+                      <ParametricConfigurator
+                        compiled={compiledA}
+                        side="a"
+                        compact
+                        onChange={(next) => setSelectionA(next)}
+                      />
+                    ) : (
+                      <div className="ac-select-wrap">
+                        <select
+                          className="ac-select tabular"
+                          aria-label={`${universalA.canonicalName} 사양 선택`}
+                          value={viewA.trim.id}
+                          onChange={(e) => setTrimIdA(e.target.value)}
+                          data-testid="select-trim-a"
+                        >
+                          {universalA.trims.map((t) => (
+                            <option key={t.id} value={t.id}>
+                              {t.label}
+                            </option>
+                          ))}
+                        </select>
+                        <SelectChevronSvg />
+                      </div>
+                    )}
                   </div>
 
                   {/* Column B */}
@@ -1156,24 +1451,31 @@ export function RefurbWorkbench({ initialEmbed = false }: RefurbWorkbenchProps) 
                         </h2>
                       )}
 
-                      <div className="ac-select-wrap">
-                        <select
-                          className="ac-select tabular"
-                          aria-label={`${universalB.canonicalName} 사양 선택`}
-                          value={viewB.trim.id}
-                          onChange={(e) => setTrimIdB(e.target.value)}
-                          data-testid="select-trim-b"
-                        >
-                          {universalB.trims.map((t) => (
-                            <option key={t.id} value={t.id}>
-                              {t.label}
-                            </option>
-                          ))}
-                        </select>
-                        <svg className="ac-select-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-                          <path d="M2.5 4.25L6 7.75L9.5 4.25" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
-                        </svg>
-                      </div>
+                      {compiledB ? (
+                        <ParametricConfigurator
+                          compiled={compiledB}
+                          side="b"
+                          compact
+                          onChange={(next) => setSelectionB(next)}
+                        />
+                      ) : (
+                        <div className="ac-select-wrap">
+                          <select
+                            className="ac-select tabular"
+                            aria-label={`${universalB.canonicalName} 사양 선택`}
+                            value={viewB.trim.id}
+                            onChange={(e) => setTrimIdB(e.target.value)}
+                            data-testid="select-trim-b"
+                          >
+                            {universalB.trims.map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.label}
+                              </option>
+                            ))}
+                          </select>
+                          <SelectChevronSvg />
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

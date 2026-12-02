@@ -894,6 +894,104 @@ a {
 }
 
 /* ============================================================================
+   4b. V4.0 PARAMETRIC 2-TIER CONFIGURATOR (SUBMODEL BAR + INLINE OPTION MATRIX)
+   ============================================================================ */
+.ac-config-panel {
+  margin-top: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ac-config-panel.is-compact {
+  margin-top: 6px;
+  gap: 8px;
+}
+
+.ac-submodel-seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 12px;
+  background: var(--surface-gallery);
+  width: fit-content;
+  max-width: 100%;
+}
+
+.ac-submodel-btn {
+  border: 0;
+  background: transparent;
+  padding: 6px 12px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+  transition: background-color 180ms var(--ease-ui), color 180ms var(--ease-ui), box-shadow 180ms var(--ease-ui);
+}
+
+.ac-submodel-btn:hover {
+  color: var(--ink-primary);
+}
+
+.ac-submodel-btn.is-active {
+  background: #ffffff;
+  color: var(--ink-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.ac-config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px 10px;
+  width: 100%;
+}
+
+.ac-config-grid.is-compact {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 8px;
+}
+
+.ac-config-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ac-config-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink-secondary);
+  padding-left: 2px;
+}
+
+.ac-config-select-box {
+  position: relative;
+  display: block;
+  width: 100%;
+}
+
+.ac-select.ac-config-select {
+  height: 36px;
+  font-size: 13px;
+  padding: 0 28px 0 10px;
+  text-overflow: ellipsis;
+}
+
+.ac-select.ac-config-select:disabled {
+  background: var(--surface-gallery);
+  border-color: var(--rule-soft);
+  color: var(--ink-secondary);
+  cursor: default;
+  opacity: 0.9;
+}
+
+/* ============================================================================
    5. INLINE 3D STAGE — APPLE #F5F5F7 GALLERY SURFACE (ONE-GLANCE COMPACT)
    ============================================================================ */
 .ac-stage-band {
@@ -2216,6 +2314,20 @@ a {
   .ac-select {
     font-size: 13px;
     padding: 0 28px 0 10px;
+  }
+
+  .ac-config-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 8px;
+  }
+
+  .ac-config-grid.is-compact {
+    grid-template-columns: 1fr;
+  }
+
+  .ac-submodel-btn {
+    padding: 5px 9px;
+    font-size: 11.5px;
   }
 
   .ac-sticky-title {
