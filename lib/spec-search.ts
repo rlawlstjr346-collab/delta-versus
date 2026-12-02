@@ -1,0 +1,787 @@
+// 실시간 공식 스펙 검색 파이프라인 (쿼터 절약형 2단 파싱)
+//   1) D1 캐시(clean_v1:)
+//   2) 무료 공개 근거(한/영 Wikipedia · Wikidata · DuckDuckGo 스니펫) 수집 → 근거가 충분하면 일반 Gemini JSON 파싱(googleSearch 미사용)
+//      → 결과의 모델명·칩명이 근거 본문에 실제로 있는지 교차검증
+//   3) 근거 부족·검증 실패 시에만 Gemini Google Search 그라운딩으로 승격
+//   4) Gemini 전면 장애 시 같은 공개 근거 + Workers AI 임시 백업 (D1 저장 안 함)
+//   모든 Gemini 호출은 /v1beta/models 로 확인된 모델만 쓰고, 키가 여러 개면 429 즉시 다음 키로 넘긴다.
+//   + Geekbench 6 공개 데이터로 실측 점수 결합.
+// 오류(네트워크·쿼터·파싱)는 error 로, 그라운딩 검색이 '없음'이라고 답한 경우에만 not_found 로 돌려준다.
+import { lookupCompute, lookupCpu } from "./geekbench";
+import { isSafeHttpUrl, normalizeDevice, type Device, type SourceLink } from "./schema";
+
+// ---------------------------------------------------------------------------
+// 런타임 바인딩
+// ---------------------------------------------------------------------------
+
+interface D1Stmt {
+  bind(...values: unknown[]): D1Stmt;
+  first<T = unknown>(): Promise<T | null>;
+  all<T = unknown>(): Promise<{ results: T[] }>;
+  run(): Promise<unknown>;
+}
+export interface D1Like {
+  prepare(sql: string): D1Stmt;
+  batch?(stmts: D1Stmt[]): Promise<unknown>;
+}
+export interface AiLike {
+  run(model: string, input: Record<string, unknown>): Promise<unknown>;
+}
+export interface SpecEnv {
+  DB?: D1Like;
+  AI?: AiLike;
+  /** 단일 키 또는 콤마 구분 다중 키 */
+  GEMINI_API_KEY?: string;
+  GEMINI_API_KEYS?: string;
+  /** 그라운딩 체인 모델 순서 재정의 (콤마 구분) */
+  GEMINI_MODELS?: string;
+}
+
+export async function getSpecEnv(): Promise<SpecEnv> {
+  const out: SpecEnv = { GEMINI_API_KEY: process.env.GEMINI_API_KEY, GEMINI_API_KEYS: process.env.GEMINI_API_KEYS, GEMINI_MODELS: process.env.GEMINI_MODELS };
+  try {
+    const { getCloudflareContext } = await import("@opennextjs/cloudflare");
+    const { env } = await getCloudflareContext({ async: true });
+    const e = env as unknown as Record<string, unknown>;
+    if (e.DB) out.DB = e.DB as D1Like;
+    if (e.AI) out.AI = e.AI as AiLike;
+    if (typeof e.GEMINI_API_KEY === "string") out.GEMINI_API_KEY = e.GEMINI_API_KEY;
+    if (typeof e.GEMINI_API_KEYS === "string") out.GEMINI_API_KEYS = e.GEMINI_API_KEYS;
+    if (typeof e.GEMINI_MODELS === "string") out.GEMINI_MODELS = e.GEMINI_MODELS;
+  } catch {
+    // Cloudflare 컨텍스트가 없는 환경(테스트 등)
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// 결과 타입
+// ---------------------------------------------------------------------------
+
+export type ErrorCode = "quota" | "timeout" | "network" | "parse" | "upstream" | "config";
+
+export type SearchResult =
+  | { status: "found"; device: Device; cached: boolean }
+  | { status: "not_found"; query: string; message: string }
+  | { status: "error"; code: ErrorCode; message: string; retryable: true };
+
+export type Stage = "spec" | "bench" | "sheet";
+
+export class UpstreamError extends Error {
+  constructor(
+    public code: ErrorCode,
+    message: string,
+    public status = 0,
+  ) {
+    super(message);
+  }
+}
+
+const ERROR_TEXT: Record<ErrorCode, string> = {
+  quota: "검색 서비스 사용량이 잠시 한도에 도달했습니다. 잠시 후 다시 시도해 주세요.",
+  timeout: "검색 응답이 지연되고 있습니다. 다시 시도해 주세요.",
+  network: "검색 서버에 연결하지 못했습니다. 다시 시도해 주세요.",
+  parse: "검색 결과를 정리하는 중 문제가 생겼습니다. 다시 시도해 주세요.",
+  upstream: "검색 서비스가 일시적으로 응답하지 않습니다. 다시 시도해 주세요.",
+  config: "검색 서비스 설정을 확인할 수 없습니다.",
+};
+
+export function aliasKey(q: string): string {
+  return q.normalize("NFKC").toLowerCase().replace(/\s+/g, "").slice(0, 120);
+}
+
+// ---------------------------------------------------------------------------
+// D1 캐시
+// ---------------------------------------------------------------------------
+
+const PREFIX = "clean_v1:";
+const CACHE_MAX_AGE = 30 * 24 * 60 * 60 * 1000;
+
+// isolate 메모리 캐시 — D1 이 요청 콜로와 다른 리전에 있어도 같은 isolate 재조회는 수 ms 로 응답 (workers.dev 는 Cache API 불가)
+const MEM_TTL = 60 * 60 * 1000;
+const MEM_MAX = 300;
+const mem = new Map<string, { at: number; payload: string }>();
+
+function memGet(key: string): string | null {
+  const hit = mem.get(key);
+  if (!hit || Date.now() - hit.at > MEM_TTL) return null;
+  mem.delete(key);
+  mem.set(key, hit); // LRU 갱신
+  return hit.payload;
+}
+
+function memSet(key: string, payload: string): void {
+  mem.set(key, { at: Date.now(), payload });
+  while (mem.size > MEM_MAX) mem.delete(mem.keys().next().value!);
+}
+
+async function readCache(db: D1Like | undefined, q: string): Promise<Device | null> {
+  const key = `${PREFIX}alias:${aliasKey(q)}`;
+  const local = memGet(key);
+  if (local) return JSON.parse(local) as Device;
+  if (!db) return null;
+  try {
+    const row = await db.prepare("SELECT payload, updated_at FROM device_cache WHERE cache_key = ?1").bind(key).first<{ payload: string; updated_at: number }>();
+    if (!row || Date.now() - row.updated_at > CACHE_MAX_AGE) return null;
+    const d = JSON.parse(row.payload) as Device;
+    if (d.schema !== "clean_v1" || !isCacheable(d)) return null;
+    memSet(key, row.payload);
+    return d;
+  } catch {
+    return null;
+  }
+}
+
+/** 그라운딩 또는 공개 근거 교차검증을 통과한 스펙만 영구 캐시한다. 임시 백업 결과는 저장하지 않는다. */
+export function isCacheable(d: Device): boolean {
+  return d.provenance === "grounded" || d.provenance === "sourced";
+}
+
+async function writeCache(db: D1Like | undefined, q: string, device: Device): Promise<void> {
+  if (!db || !isCacheable(device)) return;
+  const payload = JSON.stringify(device);
+  const sql = "INSERT INTO device_cache (cache_key, payload, updated_at) VALUES (?1, ?2, ?3) ON CONFLICT(cache_key) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at";
+  const now = Date.now();
+  try {
+    const keys = [`${PREFIX}alias:${aliasKey(q)}`, `${PREFIX}alias:${aliasKey(device.name)}`, `${PREFIX}slug:${device.slug}`];
+    for (const k of keys.slice(0, 2)) memSet(k, payload);
+    const stmts = [...new Set(keys)].map((k) => db.prepare(sql).bind(k, payload, now));
+    if (db.batch) await db.batch(stmts);
+    else await Promise.all(stmts.map((s) => s.run()));
+  } catch {
+    // 캐시 저장 실패는 응답에 영향을 주지 않는다
+  }
+}
+
+export async function suggestFromCache(db: D1Like | undefined, q: string, limit = 5): Promise<string[]> {
+  if (!db || !q) return [];
+  try {
+    const like = `%${q.toLowerCase().replace(/[%_]/g, "")}%`;
+    const { results } = await db
+      .prepare(
+        "SELECT json_extract(payload, '$.name') AS name FROM device_cache WHERE cache_key LIKE 'clean_v1:slug:%' AND (lower(json_extract(payload, '$.name')) LIKE ?1 OR cache_key LIKE ?2) ORDER BY updated_at DESC LIMIT ?3",
+      )
+      .bind(like, `clean_v1:slug:%${aliasKey(q).replace(/[%_]/g, "")}%`, limit)
+      .all<{ name: string | null }>();
+    return results.map((r) => r.name).filter((n): n is string => typeof n === "string" && n.length > 0);
+  } catch {
+    return [];
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 프롬프트
+// ---------------------------------------------------------------------------
+
+export function buildPrompt(query: string, today: string): string {
+  return `Today is ${today}. You are a hardware specification researcher. The user typed (Korean nicknames or English, possibly abbreviated): "${query}".
+
+Search the web now. Prefer the manufacturer's official tech-specs page (e.g. the maker's own spec page, PSREF, product support pages) and established spec/benchmark databases (GSMArena, Notebookcheck, TechPowerUp, RTINGS, Geekbench Browser). Decide existence ONLY from what you find in search results, never from your memory of what has been released.
+
+Structure the answer exactly as the product was officially sold:
+- "variants": one entry per physically distinct model that was actually released (e.g. different screen sizes / bodies / release years in the lineup the user means). Never merge or invent combinations that were not sold. A product with one body has exactly one variant.
+- "tiers": inside each variant, every officially offered chip/processor configuration (with its GPU core configuration), each with the RAM options (GB) and storage options (GB) actually sold for that tier, written as comma-separated GB numbers inside a string (e.g. "16,24,32" and "512,1024,2048").
+- "displays": only when the buyer can pick between different panels (e.g. glossy vs nano-texture, different resolutions); otherwise [].
+- Geekbench 6 scores (gb6Single, gb6Multi, gb6Compute) only if you see them on Geekbench Browser or a reputable review; otherwise null. Never use Cinebench, 3DMark, AnTuTu or other benchmarks.
+- Units are fixed: weightG in grams, batteryWh (watt-hours) or batteryMah (milliamp-hours) as physical capacity only — never playback/usage hours; brightnessNits in nits; refreshHz; displayInch; thicknessMm; powerW (TDP/TGP); vramGb; memoryBandwidthGbs; sensorMp; burstFps; driverMm. Use null when unknown. Plain numbers only.
+- For discrete or laptop GPUs keep the exact name including "Laptop GPU" when it is a laptop part.
+- Labels must be short natural Korean (e.g. variant label like "14형 (2023)"; tier label like the chip name with core counts). specGroups: at most 6 groups × 6 rows, Korean titles/labels, concise values, no marketing sentences.
+
+If no real product matching the query can be found in search results, reply {"found": false, "reason": "<one Korean sentence>"}.
+
+Reply with ONE JSON object only, no prose, in this shape:
+{"found": true,
+ "name": "official full product name",
+ "brand": "maker",
+ "domain": "computer|phone|tablet|gpu|camera|audio|wearable|other",
+ "portable": true,
+ "variants": [{"label": "", "year": 2024,
+   "metrics": {"weightG": null, "batteryWh": null, "batteryMah": null, "brightnessNits": null, "refreshHz": null, "displayInch": null, "thicknessMm": null, "powerW": null, "sensorMp": null, "burstFps": null, "driverMm": null, "vramGb": null, "memoryBandwidthGbs": null},
+   "tiers": [{"label": "", "processor": "chip name as Geekbench lists it", "gpu": "", "ramGb": "16,24", "storageGb": "512,1024",
+     "metrics": {"cpuCores": null, "gpuCores": null, "gb6Single": null, "gb6Multi": null, "gb6Compute": null, "powerW": null}}],
+   "displays": []}],
+ "specGroups": [{"title": "", "rows": [{"label": "", "value": ""}]}],
+ "sources": [{"title": "", "url": "https://..."}]}`;
+}
+
+export function extractJson(text: string): unknown {
+  const cleaned = text.replace(/```(?:json)?/gi, "");
+  const start = cleaned.indexOf("{");
+  const end = cleaned.lastIndexOf("}");
+  if (start < 0 || end <= start) throw new UpstreamError("parse", "no json");
+  try {
+    return JSON.parse(cleaned.slice(start, end + 1));
+  } catch {
+    // 꼬리 쉼표 · 값이 지워진 키("ramGb":,) 등 경미한 오류 보정
+    try {
+      return JSON.parse(
+        cleaned
+          .slice(start, end + 1)
+          .replace(/:\s*(?=[,}\]])/g, ": null")
+          .replace(/,\s*([}\]])/g, "$1"),
+      );
+    } catch {
+      throw new UpstreamError("parse", "invalid json");
+    }
+  }
+}
+
+function hostOf(u: string): string {
+  try {
+    return new URL(u).hostname.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Gemini 호출 — 모델 검증 · 다중 키 로테이션
+// ---------------------------------------------------------------------------
+
+interface GeminiOut {
+  json: unknown;
+  sources: SourceLink[];
+  grounded: boolean;
+}
+
+type CallMode = "grounded" | "json";
+
+/** 2026-12 기준 이 프로젝트 키에서 실제 200 을 확인한 모델만 남긴다 (gemini-2.5-flash 는 신규 사용자 404). */
+export const GROUNDED_MODELS = ["gemini-2.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-3.1-flash-lite"];
+// 모델마다 일일 무료 버킷이 따로라, 실제 200 을 확인한 모델을 이어 붙여 한 모델의 소진이 전체 장애가 되지 않게 한다.
+export const PARSE_MODELS = ["gemini-2.5-flash-lite", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-flash-lite-latest", "gemini-3-flash-preview", "gemini-3.5-flash", "gemini-3.6-flash"];
+
+const API = "https://generativelanguage.googleapis.com/v1beta";
+const MODELS_TTL = 60 * 60 * 1000;
+const KEY_COOLDOWN = 10 * 60 * 1000;
+
+let modelList: { at: number; names: Set<string> | null } | null = null;
+/** 404 를 받은 모델 — 이 isolate 수명 동안 체인에서 제외 */
+const deadModels = new Set<string>();
+/** `${keyIndex}|${model}|${mode}` → 429 쿨다운 만료 시각 */
+const cooling = new Map<string, number>();
+
+export function parseKeys(env: SpecEnv): string[] {
+  const all = [env.GEMINI_API_KEYS, env.GEMINI_API_KEY].flatMap((v) => (v ?? "").split(","));
+  return [...new Set(all.map((k) => k.trim()).filter(Boolean))];
+}
+
+/** /v1beta/models 로 이 키가 generateContent 를 쓸 수 있는 모델 목록을 받는다. 실패 시 null(정적 체인 사용). */
+async function availableModels(key: string): Promise<Set<string> | null> {
+  if (modelList && Date.now() - modelList.at < (modelList.names ? MODELS_TTL : 60_000)) return modelList.names;
+  let names: Set<string> | null = null;
+  try {
+    const r = await fetch(`${API}/models?pageSize=1000`, { headers: { "x-goog-api-key": key }, signal: AbortSignal.timeout(5000) });
+    if (r.ok) {
+      const d = (await r.json()) as { models?: Array<{ name?: string; supportedGenerationMethods?: string[] }> };
+      const list = (d.models ?? []).filter((m) => m.supportedGenerationMethods?.includes("generateContent")).map((m) => String(m.name).replace(/^models\//, ""));
+      if (list.length) names = new Set(list);
+    }
+  } catch {
+    names = null;
+  }
+  modelList = { at: Date.now(), names };
+  return names;
+}
+
+export async function resolveChain(key: string | undefined, models: string[]): Promise<string[]> {
+  const avail = key ? await availableModels(key) : null;
+  return models.filter((m) => !deadModels.has(m) && (!avail || avail.has(m)));
+}
+
+/** 테스트 전용: isolate 메모리 상태 초기화 */
+export function __resetGeminiState(): void {
+  mem.clear();
+  modelList = null;
+  deadModels.clear();
+  cooling.clear();
+}
+
+function thinkingConfig(model: string): Record<string, unknown> {
+  // 2.5 계열은 thinkingBudget, 3.x · *-latest 계열은 thinkingBudget:0 을 400 으로 거부하므로 thinkingLevel 사용
+  return model.startsWith("gemini-2.5") ? { thinkingBudget: 0 } : { thinkingLevel: "minimal" };
+}
+
+async function callGemini(model: string, key: string, prompt: string, mode: CallMode): Promise<GeminiOut> {
+  const generationConfig: Record<string, unknown> = { temperature: 0.1, maxOutputTokens: 4096, thinkingConfig: thinkingConfig(model) };
+  if (mode === "json") generationConfig.responseMimeType = "application/json";
+  const body: Record<string, unknown> = { contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig };
+  if (mode === "grounded") body.tools = [{ googleSearch: {} }];
+  let res: Response;
+  try {
+    res = await fetch(`${API}/models/${model}:generateContent`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": key },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(mode === "grounded" ? 55_000 : 30_000),
+    });
+  } catch (e) {
+    throw new UpstreamError(e instanceof Error && e.name === "TimeoutError" ? "timeout" : "network", String(e));
+  }
+  if (res.status === 429) throw new UpstreamError("quota", `${model} 429`, 429);
+  if (!res.ok) throw new UpstreamError("upstream", `${model} ${res.status}`, res.status);
+  type Chunk = { web?: { uri?: string; title?: string } };
+  let data: {
+    candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> }; groundingMetadata?: { groundingChunks?: Chunk[] }; finishReason?: string }>;
+  };
+  try {
+    data = await res.json();
+  } catch {
+    throw new UpstreamError("parse", "gemini body");
+  }
+  const cand = data.candidates?.[0];
+  const text = (cand?.content?.parts ?? []).filter((p) => !p.thought).map((p) => p.text ?? "").join("");
+  let json: unknown;
+  try {
+    json = extractJson(text);
+  } catch (e) {
+    console.warn(`[spec-search] ${model} unparsable (len ${text.length}, finish ${cand?.finishReason}): ${text.slice(0, 120)} … ${text.slice(-160)}`);
+    throw e;
+  }
+  if (mode === "json") return { json, sources: [], grounded: false };
+  const chunks = (cand?.groundingMetadata?.groundingChunks ?? []).map((c) => c.web).filter((w): w is { uri?: string; title?: string } => !!w);
+  const groundedHosts = new Set(chunks.map((w) => (w.title ?? "").replace(/^www\./, "").toLowerCase()).filter(Boolean));
+  // 모델이 보고한 원문 URL 중 실제 그라운딩 도메인과 일치하는 것만 채택, 없으면 도메인 링크
+  const claimed = (((json as { sources?: unknown })?.sources ?? []) as Array<{ title?: string; url?: string }>).filter((s) => isSafeHttpUrl(s?.url));
+  const sources: SourceLink[] = [];
+  for (const host of groundedHosts) {
+    const exact = claimed.find((s) => {
+      const h = hostOf(s.url!);
+      return h === host || h.endsWith(`.${host}`) || host.endsWith(`.${h}`);
+    });
+    sources.push(exact ? { title: host, url: exact.url! } : { title: host, url: `https://${host}` });
+  }
+  return { json, sources, grounded: chunks.length > 0 };
+}
+
+/**
+ * 모델 체인 × 키 로테이션. 429 → 같은 모델로 다음 키 즉시 시도(해당 키·모델은 쿨다운),
+ * 404 → 모델을 isolate 수명 동안 제외, 그 밖의 오류 → 다음 모델.
+ * accept 가 false 를 돌려주면 다음 모델로 넘어간다.
+ */
+export async function runChain(keys: string[], models: string[], prompt: string, mode: CallMode, accept: (r: GeminiOut) => boolean = () => true): Promise<GeminiOut> {
+  let lastError = new UpstreamError("config", keys.length ? "no usable model" : "no key");
+  if (!keys.length) throw lastError;
+  const chain = await resolveChain(keys[0], models);
+  for (const model of chain) {
+    let parseRetry = 1;
+    for (let ki = 0; ki < keys.length; ki++) {
+      const slot = `${ki}|${model}|${mode}`;
+      if ((cooling.get(slot) ?? 0) > Date.now()) {
+        lastError = new UpstreamError("quota", `${model} cooling`, 429);
+        continue;
+      }
+      try {
+        const r = await callGemini(model, keys[ki], prompt, mode);
+        if (accept(r)) return r;
+        lastError = new UpstreamError("parse", `${model} rejected`);
+        break;
+      } catch (e) {
+        lastError = e instanceof UpstreamError ? e : new UpstreamError("upstream", String(e));
+        console.warn(`[spec-search] ${mode} ${model} key#${ki + 1}: ${lastError.code} ${lastError.message.slice(0, 160)}`);
+        if (lastError.status === 429) {
+          cooling.set(slot, Date.now() + KEY_COOLDOWN);
+          continue;
+        }
+        if (lastError.status === 404) deadModels.add(model);
+        if (lastError.code === "parse" && parseRetry-- > 0) {
+          ki--; // 같은 키·모델로 한 번 더 (생성 결과가 간헐적으로 깨지는 경우)
+          continue;
+        }
+        break;
+      }
+    }
+  }
+  throw lastError;
+}
+
+// ---------------------------------------------------------------------------
+// 무료 공개 근거 수집 (한/영 Wikipedia · Wikidata · DuckDuckGo)
+// ---------------------------------------------------------------------------
+
+async function getJson<T>(url: string): Promise<T | null> {
+  try {
+    const r = await fetch(url, { headers: { "User-Agent": "DELTA-spec/1.0", Accept: "application/json" }, signal: AbortSignal.timeout(8000) });
+    return r.ok ? ((await r.json()) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 한국어 기기 별칭 → 영문 검색어 (영문 위키·스펙 스니펫 검색용). 사전에 없는 단어는 그대로 둔다. */
+const KO_EN: Array<[RegExp, string]> = [
+  [/맥\s*북\s*프로/g, "MacBook Pro"],
+  [/맥\s*북\s*에어/g, "MacBook Air"],
+  [/맥\s*북/g, "MacBook"],
+  [/맥\s*미니/g, "Mac mini"],
+  [/맥\s*스튜디오/g, "Mac Studio"],
+  [/아이\s*맥/g, "iMac"],
+  [/아이\s*폰/g, "iPhone"],
+  [/아이\s*패드/g, "iPad"],
+  [/에어\s*팟/g, "AirPods"],
+  [/애플\s*워치/g, "Apple Watch"],
+  [/갤럭시\s*탭/g, "Galaxy Tab"],
+  [/갤럭시\s*북/g, "Galaxy Book"],
+  [/갤럭시\s*버즈/g, "Galaxy Buds"],
+  [/갤럭시\s*워치/g, "Galaxy Watch"],
+  [/갤럭시/g, "Samsung Galaxy"],
+  [/씽크\s*패드|싱크\s*패드/g, "ThinkPad"],
+  [/LG\s*그램|엘지\s*그램|그램/gi, "LG gram"],
+  [/소니/g, "Sony"],
+  [/캐논/g, "Canon"],
+  [/니콘/g, "Nikon"],
+  [/후지\s*필름|후지/g, "Fujifilm"],
+  [/픽셀/g, "Google Pixel"],
+  [/서피스/g, "Surface"],
+  [/울트라/g, "Ultra"],
+  [/프로/g, "Pro"],
+  [/에어/g, "Air"],
+  [/플러스/g, "Plus"],
+  [/미니/g, "mini"],
+  [/맥스/g, "Max"],
+];
+
+export function englishQuery(q: string): string {
+  let out = q;
+  for (const [re, en] of KO_EN) out = out.replace(re, ` ${en} `);
+  return out.replace(/형/g, "-inch").replace(/\s+/g, " ").trim();
+}
+
+/** 긴 문서는 앞부분 + 모델 토큰(m2, s25 …) 주변 문단을 발췌해 근거 밀도를 높인다 */
+function excerpt(text: string, focus: string[], max = 5000): string {
+  if (text.length <= max || focus.length === 0) return text.slice(0, max);
+  const lower = text.toLowerCase();
+  const parts = [text.slice(0, 1200)];
+  let used = 1200;
+  for (const tok of focus) {
+    const re = new RegExp(`(^|[^a-z0-9])${tok}([^a-z0-9]|$)`, "g");
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(lower)) && used < max) {
+      if (m.index < 1200) continue;
+      const from = Math.max(0, m.index - 300);
+      const chunk = text.slice(from, Math.min(text.length, m.index + 600));
+      parts.push(`…${chunk}…`);
+      used += chunk.length;
+      re.lastIndex = m.index + 600;
+    }
+  }
+  return parts.join("\n").slice(0, max);
+}
+
+async function wikiText(lang: "en" | "ko", q: string): Promise<{ text: string; sources: SourceLink[] }> {
+  const api = `https://${lang}.wikipedia.org/w/api.php`;
+  const s = await getJson<{ query?: { search?: Array<{ title: string }> } }>(`${api}?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=2&format=json`);
+  const titles = (s?.query?.search ?? []).map((x) => x.title);
+  if (titles.length === 0) return { text: "", sources: [] };
+  const ex = await getJson<{ query?: { pages?: Record<string, { title: string; extract?: string }> } }>(
+    `${api}?action=query&prop=extracts&explaintext=1&format=json&titles=${encodeURIComponent(titles.join("|"))}`,
+  );
+  const pages = Object.values(ex?.query?.pages ?? {}).filter((p) => p.extract);
+  return {
+    text: pages.map((p) => `[Wikipedia ${lang}: ${p.title}]\n${excerpt(p.extract!, modelTokens(q))}`).join("\n\n"),
+    sources: pages.map((p) => ({ title: `${lang}.wikipedia.org`, url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g, "_"))}` })),
+  };
+}
+
+async function wikidataText(q: string): Promise<string> {
+  const d = await getJson<{ search?: Array<{ label?: string; description?: string }> }>(
+    `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(q)}&language=ko&uselang=ko&format=json&limit=3`,
+  );
+  return (d?.search ?? []).map((x) => `[Wikidata] ${x.label ?? ""} — ${x.description ?? ""}`).join("\n");
+}
+
+function decodeEntities(s: string): string {
+  return s
+    .replace(/<[^>]+>/g, "")
+    .replace(/&#x27;|&#39;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&")
+    .replace(/&nbsp;/g, " ");
+}
+
+async function ddgText(q: string): Promise<{ text: string; sources: SourceLink[] }> {
+  try {
+    const r = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(`${q} specifications`)}`, {
+      headers: { "User-Agent": "Mozilla/5.0", Accept: "text/html" },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) return { text: "", sources: [] };
+    const html = await r.text();
+    const links = [...html.matchAll(/class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g)].slice(0, 10);
+    const snippets = [...html.matchAll(/class="result__snippet"[^>]*>([\s\S]*?)<\/a>/g)].map((m) => decodeEntities(m[1]));
+    const sources: SourceLink[] = [];
+    const lines = links.map((m, i) => {
+      let url = m[1];
+      const ud = url.match(/uddg=([^&]+)/);
+      if (ud) url = decodeURIComponent(ud[1]);
+      if (url.startsWith("//")) url = `https:${url}`;
+      if (isSafeHttpUrl(url)) sources.push({ title: hostOf(url), url });
+      return `[${hostOf(url)}] ${decodeEntities(m[2])} — ${snippets[i] ?? ""}`;
+    });
+    return { text: lines.join("\n"), sources };
+  } catch {
+    return { text: "", sources: [] };
+  }
+}
+
+/** 본문 발췌를 시도할 스펙 출처 (정적 HTML 로 수치를 제공하는 곳만) */
+const SPEC_HOSTS = /(^|\.)(apple\.com|samsung\.com|lenovo\.com|lg\.com|sony\.com|sony\.co\.kr|nvidia\.com|gsmarena\.com|notebookcheck\.net|nanoreview\.net|cameradecision\.com|techpowerup\.com|rtings\.com|everymac\.com|dpreview\.com|soundguys\.com)$/;
+
+async function pageText(url: string, focus: string[]): Promise<string> {
+  try {
+    const r = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; DELTA-spec/1.0)", Accept: "text/html" }, signal: AbortSignal.timeout(6000), redirect: "follow" });
+    if (!r.ok || !(r.headers.get("content-type") ?? "").includes("html")) return "";
+    const html = (await r.text()).slice(0, 1_500_000);
+    const text = decodeEntities(html.replace(/<(script|style|noscript|svg|nav|footer|header)[\s\S]*?<\/\1>/gi, " ").replace(/<\/(p|div|li|tr|h\d|dt|dd|td|th)>/gi, "\n"))
+      .replace(/[ \t]+/g, " ")
+      .replace(/\n\s*\n+/g, "\n")
+      .trim();
+    return text.length > 400 ? excerpt(text, focus, 4500) : "";
+  } catch {
+    return "";
+  }
+}
+
+export interface Evidence {
+  text: string;
+  sources: SourceLink[];
+}
+
+export async function collectEvidence(query: string): Promise<Evidence> {
+  const enq = englishQuery(query);
+  const [en, ko, wd, ddg] = await Promise.all([wikiText("en", enq), wikiText("ko", query), wikidataText(query), ddgText(enq)]);
+  // 검색 상위의 신뢰 스펙 페이지 2곳 본문 발췌 (스니펫만으로는 수치가 거의 없다)
+  const picks = ddg.sources.filter((s) => SPEC_HOSTS.test(hostOf(s.url)) && !/\.pdf($|\?)/i.test(s.url)).slice(0, 2);
+  const focus = modelTokens(enq);
+  const pages = await Promise.all(picks.map(async (s) => ({ s, text: await pageText(s.url, focus) })));
+  const fetched = pages.filter((p) => p.text);
+  console.info(`[spec-search] evidence "${query}" → en:${en.text.length} ko:${ko.text.length} wd:${wd.length} ddg:${ddg.sources.length} pages:${fetched.map((p) => `${hostOf(p.s.url)}=${p.text.length}`).join(",") || 0}`);
+  return {
+    text: [wd, ...fetched.map((p) => `[${hostOf(p.s.url)} page]\n${p.text}`), ko.text, en.text, ddg.text].filter(Boolean).join("\n\n").slice(0, 22000),
+    sources: [...fetched.map((p) => p.s), ...ddg.sources, ...ko.sources, ...en.sources],
+  };
+}
+
+/** 근거 본문 최소 분량 — 이보다 적으면 곧바로 그라운딩으로 승격 */
+export const MIN_EVIDENCE_CHARS = 1200;
+
+function modelTokens(s: string): string[] {
+  // 숫자가 섞인 모델 식별 토큰(m5, s25, a7c, 5080, p16s …). 단독 1~2자리 숫자는 크기·세대 표기와 겹쳐 제외.
+  return (s.toLowerCase().match(/[a-z0-9]+/g) ?? []).filter((t) => /\d/.test(t) && (/[a-z]/.test(t) || t.length >= 3) && !/^(19|20)\d\d$/.test(t));
+}
+
+function hasToken(haystack: string, tok: string): boolean {
+  // 숫자로 시작하는 토큰(7c, 5080)은 앞 글자 접두(α7c → a7c, rtx5080)를 허용
+  const left = /^\d/.test(tok) ? "(^|[^0-9])" : "(^|[^a-z0-9])";
+  return new RegExp(`${left}${tok}([^a-z0-9]|$)`).test(haystack);
+}
+
+/**
+ * 비그라운딩 파싱 결과가 실제로 근거 본문에 있는 기기인지 교차검증한다.
+ * - 제품명·칩명의 모델 식별 토큰이 모두 근거에 등장해야 한다 (예: "M5" 기기를 M4 문서로 꾸며내는 것 차단)
+ * - 수치 지표가 최소 3개 이상 채워져야 한다
+ */
+export function verifyAgainstEvidence(device: Device, evidence: string): boolean {
+  const hay = evidence.toLowerCase();
+  // 제품명: 모델 식별 토큰은 전부, 토큰이 없으면 영문 단어(3자 이상)가 전부 근거에 있어야 한다
+  const nameToks = modelTokens(device.name);
+  const nameWords = (device.name.toLowerCase().match(/[a-z]{3,}/g) ?? []).filter((w) => w !== "inch");
+  if (nameToks.length ? !nameToks.every((t) => hasToken(hay, t)) : nameWords.length === 0 || !nameWords.every((w) => hay.includes(w))) return false;
+  // 칩·SKU 토큰: 60% 이상 근거에 등장 (세부 SKU 일부가 발췌 밖에 있는 경우 허용, 지어낸 칩 라인업은 차단)
+  const chipToks = [...new Set(device.variants.flatMap((v) => v.tiers.flatMap((t) => modelTokens(t.processor))))].filter((t) => !nameToks.includes(t));
+  if (chipToks.length && chipToks.filter((t) => hasToken(hay, t)).length < Math.ceil(chipToks.length * 0.6)) return false;
+  // 내용 분량: 수치 지표 3개 이상, 또는 지표가 원래 적은 기기(오디오 등)는 스펙표 6행 이상
+  const filled = device.variants.reduce((n, v) => n + Object.keys(v.metrics).length + v.tiers.reduce((m, t) => m + Object.keys(t.metrics).length + (t.ramGb.length ? 1 : 0), 0), 0);
+  const rows = device.specGroups.reduce((n, g) => n + g.rows.length, 0);
+  return filled >= 3 || (filled >= 1 && rows >= 6);
+}
+
+/**
+ * 질의에 칩·세대 토큰(m5, s25 …)이 있으면, 같은 접두어의 다른 번호(m4, m6 …)만 가진 등급·모델은 제거한다.
+ * 모두 제거되면 원본을 유지한다.
+ */
+/** 제품명이 질의의 칩·세대 토큰과 다른 번호(예: 질의 m5 ↔ 이름 "M6 or M5 Pro")를 섞어 부르면 true */
+export function nameContradictsQuery(name: string, query: string): boolean {
+  const toks = modelTokens(name);
+  return modelTokens(englishQuery(query))
+    .map((t) => t.match(/^([a-z]+)(\d+)$/))
+    .some((m) => !!m && toks.some((t) => t !== m[0] && new RegExp(`^${m[1]}\\d+$`).test(t)));
+}
+
+export function pruneToQuery(device: Device, query: string): Device {
+  const q = modelTokens(englishQuery(query)).map((t) => t.match(/^([a-z]+)(\d+)$/)).filter((m): m is RegExpMatchArray => !!m);
+  if (q.length === 0) return device;
+  const conflicts = (text: string) => {
+    const toks = modelTokens(text);
+    return q.some(([full, prefix]) => !toks.includes(full) && toks.some((t) => t !== full && new RegExp(`^${prefix}\\d+$`).test(t)));
+  };
+  const variants = device.variants
+    .filter((v) => !conflicts(v.label))
+    .map((v) => ({ ...v, tiers: v.tiers.filter((t) => !conflicts(`${t.label} ${t.processor}`)) }))
+    .filter((v) => v.tiers.length > 0);
+  return variants.length ? { ...device, variants } : device;
+}
+
+export function evidencePrompt(query: string, today: string, evidence: string): string {
+  return `${buildPrompt(query, today)}
+
+You cannot browse. Use ONLY the reference text below as your search results. Copy numbers only when they appear in it; otherwise null. Leave "sources" empty.
+If the user did not name a generation or year, describe the most recent generation that appears in the reference text.
+If the reference text does not clearly describe this exact product (the same generation, chip and model number the user means), reply {"found": false, "reason": "insufficient"} instead of guessing.
+
+REFERENCE TEXT:
+${evidence}`;
+}
+
+// ---------------------------------------------------------------------------
+// 최종 백업: 공개 근거 + Workers AI 파싱 (D1 저장 안 함)
+// ---------------------------------------------------------------------------
+
+async function backupSearch(env: SpecEnv, query: string, today: string, evidence: Evidence): Promise<GeminiOut> {
+  if (!env.AI) throw new UpstreamError("config", "AI binding missing");
+  if (!evidence.text.trim()) throw new UpstreamError("network", "no backup text");
+  let out: unknown;
+  try {
+    out = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
+      messages: [
+        { role: "system", content: "You output a single JSON object and nothing else." },
+        { role: "user", content: evidencePrompt(query, today, evidence.text.slice(0, 14000)) },
+      ],
+      max_tokens: 3500,
+      temperature: 0.1,
+    });
+  } catch (e) {
+    const msg = String(e);
+    throw new UpstreamError(/429|capacity|rate|allocation|neurons|4006/i.test(msg) ? "quota" : "upstream", msg);
+  }
+  const resp = (out as { response?: unknown })?.response;
+  const json = typeof resp === "string" ? extractJson(resp) : resp && typeof resp === "object" ? resp : (() => { throw new UpstreamError("parse", "ai body"); })();
+  return { json, sources: evidence.sources, grounded: false };
+}
+
+// ---------------------------------------------------------------------------
+// Geekbench 실측 결합
+// ---------------------------------------------------------------------------
+
+const COMPUTING: Device["domain"][] = ["computer", "phone", "tablet", "gpu", "other"];
+
+export async function enrichWithGeekbench(device: Device): Promise<Device> {
+  if (!COMPUTING.includes(device.domain)) return device;
+  const apple = /apple/i.test(device.brand) || /^apple\b/i.test(device.name);
+  const cpuCache = new Map<string, ReturnType<typeof lookupCpu>>();
+  const gpuCache = new Map<string, ReturnType<typeof lookupCompute>>();
+  const jobs: Promise<void>[] = [];
+  for (const v of device.variants) {
+    for (const t of v.tiers) {
+      jobs.push(
+        (async () => {
+          const cpuName = t.processor;
+          const gpuName = apple || !t.gpu ? t.processor : t.gpu;
+          const cpuP = device.domain === "gpu" || !cpuName ? null : (cpuCache.get(cpuName) ?? cpuCache.set(cpuName, lookupCpu(cpuName)).get(cpuName)!);
+          const gpuP = !gpuName ? null : (gpuCache.get(gpuName) ?? gpuCache.set(gpuName, lookupCompute(gpuName, apple)).get(gpuName)!);
+          const [cpu, gpu] = await Promise.all([cpuP, gpuP]);
+          if (cpu) {
+            t.metrics.gb6Single = cpu.single;
+            t.metrics.gb6Multi = cpu.multi;
+          }
+          if (gpu) t.metrics.gb6Compute = gpu.compute;
+          const live = cpu ?? gpu;
+          if (live) t.bench = { kind: live.kind, label: live.kind === "geekbench_chart" ? "Geekbench 6 공식 차트" : "Geekbench 6 검색 상위 분위수", url: live.url };
+        })(),
+      );
+    }
+  }
+  await Promise.all(jobs);
+  if (device.variants.some((v) => v.tiers.some((t) => t.bench && t.bench.kind !== "web_grounded" && t.bench.kind !== "web_backup"))) {
+    if (!device.sources.some((s) => s.url.includes("geekbench.com"))) device.sources.push({ title: "browser.geekbench.com", url: "https://browser.geekbench.com" });
+  }
+  return device;
+}
+
+// ---------------------------------------------------------------------------
+// 진입점
+// ---------------------------------------------------------------------------
+
+export interface SearchOptions {
+  refresh?: boolean;
+  onStage?: (s: Stage) => void;
+  today?: string;
+}
+
+export async function searchDevice(env: SpecEnv, rawQuery: string, opts: SearchOptions = {}): Promise<SearchResult> {
+  const query = rawQuery.normalize("NFKC").replace(/\s+/g, " ").trim().slice(0, 100);
+  const stage = opts.onStage ?? (() => {});
+  stage("spec");
+  if (!opts.refresh) {
+    const hit = await readCache(env.DB, query);
+    if (hit) {
+      stage("bench");
+      stage("sheet");
+      return { status: "found", device: hit, cached: true };
+    }
+  }
+  const today = opts.today ?? new Date().toISOString().slice(0, 10);
+  const keys = parseKeys(env);
+  const finish = async (device: Device): Promise<SearchResult> => {
+    stage("bench");
+    await enrichWithGeekbench(device);
+    stage("sheet");
+    await writeCache(env.DB, query, device);
+    return { status: "found", device, cached: false };
+  };
+
+  // 1단: 무료 공개 근거 → 일반 JSON 파싱 (googleSearch 일일 한도 절약)
+  const evidence = await collectEvidence(query);
+  let lastError: UpstreamError = new UpstreamError("config", "no key");
+  if (keys.length && evidence.text.length >= MIN_EVIDENCE_CHARS) {
+    try {
+      const r = await runChain(keys, PARSE_MODELS, evidencePrompt(query, today, evidence.text), "json");
+      if ((r.json as { found?: unknown })?.found !== false) {
+        const parsed = normalizeDevice({ raw: r.json, provenance: "sourced", sources: evidence.sources });
+        const device = parsed && pruneToQuery(parsed, query);
+        if (device && !nameContradictsQuery(device.name, query) && verifyAgainstEvidence(device, evidence.text)) return finish(device);
+      }
+      console.info(`[spec-search] evidence insufficient for "${query}" → grounded`);
+    } catch (e) {
+      lastError = e instanceof UpstreamError ? e : new UpstreamError("upstream", String(e));
+    }
+  }
+
+  // 2단: 근거 부족·검증 실패 시에만 Google Search 그라운딩으로 승격
+  const override = (env.GEMINI_MODELS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  let out: GeminiOut | null = null;
+  if (keys.length) {
+    try {
+      out = await runChain(keys, override.length ? override : GROUNDED_MODELS, buildPrompt(query, today), "grounded", (r) => !((r.json as { found?: unknown })?.found === false && !r.grounded));
+    } catch (e) {
+      lastError = e instanceof UpstreamError ? e : new UpstreamError("upstream", String(e));
+    }
+  }
+
+  // 3단: Gemini 전면 장애 → 같은 공개 근거 + Workers AI 임시 백업 (저장 안 함)
+  if (!out) {
+    try {
+      out = await backupSearch(env, query, today, evidence);
+    } catch (e) {
+      const be = e instanceof UpstreamError ? e : new UpstreamError("upstream", String(e));
+      console.warn(`[spec-search] backup: ${be.code} ${be.message.slice(0, 200)}`);
+      // 1차 실패 원인을 우선 보고 (쿼터 초과를 감추지 않는다)
+      const code = lastError.code !== "config" ? lastError.code : be.code;
+      return { status: "error", code, message: ERROR_TEXT[code], retryable: true };
+    }
+  }
+
+  const j = out.json as { found?: unknown; reason?: unknown };
+  if (j?.found === false) {
+    if (out.grounded) {
+      return { status: "not_found", query, message: typeof j.reason === "string" && j.reason && j.reason !== "insufficient" ? j.reason : "공식 제원을 찾지 못했습니다." };
+    }
+    // 백업 자료에 없다는 것은 '기기 없음'의 근거가 되지 못한다 → 1차 장애 원인을 그대로 보고
+    const code: ErrorCode = lastError.code === "config" ? "upstream" : lastError.code;
+    return { status: "error", code, message: `${ERROR_TEXT[code]} (임시 백업 검색 자료로는 공식 제원을 확인하지 못했습니다.)`, retryable: true };
+  }
+  const parsed = normalizeDevice({ raw: out.json, provenance: out.grounded ? "grounded" : "backup", sources: out.sources });
+  const device = parsed && pruneToQuery(parsed, query);
+  if (!device) return { status: "error", code: "parse", message: ERROR_TEXT.parse, retryable: true };
+  return finish(device);
+}

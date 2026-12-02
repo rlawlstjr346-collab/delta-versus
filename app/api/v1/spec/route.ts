@@ -1,103 +1,50 @@
-import { NextResponse } from "next/server";
-import { hasLegacyContamination } from "@/lib/compiler";
-import { resolveDeviceQuery } from "@/lib/resolver";
-import { SPEC_SCHEMA_VERSION } from "@/lib/types";
-import { buildUniversalDanawaUrl, buildUniversalKreamUrl } from "@/lib/universal";
+import { getSpecEnv, searchDevice, type SearchResult, type Stage } from "@/lib/spec-search";
 
-const PUBLIC_HEADERS: Record<string, string> = {
-  "Cache-Control": "public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800",
+export const dynamic = "force-dynamic";
+
+const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type",
 };
 
-const NO_STORE_HEADERS: Record<string, string> = {
-  ...PUBLIC_HEADERS,
-  "Cache-Control": "private, no-store",
-};
-
-export async function OPTIONS() {
-  return new NextResponse(null, { status: 204, headers: PUBLIC_HEADERS });
+function cacheHeader(r: SearchResult): string {
+  return r.status === "found" && r.device.provenance !== "backup" ? "public, max-age=300, s-maxage=3600" : "no-store";
 }
 
-function buildFoundPayload(
-  res: Extract<Awaited<ReturnType<typeof resolveDeviceQuery>>, { status: "found" }>
-) {
-  return {
-    status: "found" as const,
-    source: res.source,
-    unverifiedFallback: Boolean(res.unverifiedFallback),
-    device: res.device,
-    universal: res.universal,
-    pinnedTrimId: res.pinnedTrimId,
-    inspectionPoints: res.universal.checkPoints,
-    kreamUrl: buildUniversalKreamUrl(res.universal),
-    danawaUrl: buildUniversalDanawaUrl(res.universal),
-  };
+export async function OPTIONS() {
+  return new Response(null, { status: 204, headers: CORS });
 }
 
 export async function GET(request: Request) {
   const url = new URL(request.url);
-  const q = (url.searchParams.get("q") ?? url.searchParams.get("a") ?? "").trim();
-  const b = (url.searchParams.get("b") ?? "").trim();
-  const forceRefresh = url.searchParams.get("refresh") === "1" || url.searchParams.get("refresh") === "true";
-  const sv = url.searchParams.get("sv") ?? "";
-  const isCurrentSchemaReq = sv === SPEC_SCHEMA_VERSION;
-
+  const q = (url.searchParams.get("q") ?? "").trim();
+  const refresh = url.searchParams.get("refresh") === "1";
+  const stream = url.searchParams.get("stream") === "1";
   if (!q) {
-    return NextResponse.json(
-      { error: "조회할 기기명(?q=...)이 필요합니다." },
-      { status: 400, headers: NO_STORE_HEADERS }
-    );
+    return Response.json({ status: "error", code: "config", message: "검색할 기기명을 입력해 주세요.", retryable: true }, { status: 400, headers: CORS });
+  }
+  const env = await getSpecEnv();
+
+  if (!stream) {
+    const t0 = Date.now();
+    const result = await searchDevice(env, q, { refresh });
+    const timing = `${result.status === "found" && result.cached ? "cache" : "search"};dur=${Date.now() - t0}`;
+    return Response.json(result, { status: result.status === "error" ? 503 : 200, headers: { ...CORS, "Cache-Control": cacheHeader(result), "Server-Timing": timing } });
   }
 
-  const resolveFreshIfPolluted = async (queryStr: string) => {
-    const first = await resolveDeviceQuery(queryStr, { forceRefresh });
-    if (first.status === "found" && hasLegacyContamination(first.universal) && !forceRefresh) {
-      return resolveDeviceQuery(queryStr, { forceRefresh: true });
-    }
-    return first;
-  };
-
-  if (!b) {
-    const res = await resolveFreshIfPolluted(q);
-    if (res.status === "not_found") {
-      return NextResponse.json(
-        { mode: "single", status: "not_found", query: res.query, reason: res.reason, suggestions: res.suggestions },
-        { status: 200, headers: NO_STORE_HEADERS }
-      );
-    }
-    const isUnverified = Boolean(res.unverifiedFallback);
-    return NextResponse.json(
-      {
-        mode: "single",
-        schemaVersion: SPEC_SCHEMA_VERSION,
-        ...buildFoundPayload(res),
-      },
-      {
-        status: 200,
-        headers: forceRefresh || isUnverified || !isCurrentSchemaReq ? NO_STORE_HEADERS : PUBLIC_HEADERS,
+  const encoder = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const send = (obj: unknown) => controller.enqueue(encoder.encode(`${JSON.stringify(obj)}\n`));
+      try {
+        const result = await searchDevice(env, q, { refresh, onStage: (stage: Stage) => send({ type: "stage", stage }) });
+        send({ type: "result", result });
+      } catch {
+        send({ type: "result", result: { status: "error", code: "upstream", message: "검색 중 문제가 생겼습니다. 다시 시도해 주세요.", retryable: true } });
+      } finally {
+        controller.close();
       }
-    );
-  }
-
-  const [resA, resB] = await Promise.all([resolveFreshIfPolluted(q), resolveFreshIfPolluted(b)]);
-  const anyMissing = resA.status === "not_found" || resB.status === "not_found";
-  const anyUnverified =
-    (resA.status === "found" && Boolean(resA.unverifiedFallback)) ||
-    (resB.status === "found" && Boolean(resB.unverifiedFallback));
-
-  return NextResponse.json(
-    {
-      mode: "compare",
-      schemaVersion: SPEC_SCHEMA_VERSION,
-      status: anyMissing ? "partial_or_not_found" : "found",
-      a: resA.status === "found" ? buildFoundPayload(resA) : resA,
-      b: resB.status === "found" ? buildFoundPayload(resB) : resB,
     },
-    {
-      status: 200,
-      headers: anyMissing || forceRefresh || anyUnverified || !isCurrentSchemaReq ? NO_STORE_HEADERS : PUBLIC_HEADERS,
-    }
-  );
+  });
+  return new Response(body, { headers: { ...CORS, "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store" } });
 }
