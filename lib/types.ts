@@ -1,5 +1,21 @@
 export type DeviceCategory = "mac" | "laptop" | "phone" | "tablet" | "umpc" | "gpu";
 
+export type TechDomain =
+  | "mac"
+  | "laptop"
+  | "desktop"
+  | "phone"
+  | "tablet"
+  | "umpc"
+  | "console"
+  | "camera"
+  | "audio"
+  | "monitor"
+  | "wearable"
+  | "gpu"
+  | "cpu"
+  | "other";
+
 export type RamSlotType =
   | "sodimm_2slot"
   | "sodimm_1slot"
@@ -74,18 +90,133 @@ export interface InspectionPoint {
   tone: "positive" | "caution" | "neutral";
 }
 
+export interface QuantMeta {
+  numericValue: number | null;
+  unit: string;
+  higherIsBetter: boolean;
+  spaceBeforeUnit?: boolean;
+  suffix?: string;
+  useMultiplierOnExactMultiple?: boolean;
+  tolerance?: number;
+}
+
+export interface UniversalHeroMetric {
+  id: string;
+  label: string;
+  displayValue: string;
+  subLabel: string;
+  quant: QuantMeta;
+}
+
+export interface UniversalQuantBar {
+  id: string;
+  label: string;
+  displayValue: string;
+  numericValue: number;
+  /** Calibrated numeric value on the same scale as ceiling (e.g. Metal/4.8 for laptop GPU bar) */
+  barValue?: number;
+  unit: string;
+  ceiling: number;
+  higherIsBetter: boolean;
+  source: string;
+}
+
+export interface UniversalSpecRow {
+  key: string;
+  label: string;
+  value: string;
+  sub?: string;
+  quant?: QuantMeta;
+}
+
+export interface UniversalSpecGroup {
+  id: string;
+  title: string;
+  rows: UniversalSpecRow[];
+}
+
+export interface UniversalTrimOption {
+  id: string;
+  label: string;
+  /** Optional per-trim overrides so switching trims updates hero/bars/3D coords cleanly */
+  heroOverrides?: Record<string, { displayValue: string; subLabel?: string; numericValue?: number | null }>;
+  barOverrides?: Record<string, { displayValue: string; numericValue: number; barValue?: number }>;
+  specOverrides?: Record<string, { value: string; sub?: string; numericValue?: number | null }>;
+  xyzOverride?: [number, number, number];
+  secondaryXyzOverride?: [number, number, number];
+}
+
+export interface UniversalSpaceAxis {
+  label: string;
+  unit: string;
+  higherIsBetter: boolean;
+}
+
+export interface UniversalSpacePeer {
+  slug: string;
+  canonicalName: string;
+  shortName: string;
+  trimLabel?: string;
+  x: number;
+  y: number;
+  z: number;
+  mx?: number;
+  my?: number;
+  mz?: number;
+}
+
+export interface UniversalSpace3D {
+  primaryModeLabel: string;
+  primaryAxes: [UniversalSpaceAxis, UniversalSpaceAxis, UniversalSpaceAxis];
+  primaryCoords: [number, number, number];
+  secondaryModeLabel?: string;
+  secondaryAxes?: [UniversalSpaceAxis, UniversalSpaceAxis, UniversalSpaceAxis];
+  secondaryCoords?: [number, number, number];
+  peers: UniversalSpacePeer[];
+}
+
+export interface UniversalDeviceSpec {
+  schemaVersion: 3;
+  slug: string;
+  canonicalName: string;
+  shortName: string;
+  brand: string;
+  domain: TechDomain;
+  categoryLabel: string;
+  releaseYear: number;
+  aliases: string[];
+  relatedModels: string[];
+  trims: UniversalTrimOption[];
+  heroMetrics: UniversalHeroMetric[];
+  quantBars: UniversalQuantBar[];
+  specGroups: UniversalSpecGroup[];
+  checkPoints: InspectionPoint[];
+  space3d: UniversalSpace3D;
+  sources: string[];
+  legacy?: DeviceSpec;
+}
+
 export interface SuggestionChip {
   slug: string;
   canonicalName: string;
   shortName: string;
-  category: DeviceCategory;
+  category: DeviceCategory | TechDomain;
+}
+
+export interface SuggestItem {
+  label: string;
+  query: string;
+  subtitle: string;
+  source: "verified" | "cached" | "openworld";
+  categoryLabel?: string;
 }
 
 export type ResolveResult =
   | {
       status: "found";
-      source: "catalog" | "d1" | "gemini";
+      source: "catalog" | "d1" | "gemini" | "workers-ai";
       device: DeviceSpec;
+      universal: UniversalDeviceSpec;
       pinnedTrimId: string;
     }
   | {
@@ -112,4 +243,21 @@ export const CATEGORY_LABELS: Record<DeviceCategory, string> = {
   tablet: "태블릿",
   umpc: "UMPC",
   gpu: "그래픽카드",
+};
+
+export const DOMAIN_LABELS: Record<TechDomain, string> = {
+  mac: "Mac",
+  laptop: "노트북",
+  desktop: "데스크톱 · 미니PC",
+  phone: "스마트폰",
+  tablet: "태블릿",
+  umpc: "UMPC · 핸드헬드",
+  console: "게임 콘솔",
+  camera: "카메라",
+  audio: "오디오 · 헤드폰",
+  monitor: "모니터",
+  wearable: "스마트워치 · 웨어러블",
+  gpu: "그래픽카드",
+  cpu: "프로세서 (CPU)",
+  other: "테크 기기",
 };

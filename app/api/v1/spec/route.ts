@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { buildInspectionPoints, buildKreamSearchUrl } from "@/lib/catalog";
 import { resolveDeviceQuery } from "@/lib/resolver";
+import { buildUniversalDanawaUrl, buildUniversalKreamUrl } from "@/lib/universal";
 
 const PUBLIC_HEADERS: Record<string, string> = {
   "Cache-Control": "public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800",
@@ -16,6 +17,23 @@ const NO_STORE_HEADERS: Record<string, string> = {
 
 export async function OPTIONS() {
   return new NextResponse(null, { status: 204, headers: PUBLIC_HEADERS });
+}
+
+function buildFoundPayload(
+  res: Extract<Awaited<ReturnType<typeof resolveDeviceQuery>>, { status: "found" }>
+) {
+  const activeTrim = res.device.trims.find((t) => t.id === res.pinnedTrimId) ?? res.device.trims[0];
+  const isLegacy = Boolean(res.universal.legacy);
+  return {
+    status: "found" as const,
+    source: res.source,
+    device: res.device,
+    universal: res.universal,
+    pinnedTrimId: isLegacy ? activeTrim.id : res.pinnedTrimId,
+    inspectionPoints: isLegacy ? buildInspectionPoints(res.device, activeTrim) : res.universal.checkPoints,
+    kreamUrl: isLegacy ? buildKreamSearchUrl(res.device, activeTrim) : buildUniversalKreamUrl(res.universal),
+    danawaUrl: buildUniversalDanawaUrl(res.universal),
+  };
 }
 
 export async function GET(request: Request) {
@@ -38,16 +56,10 @@ export async function GET(request: Request) {
         { status: 200, headers: NO_STORE_HEADERS }
       );
     }
-    const activeTrim = res.device.trims.find((t) => t.id === res.pinnedTrimId) ?? res.device.trims[0];
     return NextResponse.json(
       {
         mode: "single",
-        status: "found",
-        source: res.source,
-        device: res.device,
-        pinnedTrimId: activeTrim.id,
-        inspectionPoints: buildInspectionPoints(res.device, activeTrim),
-        kreamUrl: buildKreamSearchUrl(res.device, activeTrim),
+        ...buildFoundPayload(res),
       },
       { status: 200, headers: PUBLIC_HEADERS }
     );
@@ -60,40 +72,8 @@ export async function GET(request: Request) {
     {
       mode: "compare",
       status: anyMissing ? "partial_or_not_found" : "found",
-      a:
-        resA.status === "found"
-          ? {
-              status: "found",
-              source: resA.source,
-              device: resA.device,
-              pinnedTrimId: resA.pinnedTrimId,
-              inspectionPoints: buildInspectionPoints(
-                resA.device,
-                resA.device.trims.find((t) => t.id === resA.pinnedTrimId) ?? resA.device.trims[0]
-              ),
-              kreamUrl: buildKreamSearchUrl(
-                resA.device,
-                resA.device.trims.find((t) => t.id === resA.pinnedTrimId) ?? resA.device.trims[0]
-              ),
-            }
-          : resA,
-      b:
-        resB.status === "found"
-          ? {
-              status: "found",
-              source: resB.source,
-              device: resB.device,
-              pinnedTrimId: resB.pinnedTrimId,
-              inspectionPoints: buildInspectionPoints(
-                resB.device,
-                resB.device.trims.find((t) => t.id === resB.pinnedTrimId) ?? resB.device.trims[0]
-              ),
-              kreamUrl: buildKreamSearchUrl(
-                resB.device,
-                resB.device.trims.find((t) => t.id === resB.pinnedTrimId) ?? resB.device.trims[0]
-              ),
-            }
-          : resB,
+      a: resA.status === "found" ? buildFoundPayload(resA) : resA,
+      b: resB.status === "found" ? buildFoundPayload(resB) : resB,
     },
     { status: 200, headers: anyMissing ? NO_STORE_HEADERS : PUBLIC_HEADERS }
   );

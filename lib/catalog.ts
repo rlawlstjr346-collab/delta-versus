@@ -1725,15 +1725,15 @@ export function inspectQueryIdentity(rawQuery: string): QueryGuardResult {
     };
   }
 
-  // Non-standard custom PC combo queries (e.g., "RTX 4070 Ti PC", "7800X3D 조립컴")
+  // Non-standard custom PC combo queries (e.g., "RTX 4070 Ti 조립컴", "7800X3D + 4080")
   if (
     !hasAppleOem &&
     !hasNonAppleOem &&
-    (/\b(?:pc|desktop|custom)\b|조립\s*pc|조립컴|조립\s*본체/i.test(cleaned) || /\+/.test(cleaned))
+    (/조립\s*pc|조립컴|조립\s*본체|\bcustom\s*pc\b/i.test(cleaned) || /\s+\+\s+/.test(cleaned))
   ) {
     return {
       contradictory: true,
-      reason: "단일 제조사 표준 모델명이 없는 조립 PC 구성입니다. 정식 출시 완제품 또는 단품 그래픽카드로 조회해 보세요.",
+      reason: "단일 제조사 표준 모델명이 없는 조립 PC 구성입니다. 정식 출시 완제품 또는 단품 CPU·그래픽카드로 조회해 보세요.",
       expectedBrand: /rtx|geforce/i.test(cleaned) ? "NVIDIA" : null,
       expectedCategory: /rtx|geforce/i.test(cleaned) ? "gpu" : "laptop",
       platformHint: null,
@@ -1757,7 +1757,7 @@ export function inspectQueryIdentity(rawQuery: string): QueryGuardResult {
   else if (/ipad|아이패드|아패|tab\s*s\d|갤탭|xiaoxin|샤오신|y700/i.test(cleaned)) expectedCategory = "tablet";
   else if (/steam\s*deck|스팀덱|rog\s*ally|로갈리|legion\s*go|리전고|claw|클로/i.test(cleaned)) expectedCategory = "umpc";
   else if (!hasNonAppleOem && /\brtx\s*\d{3,4}\b|geforce|지포스/i.test(cleaned)) expectedCategory = "gpu";
-  else if (hasNonAppleOem) expectedCategory = "laptop";
+  else if (hasNonAppleOem && !/ultragear|울트라기어|모니터|monitor|oled\s*tv|watch|워치|buds|버즈/i.test(cleaned)) expectedCategory = "laptop";
 
   const platformHint: "intel" | "amd" | null = /\bamd\b|\bryzen\b|라이젠/i.test(cleaned)
     ? "amd"
@@ -1940,9 +1940,16 @@ export function getCatalogDeviceBySlug(slug: string): DeviceSpec | null {
   return BY_SLUG.get(slug) ?? null;
 }
 
+export function isBrandCompatible(actualBrand: string, expectedBrand: string | null): boolean {
+  if (!expectedBrand) return true;
+  const a = actualBrand.toLowerCase().trim();
+  const e = expectedBrand.toLowerCase().trim();
+  return a === e || a.startsWith(`${e} `) || a.includes(e) || e.includes(a);
+}
+
 export function isDeviceCompatibleWithGuard(device: DeviceSpec, guard: QueryGuardResult): boolean {
   if (guard.contradictory) return false;
-  if (guard.expectedBrand && device.brand.toLowerCase() !== guard.expectedBrand.toLowerCase()) {
+  if (!isBrandCompatible(device.brand, guard.expectedBrand)) {
     return false;
   }
   if (guard.platformHint === "amd" && !/amd|ryzen/i.test(`${device.canonicalName} ${device.trims.map((t) => t.cpu).join(" ")}`)) {

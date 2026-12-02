@@ -1,5 +1,11 @@
 import { MASTER_CATALOG } from "./catalog";
-import type { DeviceCategory, DeviceSpec, DeviceTrim } from "./types";
+import type {
+  DeviceCategory,
+  DeviceSpec,
+  DeviceTrim,
+  TechDomain,
+  UniversalDeviceSpec,
+} from "./types";
 
 export type Space3DMode = "performance" | "mobility";
 
@@ -10,13 +16,16 @@ export interface Space3DAxes {
   xUnit: string;
   yUnit: string;
   zUnit: string;
+  xHigherIsBetter?: boolean;
+  yHigherIsBetter?: boolean;
+  zHigherIsBetter?: boolean;
 }
 
 export interface Space3DNode {
   slug: string;
   canonicalName: string;
   shortName: string;
-  category: DeviceCategory;
+  category: DeviceCategory | TechDomain;
   trimLabel: string;
   role: "primary" | "secondary" | "peer";
   /** Raw metric values along X, Y, Z */
@@ -37,6 +46,8 @@ export interface Space3DDeltaBadge {
 
 export interface Space3DSceneData {
   mode: Space3DMode;
+  primaryModeLabel?: string;
+  secondaryModeLabel?: string;
   axes: Space3DAxes;
   nodes: Space3DNode[];
   deltaBadge: Space3DDeltaBadge | null;
@@ -186,10 +197,11 @@ function selectDomainPeers(
 }
 
 function normalizeAxis(value: number, minVal: number, maxVal: number, invert = false): number {
-  const span = Math.max(maxVal - minVal, 1e-6);
+  const span = maxVal - minVal;
+  if (Math.abs(span) < 1e-6) return 0.5;
   const ratio = Math.max(0, Math.min(1, (value - minVal) / span));
   const aligned = invert ? 1 - ratio : ratio;
-  return 0.06 + aligned * 0.88;
+  return 0.08 + aligned * 0.84;
 }
 
 export function computeRatioBadge(
@@ -385,4 +397,192 @@ export function getLandmarkPeerSlugs(scene: Space3DSceneData): Set<string> {
   out.add(sorted[0].slug);
   if (sorted.length > 1) out.add(sorted[sorted.length - 1].slug);
   return out;
+}
+
+/**
+ * Domain-adaptive 3D positioning builder for UniversalDeviceSpec (all tech categories:
+ * PC/Mac/Phone/Tablet/Camera/Audio/Monitor/Wearable/Console/CPU/GPU).
+ */
+export function buildUniversalSpace3DScene(
+  primary: UniversalDeviceSpec,
+  primaryTrimId: string | null,
+  secondary: UniversalDeviceSpec | null,
+  secondaryTrimId: string | null,
+  requestedMode: Space3DMode
+): Space3DSceneData {
+  // If both devices have legacy specs in compatible computing/mobile domains, reuse exact calibrated catalog scene
+  if (
+    primary.legacy &&
+    (!secondary || (secondary.legacy && getDomainGroup(primary.legacy.category) === getDomainGroup(secondary.legacy.category)))
+  ) {
+    const leg = buildSpace3DScene(
+      primary.legacy,
+      primaryTrimId,
+      secondary?.legacy ?? null,
+      secondaryTrimId,
+      requestedMode
+    );
+    return {
+      ...leg,
+      primaryModeLabel: "성능 3D",
+      secondaryModeLabel: "휴대 · 화면 3D",
+    };
+  }
+
+  const pTrim = (primaryTrimId ? primary.trims.find((t) => t.id === primaryTrimId) : undefined) ?? primary.trims[0];
+  const sTrim = secondary
+    ? (secondaryTrimId ? secondary.trims.find((t) => t.id === secondaryTrimId) : undefined) ?? secondary.trims[0]
+    : null;
+
+  const canUseSecondaryMode = Boolean(
+    primary.space3d.secondaryAxes &&
+      primary.space3d.secondaryCoords &&
+      (!secondary || (secondary.space3d.secondaryAxes && secondary.space3d.secondaryCoords))
+  );
+  const mode: Space3DMode = requestedMode === "mobility" && canUseSecondaryMode ? "mobility" : "performance";
+  const axisTriple =
+    mode === "mobility" && primary.space3d.secondaryAxes
+      ? primary.space3d.secondaryAxes
+      : primary.space3d.primaryAxes;
+
+  const axes: Space3DAxes = {
+    xLabel: axisTriple[0].label,
+    yLabel: axisTriple[1].label,
+    zLabel: axisTriple[2].label,
+    xUnit: axisTriple[0].unit,
+    yUnit: axisTriple[1].unit,
+    zUnit: axisTriple[2].unit,
+    xHigherIsBetter: axisTriple[0].higherIsBetter,
+    yHigherIsBetter: axisTriple[1].higherIsBetter,
+    zHigherIsBetter: axisTriple[2].higherIsBetter,
+  };
+
+  const pCoords =
+    mode === "mobility"
+      ? pTrim?.secondaryXyzOverride ?? primary.space3d.secondaryCoords ?? primary.space3d.primaryCoords
+      : pTrim?.xyzOverride ?? primary.space3d.primaryCoords;
+
+  const rawEntries: Array<{
+    slug: string;
+    canonicalName: string;
+    shortName: string;
+    category: TechDomain;
+    trimLabel: string;
+    role: "primary" | "secondary" | "peer";
+    x: number;
+    y: number;
+    z: number;
+  }> = [
+    {
+      slug: primary.slug,
+      canonicalName: primary.canonicalName,
+      shortName: primary.shortName,
+      category: primary.domain,
+      trimLabel: pTrim?.label ?? "",
+      role: "primary",
+      x: pCoords[0],
+      y: pCoords[1],
+      z: pCoords[2],
+    },
+  ];
+
+  const excludeSlugs = new Set<string>([primary.slug]);
+
+  if (secondary) {
+    excludeSlugs.add(secondary.slug);
+    // Prefer peer coordinates from primary's space if secondary was listed as a peer (guarantees same axis scale!)
+    const matchedPeer = primary.space3d.peers.find(
+      (p) => p.slug === secondary.slug || p.canonicalName.toLowerCase() === secondary.canonicalName.toLowerCase()
+    );
+    let sCoords: [number, number, number];
+    if (matchedPeer && mode === "performance") {
+      sCoords = [matchedPeer.x, matchedPeer.y, matchedPeer.z];
+    } else if (matchedPeer && mode === "mobility" && matchedPeer.mx && matchedPeer.my && matchedPeer.mz) {
+      sCoords = [matchedPeer.mx, matchedPeer.my, matchedPeer.mz];
+    } else {
+      sCoords =
+        mode === "mobility"
+          ? sTrim?.secondaryXyzOverride ?? secondary.space3d.secondaryCoords ?? secondary.space3d.primaryCoords
+          : sTrim?.xyzOverride ?? secondary.space3d.primaryCoords;
+    }
+
+    rawEntries.push({
+      slug: secondary.slug,
+      canonicalName: secondary.canonicalName,
+      shortName: secondary.shortName,
+      category: secondary.domain,
+      trimLabel: sTrim?.label ?? "",
+      role: "secondary",
+      x: sCoords[0],
+      y: sCoords[1],
+      z: sCoords[2],
+    });
+  }
+
+  for (const peer of primary.space3d.peers) {
+    if (excludeSlugs.has(peer.slug)) continue;
+    if (secondary && peer.canonicalName.toLowerCase() === secondary.canonicalName.toLowerCase()) continue;
+    const x = mode === "mobility" && peer.mx ? peer.mx : peer.x;
+    const y = mode === "mobility" && peer.my ? peer.my : peer.y;
+    const z = mode === "mobility" && peer.mz ? peer.mz : peer.z;
+    if (x <= 0 || y <= 0 || z <= 0) continue;
+    rawEntries.push({
+      slug: peer.slug,
+      canonicalName: peer.canonicalName,
+      shortName: peer.shortName,
+      category: primary.domain,
+      trimLabel: peer.trimLabel ?? "",
+      role: "peer",
+      x,
+      y,
+      z,
+    });
+  }
+
+  const xs = rawEntries.map((e) => e.x);
+  const ys = rawEntries.map((e) => e.y);
+  const zs = rawEntries.map((e) => e.z);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const minZ = Math.min(...zs);
+  const maxZ = Math.max(...zs);
+
+  const nodes: Space3DNode[] = rawEntries.map((e) => ({
+    slug: e.slug,
+    canonicalName: e.canonicalName,
+    shortName: e.shortName,
+    category: e.category,
+    trimLabel: e.trimLabel,
+    role: e.role,
+    rawX: e.x,
+    rawY: e.y,
+    rawZ: e.z,
+    nx: normalizeAxis(e.x, minX, maxX, !axisTriple[0].higherIsBetter),
+    ny: normalizeAxis(e.y, minY, maxY, !axisTriple[1].higherIsBetter),
+    nz: normalizeAxis(e.z, minZ, maxZ, !axisTriple[2].higherIsBetter),
+  }));
+
+  let deltaBadge: Space3DDeltaBadge | null = null;
+  if (secondary) {
+    const pNode = nodes[0];
+    const sNode = nodes[1];
+    const r = computeRatioBadge(pNode.rawY, sNode.rawY, axisTriple[1].higherIsBetter);
+    deltaBadge = {
+      axisLabel: axisTriple[1].label.split(/\s*\(/)[0],
+      ratioText: r.winner === "tie" ? "동급" : r.label,
+      winner: r.winner,
+    };
+  }
+
+  return {
+    mode,
+    primaryModeLabel: primary.space3d.primaryModeLabel || "핵심 체급 3D",
+    secondaryModeLabel: primary.space3d.secondaryModeLabel || "휴대 · 화면 3D",
+    axes,
+    nodes,
+    deltaBadge,
+    canUseMobilityMode: canUseSecondaryMode,
+  };
 }
