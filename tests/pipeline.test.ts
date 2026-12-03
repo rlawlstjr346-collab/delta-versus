@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import chips from "@/lib/geekbench-chips.json";
 import { lookupCompute, lookupCpu, normalizeChipName, strictMatch } from "@/lib/geekbench";
-import { normalizeDevice } from "@/lib/schema";
-import { __resetGeminiState, extractJson, englishQuery, familyWords, missingSiblingChips, mergeSiblingTiers, officialChips, enrichWithGeekbench, htmlToText, numberInEvidence, specLinks, loadCooldowns, isCacheable, parse429, quotaMessage, nameContradictsQuery, parseKeys, pruneToQuery, searchDevice, verifyAgainstEvidence, type D1Like } from "@/lib/spec-search";
+import { gpuChoices, normalizeDevice, ramChoices, storageChoices } from "@/lib/schema";
+import { __resetGeminiState, extractJson, englishQuery, familyWords, missingSiblingChips, mergeSiblingParts, officialChips, enrichWithGeekbench, htmlToText, numberInEvidence, specLinks, loadCooldowns, isCacheable, parse429, quotaMessage, nameContradictsQuery, parseKeys, pruneToQuery, searchDevice, verifyAgainstEvidence, type D1Like } from "@/lib/spec-search";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -306,24 +306,24 @@ describe("맥미니 m5 공식 통합 라인업", () => {
     })!;
   it("이름이 M6 와 M5 Pro 를 함께 부르면 둘 다 남기고 M5 Pro 를 기본 선택으로 올린다", () => {
     const d = pruneToQuery(mix(), "맥미니 m5");
-    expect(d.variants[0].tiers.map((t) => t.processor)).toEqual(["Apple M5 Pro", "Apple M5 Pro", "Apple M6"]);
+    expect(d.variants[0].cpus.map((c) => c.name)).toEqual(["Apple M5 Pro", "Apple M5 Pro", "Apple M6"]);
   });
   it("공식 통합이 아닌데 다른 칩만 섞이면 여전히 걸러낸다", () => {
     const d = pruneToQuery({ ...mix(), name: "Mac mini (M5 Pro)" }, "맥미니 m5");
-    expect(d.variants[0].tiers.map((t) => t.processor)).toEqual(["Apple M5 Pro", "Apple M5 Pro"]);
+    expect(d.variants[0].cpus.map((c) => c.name)).toEqual(["Apple M5 Pro", "Apple M5 Pro"]);
   });
   it("제품명이 짧아도 같은 모델의 다른 칩 구성이 근거에 있으면 남긴다", () => {
     const d = pruneToQuery({ ...mix(), name: "Mac mini" }, "맥미니 m5", "Mac mini Apple M6 chip … Apple M5 Pro chip");
-    expect(d.variants[0].tiers.map((t) => t.processor)).toEqual(["Apple M5 Pro", "Apple M5 Pro", "Apple M6"]);
-    expect(pruneToQuery({ ...mix(), name: "Mac mini" }, "맥미니 m5", "Apple M5 Pro chip only").variants[0].tiers).toHaveLength(2);
+    expect(d.variants[0].cpus.map((c) => c.name)).toEqual(["Apple M5 Pro", "Apple M5 Pro", "Apple M6"]);
+    expect(pruneToQuery({ ...mix(), name: "Mac mini" }, "맥미니 m5", "Apple M5 Pro chip only").variants[0].cpus).toHaveLength(2);
     // 별도 variant 로 나뉘어도 공식 사양서에 함께 있으면 남긴다
-    const split = { ...mix(), name: "Mac mini", variants: [{ ...mix().variants[0], id: "v0", label: "Mac mini (M6)", tiers: [mix().variants[0].tiers[0]] }, { ...mix().variants[0], id: "v1", label: "Mac mini (M5 Pro)", tiers: mix().variants[0].tiers.slice(1) }] };
+    const split = { ...mix(), name: "Mac mini", variants: [{ ...mix().variants[0], id: "v0", label: "Mac mini (M6)", cpus: [mix().variants[0].cpus[0]] }, { ...mix().variants[0], id: "v1", label: "Mac mini (M5 Pro)", cpus: mix().variants[0].cpus.slice(1) }] };
     expect(pruneToQuery(split, "맥미니 m5", "Apple M6 chip … Apple M5 Pro chip").variants.map((v) => v.label)).toEqual(["Mac mini (M5 Pro)", "Mac mini (M6)"]);
     expect(pruneToQuery(split, "맥미니 m5").variants.map((v) => v.label)).toEqual(["Mac mini (M5 Pro)"]);
   });
   it("tier 마다 자기 코어 수의 Geekbench 6 점수가 붙는다", async () => {
     const d = await enrichWithGeekbench(pruneToQuery(mix(), "맥미니 m5"));
-    const [p15, p18, m6] = d.variants[0].tiers;
+    const [p15, p18, m6] = d.variants[0].cpus;
     expect(p15.metrics.gb6Multi).toBe(chips.cpu["Apple M5 Pro 15-Core"].multi);
     expect(p18.metrics.gb6Multi).toBe(chips.cpu["Apple M5 Pro 18-Core"].multi);
     expect(m6.metrics.gb6Single).toBe(chips.cpu["Apple M6"].single);
@@ -345,12 +345,12 @@ describe("표에 없는 신규 칩", () => {
   it("근거 본문에 그대로 있는 Geekbench 6 수치만 채택하고 chip_gb6: 에 저장한다", async () => {
     const { db, rows } = memDb();
     const d = await enrichWithGeekbench(unknown(), { db, evidence: "Zeta Z1 Quantum scores 3,120 single-core and 15,480 multi-core in Geekbench 6." });
-    expect(d.variants[0].tiers[0].metrics).toMatchObject({ gb6Single: 3120, gb6Multi: 15480 });
+    expect(d.variants[0].cpus[0].metrics).toMatchObject({ gb6Single: 3120, gb6Multi: 15480 });
     expect([...rows.keys()].some((k) => k.startsWith("chip_gb6:"))).toBe(true);
   });
   it("근거에 없는 숫자(모델 추측)는 버린다", async () => {
     const d = await enrichWithGeekbench(unknown(), { evidence: "Zeta Z1 Quantum is a new chip." });
-    expect(d.variants[0].tiers[0].metrics.gb6Single).toBeUndefined();
+    expect(d.variants[0].cpus[0].metrics.gb6Single).toBeUndefined();
     expect(numberInEvidence(3120, "score 31200")).toBe(false);
     expect(numberInEvidence(3120, "score 3,120 pts")).toBe(true);
   });
@@ -368,6 +368,11 @@ describe("칩 이름 표기 정규화", () => {
     expect(lookupCpu("M5 Pro with 18-core CPU and 20-core GPU", 18)!.matched).toBe("Apple M5 Pro 18-Core");
     expect(lookupCompute("M5 Pro with 18-core CPU and 20-core GPU", 20)!.matched).toBe("Apple M5 Pro 20-Core GPU");
     expect(lookupCpu("Apple M4 Max chip with 14-core CPU", 14)!.matched).toBe("Apple M4 Max 14-Core");
+    // 워크스테이션 GPU: 메모리 표기(6GB GDDR7)·Laptop 생략 표기
+    expect(lookupCompute("NVIDIA RTX PRO 500 Blackwell Generation 6GB GDDR7", null, { laptop: true })!.matched).toBe("NVIDIA RTX PRO 500 Blackwell Generation Laptop");
+    expect(lookupCompute("NVIDIA RTX PRO 2000 Blackwell Generation 8GB GDDR7 Laptop GPU", null, { laptop: true })!.matched).toBe("NVIDIA RTX PRO 2000 Blackwell Generation Laptop");
+    expect(lookupCompute("RTX 2000 Ada", null, { laptop: true })!.matched).toBe("NVIDIA RTX 2000 Ada Generation Laptop");
+    expect(lookupCompute("NVIDIA GeForce RTX 3050 4GB Laptop GPU", null, { laptop: true })!.matched).toBe("NVIDIA GeForce RTX 3050 4GB Laptop GPU");
   });
   it("다른 코어 수로 측정된 행은 붙이지 않는다 (미계측 tier 는 null)", () => {
     expect(lookupCpu("Apple M6", 10)).toBeNull();
@@ -402,17 +407,25 @@ describe("공식 통합 라인업 보강", () => {
     expect(missingSiblingChips(onlyPro(), "맥미니 m5", "Apple M5 Pro chip only")).toEqual([]);
   });
   it("사양서에 있는 칩 등급만 덧붙이고 질의 칩이 기본 선택으로 남는다", () => {
-    const raw = { tiers: [{ label: "M6", processor: "Apple M6", ramGb: "16,24,32", metrics: { cpuCores: 12, gpuCores: 12 } }, { label: "M7", processor: "Apple M7", metrics: { cpuCores: 14 } }] };
-    const d = pruneToQuery(mergeSiblingTiers(onlyPro(), raw, ["m6", "m7"], official), "맥미니 m5", official);
-    const tiers = d.variants[0].tiers;
-    expect(tiers.map((t) => t.processor)).toEqual(["Apple M5 Pro", "Apple M6"]);
-    expect(new Set(tiers.map((t) => t.id)).size).toBe(2);
-    expect(tiers[1].ramGb).toEqual([16, 24, 32]);
+    const raw = {
+      cpus: [{ id: "x1", label: "M6", name: "Apple M6", cpuCores: 12 }, { id: "x2", label: "M7", name: "Apple M7", cpuCores: 14 }],
+      gpus: [{ label: "12코어 GPU", name: "Apple M6 12-core GPU", type: "integrated", gpuCores: 12, cpuIds: ["x1"] }],
+      ramOptions: [{ gb: "16,24,32", cpuIds: ["x1"] }],
+    };
+    const d = pruneToQuery(mergeSiblingParts(onlyPro(), raw, ["m6", "m7"], official), "맥미니 m5", official);
+    const v = d.variants[0];
+    expect(v.cpus.map((c) => c.name)).toEqual(["Apple M5 Pro", "Apple M6"]);
+    expect(new Set(v.cpus.map((c) => c.id)).size).toBe(2);
+    // M6 전용 메모리(16·24·32GB)는 M6 에만 — M5 Pro 에 32GB 가 섞이지 않는다
+    const m6 = v.cpus[1].id;
+    expect(ramChoices(v, m6).map((o) => o.gb)).toEqual([16, 24, 32]);
+    expect(ramChoices(v, v.cpus[0].id).map((o) => o.gb)).not.toContain(32);
+    expect(gpuChoices(v, m6).map((g) => g.metrics.gpuCores)).toEqual([12]);
   });
   it("맥미니 m6 질의는 M6 가 기본 선택", () => {
-    const d = pruneToQuery(mergeSiblingTiers(onlyPro(), { tiers: [{ label: "M6", processor: "Apple M6", metrics: { cpuCores: 12 } }] }, ["m6"], official), "맥미니 m6", official);
-    expect(d.variants[0].tiers[0].processor).toBe("Apple M6");
-    expect(d.variants[0].tiers.length).toBe(2);
+    const d = pruneToQuery(mergeSiblingParts(onlyPro(), { cpus: [{ id: "x1", label: "M6", name: "Apple M6", cpuCores: 12 }] }, ["m6"], official), "맥미니 m6", official);
+    expect(d.variants[0].cpus[0].name).toBe("Apple M6");
+    expect(d.variants[0].cpus.length).toBe(2);
   });
   it("제품군 단어에서 칩 등급어를 뺀다", () => {
     expect(familyWords("Mac Studio m4 Max")).toEqual(["mac", "studio"]);
@@ -423,7 +436,7 @@ describe("공식 통합 라인업 보강", () => {
 
 describe("같은 칩 등급 병합", () => {
   it("공식 사양표 열(Model 1~3)로 쪼개진 같은 칩 구성을 하나로 합친다", async () => {
-    const { mergeSameChipTiers } = await import("@/lib/spec-search");
+    const { mergeSameCpus } = await import("@/lib/spec-search");
     const d = normalizeDevice({
       raw: { name: "Mac mini", brand: "Apple", domain: "computer", variants: [{ label: "2026", tiers: [
         { label: "M6", processor: "Apple M6", ramGb: "16", storageGb: "256", metrics: { cpuCores: 12, gpuCores: 12 } },
@@ -434,10 +447,10 @@ describe("같은 칩 등급 병합", () => {
       provenance: "sourced",
       sources: [],
     })!;
-    const tiers = mergeSameChipTiers(d).variants[0].tiers;
-    expect(tiers.map((t) => `${t.processor}/${t.metrics.cpuCores}`)).toEqual(["Apple M6/12", "Apple M5 Pro/15", "Apple M5 Pro/18"]);
-    expect(tiers[0].ramGb).toEqual([16, 24, 32]);
-    expect(tiers[0].storageGb).toEqual([256, 512]);
+    const v = mergeSameCpus(d).variants[0];
+    expect(v.cpus.map((c) => `${c.name}/${c.metrics.cpuCores}`)).toEqual(["Apple M6/12", "Apple M5 Pro/15", "Apple M5 Pro/18"]);
+    expect(ramChoices(v, v.cpus[0].id).map((o) => o.gb)).toEqual([16, 24, 32]);
+    expect(storageChoices(v, v.cpus[0].id).map((o) => o.gb)).toEqual([256, 512]);
   });
 });
 
@@ -447,5 +460,91 @@ describe("Apple 사양서 HTML 엔티티", () => {
     const text = htmlToText('<li>Apple M5 Pro chip</li><li>15&#x2011;core CPU</li><li role="listitem">M5 Pro with 18&#x2011;core CPU and 20&#x2011;core GPU</li>');
     expect(text).toContain("18‑core CPU");
     expect(officialConfigs(text).map((c) => `${c.tokens.join(" ")}/${c.cpu}`)).toEqual(["m5 pro/15", "m5 pro/18"]);
+  });
+});
+
+describe("노트북 공식 제원 정확도", () => {
+  it("모델 경계: P16v ≠ P16s ≠ P16", async () => {
+    const { stripSiblingLines } = await import("@/lib/spec-search");
+    expect(nameContradictsQuery("Lenovo ThinkPad P16s Gen 2", "씽크패드 p16v")).toBe(true);
+    expect(nameContradictsQuery("Lenovo ThinkPad P16 Gen 2", "씽크패드 p16v")).toBe(true);
+    expect(nameContradictsQuery("Lenovo ThinkPad P16v", "씽크패드 p16v")).toBe(false);
+    const text = "ThinkPad P16v Gen 2 weighs 2.2 kg\nThinkPad P16s Gen 2 weighs 1.59 kg\nP16 and P16v share docks";
+    expect(stripSiblingLines(text, ["p16v"])).toBe("ThinkPad P16v Gen 2 weighs 2.2 kg\nP16 and P16v share docks");
+  });
+
+  it("근거에 없는 합성 GPU 명칭(RTX PRO 2000 Ada)을 버리고 실제 옵션은 남긴다", async () => {
+    const { dropUnsourcedOptions, optionInEvidence } = await import("@/lib/spec-search");
+    const ev = "NVIDIA® RTX 2000 Ada Generation Laptop GPU 8GB GDDR6\nNVIDIA RTX PRO 2000 Blackwell Generation Laptop GPU\nIntel® Core™ Ultra 7 165H";
+    expect(optionInEvidence("NVIDIA RTX PRO 2000 Ada Generation Laptop GPU", ev)).toBe(false);
+    expect(optionInEvidence("NVIDIA RTX 2000 Ada Generation Laptop GPU", ev)).toBe(true);
+    const d = normalizeDevice({
+      raw: { name: "ThinkPad P16v", domain: "computer", variants: [{ label: "Gen 2", cpus: [{ id: "c1", label: "Ultra 7 165H", name: "Intel Core Ultra 7 165H" }], gpus: [
+        { label: "RTX 2000 Ada", name: "NVIDIA RTX 2000 Ada Generation Laptop GPU", type: "discrete" },
+        { label: "RTX PRO 2000 Ada", name: "NVIDIA RTX PRO 2000 Ada Generation Laptop GPU", type: "discrete" },
+        { label: "Arc", name: "Intel Arc Graphics", type: "integrated" },
+      ] }] },
+      provenance: "sourced",
+      sources: [],
+    })!;
+    expect(dropUnsourcedOptions(d, ev).variants[0].gpus.map((g) => g.label)).toEqual(["RTX 2000 Ada", "Arc"]);
+  });
+
+  it("Notebookcheck 검색 표에서 같은 모델 SKU 행만 읽는다", async () => {
+    const { parseNotebookcheckRows } = await import("@/lib/spec-search");
+    const html = `<tr class="odd" >
+<td><span>14.08.2026</span></td><td width="30px"><span class="rating"><span class="average">76%</span></span></td><td><a href="https://www.notebookcheck.net/x.1.0.html">Lenovo ThinkPad P16v G3 21RS</a> | External Review (3&nbsp;ratings)<br/>NVIDIA RTX PRO 2000 Blackwell Generation Laptop, Intel Core Ultra 7 255H, 16.00"  1920x1200, 2.193&nbsp;kg, 2.825,00&nbsp;Euro</td></tr>
+<tr><td><span>05.01.2024</span></td><td>86%</td><td><a href="https://www.notebookcheck.net/y.2.0.html">Lenovo ThinkPad P16s G2 review</a> | Review | <a href="#c">[+] Add to comparison</a><br/>Lenovo ThinkPad P16s G2 <br/>: NVIDIA RTX A500 Laptop GPU, AMD Ryzen 7 PRO 7840U, 16.00" 1920x1200, 1.59 kg</td></tr>`;
+    const rows = parseNotebookcheckRows(html, ["p16v"], ["thinkpad"]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ model: "Lenovo ThinkPad P16v G3 21RS", url: "https://www.notebookcheck.net/x.1.0.html" });
+    expect(rows[0].spec).toContain("2.193 kg");
+  });
+
+  it("PSREF 사양서 폴더명", async () => {
+    const { psrefModel } = await import("@/lib/spec-search");
+    expect(psrefModel("ThinkPad p16v")).toBe("ThinkPad_P16v");
+    expect(psrefModel("ThinkPad x1 carbon gen 12")).toBe("ThinkPad_X1_Carbon");
+    expect(psrefModel("LG gram Pro 16")).toBeNull();
+  });
+
+  it("등급 없는 Intel 내장 그래픽을 CPU 로 특정하고, CPU 마다 다르면 나눈다", async () => {
+    const { intelIgpuFor } = await import("@/lib/geekbench");
+    const { splitIntelIgpus } = await import("@/lib/spec-search");
+    expect(intelIgpuFor("Intel Arc Graphics", "Intel Core Ultra 5 135H")).toBe("Intel Arc 7-Core iGPU");
+    expect(intelIgpuFor("Intel Arc Graphics", "Intel Core Ultra 7 255H")).toBe("Intel Arc Graphics 140T");
+    expect(intelIgpuFor("Intel Iris Xe Graphics", "Intel Core i5-13500H")).toBe("Intel Iris Xe Graphics G7 80EUs");
+    expect(intelIgpuFor("AMD Radeon 780M", "AMD Ryzen 7 7840HS")).toBeNull();
+    expect(intelIgpuFor("Intel Graphics", "Intel Core Ultra 7 165H")).toBeNull();
+    const d = normalizeDevice({
+      raw: { name: "ThinkPad P16v", domain: "computer", portable: true, variants: [{ label: "Gen 1 Intel", cpus: [{ label: "i5", name: "Intel Core i5-13500H" }, { label: "i7", name: "Intel Core i7-13700H" }], gpus: [{ label: "Iris Xe", name: "Intel Iris Xe Graphics", type: "integrated" }, { label: "RTX A1000", name: "NVIDIA RTX A1000 Laptop GPU", type: "discrete" }] }] },
+      provenance: "sourced",
+      sources: [],
+    })!;
+    await enrichWithGeekbench(d);
+    const v = d.variants[0];
+    expect(gpuChoices(v, "c0").map((g) => g.name)).toEqual(["Intel Iris Xe Graphics G7 80EUs", "NVIDIA RTX A1000 Laptop GPU"]);
+    expect(gpuChoices(v, "c1").map((g) => g.name)).toEqual(["Intel Iris Xe Graphics G7 96EUs", "NVIDIA RTX A1000 Laptop GPU"]);
+    expect(v.gpus.every((g) => (g.metrics.gb6Compute ?? 0) > 0)).toBe(true);
+    expect(v.cpus.every((c) => (c.metrics.gb6Multi ?? 0) > 0)).toBe(true);
+  });
+});
+
+describe("내장 그래픽 ↔ 프로세서 결합", () => {
+  it("사양서 프로세서 표의 그래픽 칸으로 CPU 마다 자기 내장 그래픽만 남긴다", async () => {
+    const { bindIntegratedGpus } = await import("@/lib/spec-search");
+    const ev = "Processor Name Cores Graphics\nAMD Ryzen™ AI 5 PRO 440\n6\n3.6GHz\nAMD Radeon™ 840M Graphics\nAMD Ryzen™ AI 7 PRO 450\n8\nAMD Radeon™ 860M Graphics\nAMD Ryzen™ AI 9 HX PRO 470\n12\nAMD Radeon™ 890M Graphics";
+    const d = normalizeDevice({
+      raw: { name: "ThinkPad P16s", domain: "computer", variants: [{ label: "Gen 5 AMD", cpus: [{ label: "440", name: "AMD Ryzen AI 5 PRO 440" }, { label: "450", name: "AMD Ryzen AI 7 PRO 450" }, { label: "470", name: "AMD Ryzen AI 9 HX PRO 470" }], gpus: [
+        { label: "840M", name: "AMD Radeon 840M", type: "integrated" }, { label: "860M", name: "AMD Radeon 860M", type: "integrated" }, { label: "890M", name: "AMD Radeon 890M", type: "integrated" },
+        { label: "RTX PRO 500", name: "NVIDIA RTX PRO 500 Blackwell Generation Laptop GPU", type: "discrete" },
+      ] }] },
+      provenance: "sourced",
+      sources: [],
+    })!;
+    bindIntegratedGpus(d, ev);
+    const v = d.variants[0];
+    expect(gpuChoices(v, "c0").map((g) => g.label)).toEqual(["840M", "RTX PRO 500"]);
+    expect(gpuChoices(v, "c2").map((g) => g.label)).toEqual(["890M", "RTX PRO 500"]);
   });
 });

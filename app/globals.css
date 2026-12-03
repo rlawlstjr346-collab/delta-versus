@@ -75,29 +75,96 @@ a:hover {
   white-space: nowrap;
 }
 
-/* 상단 2px 로딩 바 */
+/* 상단 3px 진행 바 — 단계에 따라 채워지고(transform) 위로 빛이 흐른다 */
 .loadbar {
   position: fixed;
   inset: 0 0 auto 0;
-  height: 2px;
+  height: 3px;
   z-index: 80;
   overflow: hidden;
   pointer-events: none;
+  background: var(--blue-soft);
+}
+.loadbar-fill {
+  position: absolute;
+  inset: 0;
+  background: var(--blue);
+  transform-origin: 0 50%;
+  transition: transform 600ms var(--ease-out);
 }
 .loadbar::after {
   content: "";
   position: absolute;
   inset: 0;
-  background: var(--blue);
-  transform-origin: 0 50%;
-  animation: loadbar 1.6s var(--ease-out) infinite;
+  width: 40%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.7), transparent);
+  animation: loadbar 1.2s linear infinite;
 }
 @keyframes loadbar {
   0% {
-    transform: translateX(-100%) scaleX(0.4);
+    transform: translateX(-100%);
   }
   100% {
-    transform: translateX(100%) scaleX(0.9);
+    transform: translateX(260%);
+  }
+}
+
+/* 검색 대기 패널 */
+.wait {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin: 0.25rem 0 1rem;
+}
+.wait .spin {
+  width: 20px;
+  height: 20px;
+  border-width: 2px;
+}
+.wait-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+.wait-time {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.9375rem;
+  font-weight: 600;
+  color: var(--blue);
+  min-width: 4.5ch;
+  text-align: right;
+}
+.steps.v4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.5rem 1rem;
+}
+.compare .steps.v4 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.steps.v4 li {
+  align-items: flex-start;
+  line-height: 1.35;
+  word-break: keep-all;
+}
+.steps.v4 .step-dot {
+  flex: none;
+}
+.step-num {
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  margin-right: 0.15rem;
+}
+@media (max-width: 640px) {
+  .steps.v4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .loadbar::after {
+    animation: none;
   }
 }
 
@@ -172,12 +239,19 @@ a:hover {
   text-decoration: none;
 }
 
+/* 인쇄: 헤더를 문서 맨 위에만 */
+@media print {
+  .gnav {
+    position: absolute;
+  }
+}
+/* 상단 유리 헤더 (sticky). 아래로 지나가는 3D 그래프 축 이름·라벨이 비쳐 겹쳐 보이지 않도록 불투명도를 높인다 */
 .gnav {
   position: sticky;
   top: 0;
   z-index: 60;
   height: 3.25rem;
-  background: rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.97);
   backdrop-filter: saturate(180%) blur(20px);
   -webkit-backdrop-filter: saturate(180%) blur(20px);
   border-bottom: 1px solid var(--line);

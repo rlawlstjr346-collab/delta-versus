@@ -7,7 +7,8 @@
 //   모든 Gemini 호출은 /v1beta/models 로 확인된 모델만 쓰고, 키가 여러 개면 429 즉시 다음 키로 넘긴다.
 //   + Geekbench 6 공개 데이터로 실측 점수 결합.
 // 오류(네트워크·쿼터·파싱)는 error 로, 그라운딩 검색이 '없음'이라고 답한 경우에만 not_found 로 돌려준다.
-import { chipKey, lookupCompute, lookupCpu, tokens as chipTokens } from "./geekbench";
+import { chipKey, intelIgpuFor, lookupCompute, lookupCpu, tokens as chipTokens } from "./geekbench";
+import { pdfText } from "./pdf-text";
 import { isSafeHttpUrl, normalizeDevice, type Device, type SourceLink } from "./schema";
 
 // ---------------------------------------------------------------------------
@@ -65,7 +66,8 @@ export type SearchResult =
   | { status: "not_found"; query: string; message: string }
   | { status: "error"; code: ErrorCode; message: string; retryable: true; /** 다시 시도 가능까지 남은 초 (한도 초과 시) */ retryAfterSec?: number; /** 캐시에 있는 비슷한 기기 */ suggestions?: string[] };
 
-export type Stage = "spec" | "bench" | "sheet";
+/** 실시간 진행 단계: ① 모델·출시연식 식별 → ② 공식 사양서·벤치마크 수집 → ③ 출고 CTO 부품 옵션 구성 → ④ 실측 점수 검증 */
+export type Stage = "identify" | "collect" | "compose" | "verify";
 
 export class UpstreamError extends Error {
   constructor(
@@ -132,9 +134,15 @@ async function readCache(db: D1Like | undefined, q: string, allowStale = false):
   try {
     const row = await db.prepare("SELECT payload, updated_at FROM device_cache WHERE cache_key = ?1").bind(key).first<{ payload: string; updated_at: number }>();
     if (!row || (!allowStale && Date.now() - row.updated_at > CACHE_MAX_AGE)) return null;
-    const d = JSON.parse(row.payload) as Device;
-    if (d.schema !== "clean_v1" || !isCacheable(d)) return null;
-    memSet(key, row.payload);
+    let d = JSON.parse(row.payload) as Device;
+    if (!isCacheable(d)) return null;
+    // 구 clean_v1(칩셋 tiers 묶음) 캐시는 부품 독립 구조로 변환하고 점수표를 다시 붙인다
+    if ((d.schema as string) !== "clean_v2") {
+      const up = normalizeDevice({ raw: d, provenance: d.provenance, sources: d.sources, now: d.fetchedAt });
+      if (!up) return null;
+      d = await enrichWithGeekbench(up, { db });
+    }
+    memSet(key, JSON.stringify(d));
     return d;
   } catch {
     return null;
@@ -188,28 +196,37 @@ export function buildPrompt(query: string, today: string): string {
 Search the web now. Prefer the manufacturer's official tech-specs page (e.g. the maker's own spec page, PSREF, product support pages) and established spec/benchmark databases (GSMArena, Notebookcheck, TechPowerUp, RTINGS, Geekbench Browser). Decide existence ONLY from what you find in search results, never from your memory of what has been released.
 
 Structure the answer exactly as the product was officially sold:
-- "variants": one entry per physically distinct model that was actually released (e.g. different screen sizes / bodies / release years in the lineup the user means). Never merge or invent combinations that were not sold. A product with one body has exactly one variant.
-- "tiers": inside each variant, every officially offered chip/processor configuration (with its GPU core configuration), each with the RAM options (GB) and storage options (GB) actually sold for that tier, written as comma-separated GB numbers inside a string (e.g. "16,24,32" and "512,1024,2048").
-- "displays": only when the buyer can pick between different panels (e.g. glossy vs nano-texture, different resolutions); otherwise [].
-- Geekbench 6 scores (gb6Single, gb6Multi, gb6Compute) only if you see them on Geekbench Browser or a reputable review; otherwise null. Never use Cinebench, 3DMark, AnTuTu or other benchmarks.
+- "variants": one entry per generation / platform / body that was actually released, newest first. Laptops and PCs that come in generations get one variant per generation and platform, with the exact name and launch year in the label (e.g. "Gen 3 · 2025", "Gen 2 · 2024", "Gen 1 Intel · 2023", "Gen 1 AMD · 2023"); Apple-style bodies use labels like "14형 (2023)". Only include generations of exactly the model the user typed (a different suffix such as P16s vs P16v vs P16 is a different model). Never merge generations or invent combinations.
+- Inside each variant, list every factory (CTO) part option buyers could order for that generation as independent lists:
+  - "cpus": every processor option. "id" ("c1", "c2" …), short "label", "name" exactly as Geekbench/Intel/AMD/Apple name it (e.g. "Intel Core Ultra 7 165H", "AMD Ryzen 7 PRO 7840HS", "Apple M5 Pro"), "cpuCores".
+  - "gpus": every graphics option, integrated AND discrete, with the vendor's exact name (e.g. "Intel Arc Graphics", "NVIDIA RTX 2000 Ada Generation Laptop GPU", "NVIDIA RTX PRO 2000 Blackwell Generation Laptop GPU"; never mix generation names), "type": "integrated" | "discrete", "vramGb", "gpuCores". "cpuIds" lists processor ids ONLY when that graphics option can be ordered only with those processors (an Apple chip's GPU belongs to that chip); otherwise [].
+  - "displays": every panel option with "label" (short Korean, e.g. "16형 WUXGA IPS 300nits"), "resolution", "panel", "displayInch", "brightnessNits", "refreshHz".
+  - "ramOptions": [{"gb": "16,32,64", "cpuIds": [], "upgradeable": true}] — capacities as comma-separated GB inside a string; "upgradeable" true for SO-DIMM slots, false for soldered/onboard; use cpuIds when capacities differ by processor (e.g. an Apple chip's own memory options).
+  - "storageOptions": [{"gb": "512,1024,2048", "cpuIds": []}] (1TB = 1024).
+  - "batteries": only when buyers can choose different batteries: [{"label": "90Wh", "batteryWh": 90, "weightG": null}] (weightG when the maker states a different weight).
+  - "metrics": body metrics common to that generation (starting weightG, thicknessMm, displayInch, batteryWh when only one battery).
+  - "specGroups": that generation's own detailed specs, at most 5 groups × 6 rows, Korean titles/labels, concise values. Do not add a summary group such as "주요 사양".
+- Geekbench 6 scores (gb6Single, gb6Multi on cpus; gb6Compute on gpus) only if you see them on Geekbench Browser or a reputable review; otherwise null. Never use Cinebench, 3DMark, AnTuTu or other benchmarks.
 - Units are fixed: weightG in grams, batteryWh (watt-hours) or batteryMah (milliamp-hours) as physical capacity only — never playback/usage hours; brightnessNits in nits; refreshHz; displayInch; thicknessMm; powerW (TDP/TGP); vramGb; memoryBandwidthGbs; sensorMp; burstFps; driverMm. Use null when unknown. Plain numbers only.
-- For discrete or laptop GPUs keep the exact name including "Laptop GPU" when it is a laptop part.
-- Labels must be short natural Korean (e.g. variant label like "14형 (2023)"; tier label like the chip name with core counts). specGroups: at most 6 groups × 6 rows, Korean titles/labels, concise values, no marketing sentences.
+- Products without part choices (cameras, audio, phones with one chip) still use one cpus entry for the chip when there is one, and empty lists otherwise.
 
 If no real product matching the query can be found in search results, reply {"found": false, "reason": "<one Korean sentence>"}.
 
 Reply with ONE JSON object only, no prose, in this shape:
 {"found": true,
- "name": "official full product name",
+ "name": "official full product name (series name without generation when several generations are listed)",
  "brand": "maker",
  "domain": "computer|phone|tablet|gpu|camera|audio|wearable|other",
  "portable": true,
  "variants": [{"label": "", "year": 2024,
-   "metrics": {"weightG": null, "batteryWh": null, "batteryMah": null, "brightnessNits": null, "refreshHz": null, "displayInch": null, "thicknessMm": null, "powerW": null, "sensorMp": null, "burstFps": null, "driverMm": null, "vramGb": null, "memoryBandwidthGbs": null},
-   "tiers": [{"label": "", "processor": "chip name as Geekbench lists it", "gpu": "", "ramGb": "16,24", "storageGb": "512,1024",
-     "metrics": {"cpuCores": null, "gpuCores": null, "gb6Single": null, "gb6Multi": null, "gb6Compute": null, "powerW": null}}],
-   "displays": []}],
- "specGroups": [{"title": "", "rows": [{"label": "", "value": ""}]}],
+   "metrics": {"weightG": null, "batteryWh": null, "batteryMah": null, "displayInch": null, "thicknessMm": null, "sensorMp": null, "burstFps": null, "driverMm": null, "vramGb": null, "memoryBandwidthGbs": null, "powerW": null},
+   "cpus": [{"id": "c1", "label": "", "name": "", "cpuCores": null, "gb6Single": null, "gb6Multi": null}],
+   "gpus": [{"id": "g1", "label": "", "name": "", "type": "integrated", "vramGb": null, "gpuCores": null, "gb6Compute": null, "cpuIds": []}],
+   "displays": [{"label": "", "resolution": "", "panel": "", "displayInch": null, "brightnessNits": null, "refreshHz": null}],
+   "ramOptions": [{"gb": "16,32", "cpuIds": [], "upgradeable": null}],
+   "storageOptions": [{"gb": "512,1024", "cpuIds": []}],
+   "batteries": [],
+   "specGroups": [{"title": "", "rows": [{"label": "", "value": ""}]}]}],
  "sources": [{"title": "", "url": "https://..."}]}`;
 }
 
@@ -366,7 +383,7 @@ export async function parse429(res: Response): Promise<{ retryAfterSec: number; 
 }
 
 async function callGemini(model: string, key: string, prompt: string, mode: CallMode): Promise<GeminiOut> {
-  const generationConfig: Record<string, unknown> = { temperature: 0.1, maxOutputTokens: 4096, thinkingConfig: thinkingConfig(model) };
+  const generationConfig: Record<string, unknown> = { temperature: 0.1, maxOutputTokens: mode === "json" ? 16384 : 8192, thinkingConfig: thinkingConfig(model) };
   if (mode === "json") generationConfig.responseMimeType = "application/json";
   const body: Record<string, unknown> = { contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig };
   if (mode === "grounded") body.tools = [{ googleSearch: {} }];
@@ -785,6 +802,175 @@ async function appleSupportSpecs(lower: string, cat: string, family: string[], f
   return pages.filter((p) => p.text && (focus.length === 0 || focus.some((t) => hasToken(p.text.toLowerCase(), t))));
 }
 
+// ---------------------------------------------------------------------------
+// 노트북·PC: Notebookcheck 시리즈 전체 SKU 표 + Lenovo PSREF 공식 사양서(PDF)
+// ---------------------------------------------------------------------------
+
+const NBC_SEARCH = "https://www.notebookcheck.net/Laptop-Search.8223.0.html";
+
+/** 질의 모델 토큰과 같은 접두·번호의 다른 모델 토큰 (p16v → p16s · p16 …) 이 있으면 true */
+function hasSiblingModel(lower: string, focus: string[]): boolean {
+  return focus.some((f) => {
+    const m = /^([a-z]+)(\d+)([a-z]*)$/.exec(f);
+    if (!m) return false;
+    const re = new RegExp(`(^|[^a-z0-9])(${m[1]}${m[2]}[a-z]*)([^a-z0-9]|$)`, "g");
+    for (const x of lower.matchAll(re)) if (x[2] !== f) return true;
+    return false;
+  });
+}
+
+/** 엄격한 모델 경계 필터: 다른 모델(P16s · P16 …)만 언급하고 질의 모델(P16v)은 없는 줄을 지운다 */
+export function stripSiblingLines(text: string, focus: string[]): string {
+  if (!focus.some((f) => /^[a-z]+\d+[a-z]+$/.test(f))) return text;
+  return text
+    .split("\n")
+    .filter((line) => {
+      const lower = line.toLowerCase();
+      return !hasSiblingModel(lower, focus) || focus.some((f) => hasToken(lower, f));
+    })
+    .join("\n");
+}
+
+export interface SkuRow {
+  date: string;
+  model: string;
+  spec: string;
+  url: string;
+}
+
+/** Notebookcheck 노트북 검색 결과 표 → SKU 행 (같은 모델 토큰이 정확히 들어간 행만). 모델명과 사양 요약은 한 칸 안에 <br> 로 나뉜다. */
+export function parseNotebookcheckRows(html: string, focus: string[], words: string[]): SkuRow[] {
+  const out: SkuRow[] = [];
+  const seen = new Set<string>();
+  for (const m of html.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)) {
+    const segs = decodeEntities(m[1].replace(/<br\s*\/?>/gi, "|").replace(/<[^>]+>/g, "|"))
+      .split("|")
+      .map((x) => x.replace(/\s+/g, " ").replace(/^:\s*/, "").trim())
+      .filter(Boolean);
+    const date = segs.find((c) => /^\d{2}\.\d{2}\.\d{4}$/.test(c));
+    if (!date) continue;
+    // 사양 요약: "GPU, CPU, 16.00" 1920x1200, 2.193 kg, …"
+    const spec = segs.find((c) => (c.match(/,/g) ?? []).length >= 2 && /(GPU|Graphics|Laptop|iGPU|Radeon|Adreno|Arc)/.test(c)) ?? "";
+    const model = segs.find((c) => c !== date && c !== spec && !/^\d+%$/.test(c) && !/review|comparison|ratings?\)?$|^\[\+\]/i.test(c) && /[A-Za-z]/.test(c) && (focus.length ? focus.every((f) => hasToken(c.toLowerCase(), f)) : words.every((w) => c.toLowerCase().includes(w)))) ?? "";
+    if (!model || !spec) continue;
+    const url = /href="(https:\/\/www\.notebookcheck\.net\/[^"]+\.html)"/.exec(m[1])?.[1] ?? NBC_SEARCH;
+    const key = `${model}|${spec}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ date, model, spec, url });
+  }
+  return out;
+}
+
+async function notebookcheckSkus(enq: string, focus: string[], family: string[]): Promise<{ text: string; rows: SkuRow[] }> {
+  try {
+    const r = await fetch(NBC_SEARCH, {
+      method: "POST",
+      headers: { "User-Agent": PAGE_UA, "Content-Type": "application/x-www-form-urlencoded", Accept: "text/html" },
+      body: new URLSearchParams({ model: enq, search: "1" }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!r.ok) {
+      console.warn(`[spec-search] notebookcheck ${r.status}`);
+      return { text: "", rows: [] };
+    }
+    const html = await r.text();
+    const rows = parseNotebookcheckRows(html, focus, family).slice(0, 40);
+    if (rows.length === 0) console.info(`[spec-search] notebookcheck 0 rows (${r.status}, ${html.length} chars, title "${/<title>([^<]*)/.exec(html)?.[1]?.slice(0, 60) ?? ""}", dated rows ${(html.match(/\d{2}\.\d{2}\.\d{4}/g) ?? []).length})`);
+    const text = rows.length ? `[notebookcheck.net 시리즈 SKU 표 — 측정·리뷰된 실제 판매 구성]\n${rows.map((x) => `${x.model} (${x.date.split(".").reverse().join("-")}): ${x.spec}`).join("\n")}` : "";
+    return { text, rows };
+  } catch (e) {
+    console.warn(`[spec-search] notebookcheck failed: ${String(e).slice(0, 100)}`);
+    return { text: "", rows: [] };
+  }
+}
+
+/**
+ * Notebookcheck 리뷰·외부 리뷰 페이지의 사양 박스(프로세서 · 그래픽 · 메모리 · 디스플레이 · 배터리 · 무게).
+ * 페이지가 2MB 이상이라 "Graphics adapter" 주변만 잘라서 텍스트로 바꾼다.
+ */
+async function notebookcheckSpecBoxes(rows: SkuRow[], limit = 3): Promise<Array<{ s: SourceLink; text: string }>> {
+  const picks = [...new Map(rows.filter((r) => r.url !== NBC_SEARCH).map((r) => [r.url, r])).values()].slice(0, limit);
+  const boxes = await Promise.all(
+    picks.map(async (r) => {
+      try {
+        const res = await fetch(r.url, { headers: { "User-Agent": PAGE_UA, Accept: "text/html" }, signal: AbortSignal.timeout(8000) });
+        if (!res.ok) return null;
+        const html = await res.text();
+        const i = html.indexOf("Graphics adapter");
+        if (i < 0) return null;
+        const from = Math.max(0, html.lastIndexOf("Specifications", i) > i - 3000 ? html.lastIndexOf("Specifications", i) : i - 1500);
+        const text = htmlToText(html.slice(from, i + 3500)).replace(/\n\s*([,(=)])/g, " $1").slice(0, 2500);
+        return text.length > 200 ? { s: { title: `notebookcheck.net — ${r.model}`, url: r.url }, text } : null;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return boxes.filter((b): b is { s: SourceLink; text: string } => !!b);
+}
+
+/** Lenovo PSREF 사양서 PDF 폴더명: "ThinkPad p16v" → "ThinkPad_P16v" */
+export function psrefModel(enq: string): string | null {
+  const m = /\b(thinkpad)\s+(.+)$/i.exec(enq);
+  if (!m) return null;
+  const words = m[2]
+    .replace(/\b(?:gen|g)\s*\d+\b/gi, " ")
+    .trim()
+    .split(/\s+/)
+    .filter((w) => !/^(gen|g\d|\d)$/i.test(w) && !/^(intel|amd)$/i.test(w))
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1));
+  return words.length ? `ThinkPad_${words.join("_")}` : null;
+}
+
+/** 세대 목록 (Notebookcheck SKU 이름의 "G3" · "Gen 2") — 없으면 1~3세대를 확인한다 */
+function generations(rows: SkuRow[], enq: string): number[] {
+  const asked = /\b(?:gen|g)\s*(\d)\b/i.exec(enq);
+  if (asked) return [Number(asked[1])];
+  const gens = new Set<number>();
+  for (const r of rows) {
+    const g = /\b(?:Gen\s*|G)(\d)\b/i.exec(r.model);
+    if (g) gens.add(Number(g[1]));
+  }
+  return gens.size ? [...gens].sort((a, b) => b - a).slice(0, 4) : [5, 4, 3, 2, 1];
+}
+
+async function psrefSpecs(enq: string, rows: SkuRow[]): Promise<Array<{ s: SourceLink; text: string }>> {
+  const base = psrefModel(enq);
+  if (!base) return [];
+  const url = (n: string) => `https://psref.lenovo.com/syspool/Sys/PDF/ThinkPad/${n}/${n}_Spec.pdf`;
+  const cands = generations(rows, enq).flatMap((g) => [`${base}_Gen_${g}_Intel`, `${base}_Gen_${g}_AMD`, `${base}_Gen_${g}`].map((n) => ({ g, n })));
+  const ok = await Promise.all(
+    cands.map(async (c) => {
+      try {
+        const r = await fetch(url(c.n), { method: "HEAD", headers: { "User-Agent": PAGE_UA }, signal: AbortSignal.timeout(5000) });
+        return r.ok && (r.headers.get("content-type") ?? "").includes("pdf") ? c : null;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  // 세대마다 플랫폼별(_Intel · _AMD) 문서가 있으면 그것만, 없으면 공통 문서
+  const picks = ok
+    .filter((c): c is { g: number; n: string } => !!c)
+    .filter((c, _i, all) => /_(Intel|AMD)$/.test(c.n) || !all.some((o) => o.g === c.g && /_(Intel|AMD)$/.test(o.n)))
+    .slice(0, 4);
+  const pages = await Promise.all(
+    picks.map(async (c) => {
+      try {
+        const r = await fetch(url(c.n), { headers: { "User-Agent": PAGE_UA }, signal: AbortSignal.timeout(10000) });
+        if (!r.ok) return null;
+        const text = await pdfText(new Uint8Array(await r.arrayBuffer()), 16000);
+        return text.length > 500 ? { s: { title: `Lenovo PSREF — ${c.n.replace(/_/g, " ")}`, url: url(c.n) }, text } : null;
+      } catch (e) {
+        console.warn(`[spec-search] psref ${c.n} failed: ${String(e).slice(0, 100)}`);
+        return null;
+      }
+    }),
+  );
+  return pages.filter((p): p is { s: SourceLink; text: string } => !!p);
+}
+
 export interface Evidence {
   text: string;
   sources: SourceLink[];
@@ -802,13 +988,27 @@ export function familyWords(enq: string): string[] {
  * 1단 무료 공개 근거 (Workers 에서 응답하는 공개 API 만):
  *  Wikidata 별칭 정규화 → en/ko MediaWiki list=search + action=parse 스펙표 → Apple 기기는 support.apple.com 공식 사양서 직접 결합
  */
-export async function collectEvidence(query: string): Promise<Evidence> {
+export async function collectEvidence(query: string, onStage: (s: Stage) => void = () => {}): Promise<Evidence> {
   const enq = englishQuery(query);
   const family = familyWords(enq);
   const familyQ = family.join(" ");
   const focus = modelTokens(enq);
+  const appleQuery = APPLE_INDEX.some(([re]) => re.test(enq.toLowerCase()));
+  // 노트북·PC 시리즈 SKU 표 → (Lenovo) 세대별 PSREF 사양서
+  const pcTask = appleQuery
+    ? Promise.resolve({ nbc: { text: "", rows: [] as SkuRow[] }, psref: [] as Array<{ s: SourceLink; text: string }>, boxes: [] as Array<{ s: SourceLink; text: string }> })
+    : notebookcheckSkus(enq, focus, family).then(async (nbc) => {
+        const psref = await psrefSpecs(enq, nbc.rows);
+        // 제조사 사양서가 없으면 Notebookcheck 리뷰 사양 박스로 SKU 상세를 보강한다
+        const boxes = psref.length ? [] : await notebookcheckSpecBoxes(nbc.rows);
+        return { nbc, psref, boxes };
+      });
+  const wdTask = wikidataResolve(enq, familyQ, focus).then((w) => {
+    onStage("collect");
+    return w;
+  });
   const [wd, apple, enHits, famHits, koHits] = await Promise.all([
-    wikidataResolve(enq, familyQ, focus),
+    wdTask,
     appleSpecPages(enq, family, focus),
     wikiSearch("en", enq),
     familyQ && familyQ !== enq.toLowerCase() ? wikiSearch("en", familyQ, 1) : Promise.resolve([] as string[]),
@@ -823,10 +1023,10 @@ export async function collectEvidence(query: string): Promise<Evidence> {
   const koFamily = query.toLowerCase().split(/\s+/).filter((w) => !modelTokens(w).length && !/^\d+$/.test(w) && /[가-힣]/.test(w));
   const enTitles = uniq([...wd.en, ...labelHits.filter(hasFocus), ...byFocus([...enHits, ...famHits].filter((t) => relevant(t, family.map((w) => w.replace(/\s+/g, "")))))]).slice(0, 3);
   const koTitles = uniq([...wd.ko, ...byFocus(koHits.filter((t) => relevant(t, koFamily)))]).slice(0, 2);
-  const [en, ko] = await Promise.all([wikiPages("en", enTitles, focus), wikiPages("ko", koTitles, focus, 4000)]);
+  const [en, ko, pc] = await Promise.all([wikiPages("en", enTitles, focus), wikiPages("ko", koTitles, focus, 4000), pcTask]);
 
   // Apple 색인에서 못 찾은 경우: 위키 각주의 같은 제품군 공식 사양 링크로 보완
-  let official = apple;
+  let official = apple.length ? apple : pc.psref;
   if (official.length === 0) {
     const sameFamily = en.links.filter((l) => family.length > 0 && family.every((w) => l.title.toLowerCase().includes(w)));
     const specCands = [...new Map([...sameFamily.filter((l) => focus.some((t) => hasToken(l.title.toLowerCase(), t))), ...sameFamily.slice(-3)].map((l) => [l.url, l])).values()].slice(0, 4);
@@ -838,10 +1038,14 @@ export async function collectEvidence(query: string): Promise<Evidence> {
       (p) => p.text && (focus.length === 0 || focus.some((t) => hasToken(p.text.toLowerCase(), t))),
     );
   }
-  console.info(`[spec-search] evidence "${query}" → wd:${wd.label || "-"} official:${official.map((p) => p.s.url.replace(/^https:\/\/(www\.)?/, "")).join(",") || 0} en:[${enTitles.join("|")}]=${en.text.length} ko:[${koTitles.join("|")}]=${ko.text.length}`);
+  console.info(`[spec-search] evidence "${query}" → wd:${wd.label || "-"} official:${official.map((p) => p.s.url.replace(/^https:\/\/(www\.)?/, "").slice(0, 60)).join(",") || 0} nbc:${pc.nbc.rows.length}/${pc.boxes.length} en:[${enTitles.join("|")}]=${en.text.length} ko:[${koTitles.join("|")}]=${ko.text.length}`);
+  // 백과 문서는 다른 모델(P16s · P16 …)만 다루는 줄을 지운다 — 무게·세대명 혼입 차단
+  const wiki = [en.text, ko.text].map((t) => stripSiblingLines(t, focus));
+  // 제조사 사양서 PDF 가 여러 세대면 근거가 길어진다 — 일반 호출 모델 문맥은 충분하므로 한도를 넓힌다
+  const cap = pc.psref.length ? 72000 : 24000;
   return {
-    text: [wd.text, ...official.map((p) => `[${hostOf(p.s.url)} official spec page: ${p.s.title}]\n${p.text}`), en.text, ko.text].filter(Boolean).join("\n\n").slice(0, 24000),
-    sources: [...official.map((p) => p.s), ...en.sources, ...ko.sources],
+    text: [wd.text, ...official.map((p) => `[${hostOf(p.s.url)} official spec page: ${p.s.title}]\n${p.text}`), pc.nbc.text, ...pc.boxes.map((b) => `[${b.s.title} 사양]\n${b.text}`), ...wiki].filter(Boolean).join("\n\n").slice(0, cap),
+    sources: [...official.map((p) => p.s), ...(pc.nbc.rows.length ? [{ title: "notebookcheck.net — 시리즈 SKU", url: NBC_SEARCH }] : []), ...pc.boxes.map((b) => b.s), ...en.sources, ...ko.sources],
     official: official.map((p) => p.text).join("\n"),
   };
 }
@@ -872,71 +1076,142 @@ export function verifyAgainstEvidence(device: Device, evidence: string): boolean
   const nameWords = (device.name.toLowerCase().match(/[a-z]{3,}/g) ?? []).filter((w) => w !== "inch");
   if (nameToks.length ? !nameToks.every((t) => hasToken(hay, t)) : nameWords.length === 0 || !nameWords.every((w) => hay.includes(w))) return false;
   // 칩·SKU 토큰: 60% 이상 근거에 등장 (세부 SKU 일부가 발췌 밖에 있는 경우 허용, 지어낸 칩 라인업은 차단)
-  const chipToks = [...new Set(device.variants.flatMap((v) => v.tiers.flatMap((t) => modelTokens(t.processor))))].filter((t) => !nameToks.includes(t));
+  const chipToks = [...new Set(device.variants.flatMap((v) => v.cpus.flatMap((c) => modelTokens(c.name))))].filter((t) => !nameToks.includes(t));
   if (chipToks.length && chipToks.filter((t) => hasToken(hay, t)).length < Math.ceil(chipToks.length * 0.6)) return false;
   // 내용 분량: 수치 지표 3개 이상, 또는 지표가 원래 적은 기기(오디오 등)는 스펙표 6행 이상
-  const filled = device.variants.reduce((n, v) => n + Object.keys(v.metrics).length + v.tiers.reduce((m, t) => m + Object.keys(t.metrics).length + (t.ramGb.length ? 1 : 0), 0), 0);
-  const rows = device.specGroups.reduce((n, g) => n + g.rows.length, 0);
+  const filled = device.variants.reduce(
+    (n, v) =>
+      n +
+      Object.keys(v.metrics).length +
+      v.cpus.reduce((m, c) => m + Object.keys(c.metrics).length, 0) +
+      v.gpus.reduce((m, g) => m + Object.keys(g.metrics).length, 0) +
+      v.displays.reduce((m, d) => m + Object.keys(d.metrics).length, 0) +
+      (v.ramOptions.length ? 1 : 0),
+    0,
+  );
+  const rows = [...device.specGroups, ...device.variants.flatMap((v) => v.specGroups)].reduce((n, g) => n + g.rows.length, 0);
   return filled >= 3 || (filled >= 1 && rows >= 6);
 }
 
-/**
- * 질의에 칩·세대 토큰(m5, s25 …)이 있으면, 같은 접두어의 다른 번호(m4, m6 …)만 가진 등급·모델은 제거한다.
- * 모두 제거되면 원본을 유지한다.
- */
-/** 제품명이 질의의 칩·세대 토큰과 다른 번호(예: 질의 m5 ↔ 이름 "M6 or M5 Pro")를 섞어 부르면 true */
-export function nameContradictsQuery(name: string, query: string): boolean {
-  const toks = modelTokens(name);
-  // 이름에 질의 토큰 자체가 있으면 모순이 아니다 — 공식 통합 라인업명 (예: "Mac mini (M6 or M5 Pro)" ↔ 질의 m5)
-  return modelTokens(englishQuery(query))
-    .map((t) => t.match(/^([a-z]+)(\d+)$/))
-    .some((m) => !!m && !toks.includes(m[0]) && toks.some((t) => t !== m[0] && new RegExp(`^${m[1]}\\d+$`).test(t)));
+/** 부품 이름의 식별 단어(제조사·일반어 제외)가 근거 본문에 같은 순서로 붙어서(사이 단어 2개 이하) 나오는지 */
+const OPTION_NOISE = new Set(["nvidia", "intel", "amd", "apple", "qualcomm", "geforce", "graphics", "laptop", "gpu", "cpu", "generation", "gen", "processor", "with", "and", "the", "core", "cores", "integrated", "discrete", "mobile", "chip", "series", "edition", "gddr6", "gddr7", "gb", "shared", "memory", "or"]);
+export function optionInEvidence(name: string, hay: string): boolean {
+  const words = chipTokens(name).filter((w) => !OPTION_NOISE.has(w) && !/^\d+gb$/.test(w));
+  if (words.length === 0) return true;
+  const lower = hay.toLowerCase().replace(/[®™]/g, "").replace(/[\u2010-\u2015]/g, "-");
+  const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const gap = "(?:[^a-z0-9]+[a-z0-9]+){0,2}?[^a-z0-9]+";
+  return new RegExp(`(^|[^a-z0-9])${words.map(esc).join(gap)}([^a-z0-9]|$)`).test(lower);
 }
 
 /**
- * @param official 제조사 공식 사양 문서 본문 — 한 문서는 한 모델을 설명하므로, 질의 칩과 함께 그 문서에 적힌 다른 칩은 같은 모델의 실제 구성이다
+ * 공개 근거로 만든(sourced) 결과에서 근거 본문에 없는 프로세서·그래픽 옵션을 뺀다.
+ * 예: 근거에는 "RTX 2000 Ada" 와 "RTX PRO 2000 Blackwell" 만 있는데 모델이 만든 "RTX PRO 2000 Ada" 합성명 차단.
  */
-/**
- * 같은 칩·코어 구성이 메모리/저장공간 조합별로 여러 등급으로 쪼개져 오면(예: 공식 사양표의 "Model 1~3" 열) 하나로 합친다.
- * 등급 = 칩 구성 하나. 메모리·저장공간 선택지는 합집합.
- */
-export function mergeSameChipTiers(device: Device): Device {
+export function dropUnsourcedOptions(device: Device, evidence: string): Device {
   const variants = device.variants.map((v) => {
-    const out: typeof v.tiers = [];
-    for (const t of v.tiers) {
-      const chip = (x: typeof t) => chipTokens(x.processor).filter((w) => w !== "apple" && w !== "chip").join(" ");
-      // 한쪽 코어 수가 비어 있으면 같은 구성으로 본다 (GPU 만 다른 구성 — 예: M2 8코어/10코어 GPU — 은 따로 둔다)
-      const eq = (a?: number, b?: number) => a === undefined || b === undefined || a === b;
-      const same = t.processor ? out.find((o) => o.processor && chip(o) === chip(t) && eq(o.metrics.cpuCores, t.metrics.cpuCores) && eq(o.metrics.gpuCores, t.metrics.gpuCores)) : undefined;
-      if (!same) {
-        out.push({ ...t, ramGb: [...t.ramGb], storageGb: [...t.storageGb], metrics: { ...t.metrics } });
-        continue;
-      }
-      same.ramGb = [...new Set([...same.ramGb, ...t.ramGb])].sort((a, b) => a - b);
-      same.storageGb = [...new Set([...same.storageGb, ...t.storageGb])].sort((a, b) => a - b);
-      for (const [k, val] of Object.entries(t.metrics)) if (same.metrics[k as keyof typeof same.metrics] === undefined) (same.metrics as Record<string, unknown>)[k] = val;
-    }
-    return { ...v, tiers: out };
+    const cpus = v.cpus.filter((c) => optionInEvidence(c.name, evidence) || optionInEvidence(c.label, evidence));
+    const keep = new Set(cpus.map((c) => c.id));
+    const gpus = v.gpus.filter((g) => (g.integrated && !/\b(rtx|gtx|radeon rx|arc a)\b/i.test(g.name)) || optionInEvidence(g.name, evidence) || optionInEvidence(g.label, evidence));
+    return retainCpus({ ...v, cpus: cpus.length ? cpus : v.cpus, gpus }, cpus.length ? keep : new Set(v.cpus.map((c) => c.id)));
   });
   return { ...device, variants };
 }
 
+/** 남길 프로세서 id 만 유지하고, 그래픽·메모리·저장공간의 호환 목록에서 사라진 id 를 정리한다 (전용 옵션이 고아가 되면 버린다) */
+export function retainCpus(v: Device["variants"][number], keep: Set<string>): Device["variants"][number] {
+  const fix = <T extends { compatibleCpuIds: string[] }>(xs: T[]) =>
+    xs.flatMap((x) => {
+      if (x.compatibleCpuIds.length === 0) return [x];
+      const ids = x.compatibleCpuIds.filter((id) => keep.has(id));
+      return ids.length ? [{ ...x, compatibleCpuIds: ids }] : [];
+    });
+  return { ...v, cpus: v.cpus.filter((c) => keep.has(c.id)), gpus: fix(v.gpus), ramOptions: fix(v.ramOptions), storageOptions: fix(v.storageOptions) };
+}
+
+/**
+ * 제품명이 질의의 모델 식별 토큰과 같은 계열의 다른 모델을 부르면 true.
+ * - 칩 번호: 질의 m5 ↔ 이름 "M6" (단, 이름에 질의 토큰 자체가 있으면 공식 통합 라인업명이라 모순 아님)
+ * - 모델 경계: 질의 p16v ↔ 이름 "P16s" · "P16" (같은 접두·번호라도 접미가 다르면 다른 모델)
+ */
+export function nameContradictsQuery(name: string, query: string): boolean {
+  const toks = modelTokens(name);
+  return modelTokens(englishQuery(query))
+    .map((t) => t.match(/^([a-z]+)(\d+)([a-z]*)$/))
+    .some((m) => !!m && !toks.includes(m[0]) && toks.some((t) => t !== m[0] && new RegExp(`^${m[1]}\\d+[a-z]*$`).test(t)));
+}
+
+type V = Device["variants"][number];
+
+/** 호환 목록의 프로세서 id 를 바꿔 쓴다 (병합·재번호 후) */
+function remapCompat(v: V, map: Map<string, string>): V {
+  const fix = <T extends { compatibleCpuIds: string[] }>(xs: T[]) => xs.map((x) => ({ ...x, compatibleCpuIds: [...new Set(x.compatibleCpuIds.map((id) => map.get(id) ?? id))] }));
+  const gpus = fix(v.gpus);
+  // 같은 그래픽(이름 · 코어 수)이 프로세서별로 중복되면 호환 목록을 합친다
+  const uniq: typeof gpus = [];
+  for (const g of gpus) {
+    const same = uniq.find((u) => u.name.toLowerCase() === g.name.toLowerCase() && u.metrics.gpuCores === g.metrics.gpuCores && u.metrics.vramGb === g.metrics.vramGb);
+    if (!same) uniq.push(g);
+    else same.compatibleCpuIds = same.compatibleCpuIds.length === 0 || g.compatibleCpuIds.length === 0 ? [] : [...new Set([...same.compatibleCpuIds, ...g.compatibleCpuIds])];
+  }
+  const dedupe = <T extends { gb: number; compatibleCpuIds: string[] }>(xs: T[]) => {
+    const out = new Map<number, T>();
+    for (const x of xs) {
+      const p = out.get(x.gb);
+      if (!p) out.set(x.gb, { ...x });
+      else p.compatibleCpuIds = p.compatibleCpuIds.length === 0 || x.compatibleCpuIds.length === 0 ? [] : [...new Set([...p.compatibleCpuIds, ...x.compatibleCpuIds])];
+    }
+    return [...out.values()].sort((a, b) => a.gb - b.gb);
+  };
+  return { ...v, gpus: uniq, ramOptions: dedupe(fix(v.ramOptions)), storageOptions: dedupe(fix(v.storageOptions)) };
+}
+
+/**
+ * 같은 프로세서(칩 이름 · CPU 코어 수)가 메모리/저장공간·그래픽 조합별로 여러 번 오면(예: 공식 사양표의 "Model 1~3" 열) 하나로 합친다.
+ * 호환 그래픽·메모리·저장공간은 합친 프로세서로 옮긴다.
+ */
+export function mergeSameCpus(device: Device): Device {
+  const variants = device.variants.map((v) => {
+    const out: V["cpus"] = [];
+    const map = new Map<string, string>();
+    const chip = (x: V["cpus"][number]) => chipTokens(x.name).filter((w) => w !== "apple" && w !== "chip").join(" ");
+    const eq = (a?: number, b?: number) => a === undefined || b === undefined || a === b;
+    for (const c of v.cpus) {
+      const same = c.name ? out.find((o) => chip(o) === chip(c) && eq(o.metrics.cpuCores, c.metrics.cpuCores)) : undefined;
+      if (!same) {
+        out.push({ ...c, metrics: { ...c.metrics } });
+        continue;
+      }
+      map.set(c.id, same.id);
+      for (const [k, val] of Object.entries(c.metrics)) if (same.metrics[k as keyof typeof same.metrics] === undefined) (same.metrics as Record<string, unknown>)[k] = val;
+    }
+    return map.size ? remapCompat({ ...v, cpus: out }, map) : v;
+  });
+  return { ...device, variants };
+}
+
+/**
+ * 질의에 모델 식별 토큰(m5, s25, p16v …)이 있으면 같은 계열의 다른 모델(m4 · m6, p16s · p16 …)만 가진 세대·프로세서를 뺀다.
+ * 질의 토큰과 맞는 세대·프로세서를 앞에 둬 기본 선택이 되게 한다. 모두 빠지면 원본을 유지한다.
+ * @param official 제조사 공식 사양 문서 본문 — 한 문서는 한 모델을 설명하므로, 질의 칩과 함께 그 문서에 적힌 다른 칩은 같은 모델의 실제 구성이다
+ */
 export function pruneToQuery(input: Device, query: string, official?: string): Device {
-  const device = mergeSameChipTiers(input);
-  const q = modelTokens(englishQuery(query)).map((t) => t.match(/^([a-z]+)(\d+)$/)).filter((m): m is RegExpMatchArray => !!m);
+  const device = mergeSameCpus(input);
+  const q = modelTokens(englishQuery(query))
+    .map((t) => t.match(/^([a-z]+)(\d+)([a-z]*)$/))
+    .filter((m): m is RegExpMatchArray => !!m);
   if (q.length === 0) return device;
+  const sameFamily = (prefix: string, t: string) => new RegExp(`^${prefix}\\d+[a-z]*$`).test(t);
   const conflicts = (text: string) => {
     const toks = modelTokens(text);
-    return q.some(([full, prefix]) => !toks.includes(full) && toks.some((t) => t !== full && new RegExp(`^${prefix}\\d+$`).test(t)));
+    return q.some(([full, prefix]) => !toks.includes(full) && toks.some((t) => t !== full && sameFamily(prefix, t)));
   };
   const matches = (text: string) => q.some(([full]) => modelTokens(text).includes(full));
-  // 질의 칩과 맞는 모델·등급을 앞에 둔다 → 기본 선택이 질의 칩 (예: 맥미니 m5 → M5 Pro 구성)
   const order = <T,>(xs: T[], text: (x: T) => string) => [...xs.filter((x) => matches(text(x))), ...xs.filter((x) => !matches(text(x)))];
-  const tierText = (t: Device["variants"][number]["tiers"][number]) => `${t.label} ${t.processor}`;
-  const varText = (v: Device["variants"][number]) => `${v.label} ${v.tiers.map(tierText).join(" ")}`;
+  const cpuText = (c: V["cpus"][number]) => `${c.label} ${c.name}`;
+  const varText = (v: V) => `${v.label} ${v.cpus.map(cpuText).join(" ")}`;
   // 제품명 자체가 다른 칩을 함께 부르는 공식 통합 라인업이면 다른 칩 구성도 실제 판매 구성이므로 남긴다
-  const officialMix = matches(device.name) && modelTokens(device.name).some((t) => q.some(([full, prefix]) => t !== full && new RegExp(`^${prefix}\\d+$`).test(t)));
-  // 공식 사양 문서에 질의 칩과 함께 적힌 다른 칩 구성은 같은 모델의 실제 선택지다 (예: Mac mini 사양서의 M6 / M5 Pro)
+  const officialMix = matches(device.name) && modelTokens(device.name).some((t) => q.some(([full, prefix]) => t !== full && sameFamily(prefix, t)));
   const hay = official?.toLowerCase() ?? "";
   const sameModel = !!hay && q.every(([full]) => hasToken(hay, full));
   const sibling = (text: string) => sameModel && modelTokens(text).filter((tok) => /^[a-z]+\d+$/.test(tok)).every((tok) => hasToken(hay, tok));
@@ -944,33 +1219,36 @@ export function pruneToQuery(input: Device, query: string, official?: string): D
     ? device.variants
     : device.variants
         .filter((v) => !conflicts(v.label) || sibling(varText(v)))
-        .map((v) => ({ ...v, tiers: v.tiers.filter((t) => !conflicts(tierText(t)) || sibling(tierText(t))) }))
-        .filter((v) => v.tiers.length > 0);
+        .map((v) => {
+          const keep = v.cpus.filter((c) => !conflicts(cpuText(c)) || sibling(cpuText(c)));
+          return keep.length === v.cpus.length ? v : retainCpus(v, new Set(keep.map((c) => c.id)));
+        })
+        .filter((v) => v.cpus.length > 0 || device.variants.every((x) => x.cpus.length === 0));
   const base = kept.length ? kept : device.variants;
-  const variants = order(base, varText).map((v) => ({ ...v, tiers: order(v.tiers, tierText) }));
+  const variants = order(base, varText).map((v) => ({ ...v, cpus: order(v.cpus, cpuText) }));
   return { ...device, variants };
 }
 
 /**
- * 공식 사양서에 질의 칩과 함께 "칩 단락"(예: "Apple M6 chip")으로 적힌 같은 계열 칩 중 결과 등급에 빠진 것.
+ * 공식 사양서에 질의 칩과 함께 "칩 단락"(예: "Apple M6 chip")으로 적힌 같은 계열 칩 구성 중 결과 프로세서에 빠진 것.
  * 예: 맥미니 m5 → 사양서 "Apple M6 chip / Apple M5 Pro chip" 인데 결과에 M5 Pro 만 있으면 ["m6"]
  */
 export function missingSiblingChips(device: Device, query: string, official: string): string[] {
-  const hay = official.toLowerCase().replace(/[\u2010-\u2015]/g, "-");
+  const hay = official.toLowerCase().replace(/[‐-―]/g, "-");
   const q = modelTokens(englishQuery(query))
     .map((t) => /^([a-z]+)(\d+)$/.exec(t))
     .filter((m): m is RegExpExecArray => !!m);
   if (q.length === 0 || !q.every(([full]) => hasToken(hay, full))) return [];
-  const tiers = device.variants.flatMap((v) => v.tiers);
+  const cpus = device.variants.flatMap((v) => v.cpus);
   const out = new Set<string>();
   for (const c of officialConfigs(official)) {
     const base = c.tokens[0];
     if (!q.some(([, prefix]) => new RegExp(`^${prefix}\\d+$`).test(base))) continue;
-    // 같은 칩 이름(등급어 포함)·같은 CPU 코어 수의 등급이 있어야 덮인 것으로 본다
-    const covered = tiers.some((t) => {
-      const tt = chipTokens(t.processor || t.label);
-      const tier = ["pro", "max", "ultra"].filter((g) => tt.includes(g));
-      return c.tokens.every((x) => tt.includes(x)) && tier.length === c.tokens.length - 1 && (c.cpu === null || t.metrics.cpuCores === c.cpu);
+    // 같은 칩 이름(등급어 포함)·같은 CPU 코어 수의 프로세서가 있어야 덮인 것으로 본다
+    const covered = cpus.some((p) => {
+      const tt = chipTokens(p.name || p.label);
+      const grade = ["pro", "max", "ultra"].filter((g) => tt.includes(g));
+      return c.tokens.every((x) => tt.includes(x)) && grade.length === c.tokens.length - 1 && (c.cpu === null || p.metrics.cpuCores === c.cpu);
     });
     if (!covered) out.add(base);
   }
@@ -998,35 +1276,54 @@ export function officialConfigs(official: string): Array<{ tokens: string[]; cpu
 
 export function lineupPrompt(device: Device, chips: string[], official: string): string {
   const names = chips.map((c) => c.toUpperCase()).join(", ");
-  return `The official tech-specs page below describes ONE product, "${device.name}", which is sold with more than one chip. List ONLY the configurations built on the ${names} chip family (every chip option of that family offered in this product, including its "Configurable to" upgrades) as tiers.
-One tier per chip configuration (never split by memory or storage). For each tier: "label" short Korean label with chip name and core counts, "processor" the chip name as Geekbench lists it (e.g. "Apple ${names.split(", ")[0]}"), "gpu" the GPU description, "ramGb" and "storageGb" as comma-separated GB numbers inside a string (1TB = 1024) listing the base amount and every "Configurable to" amount sold with that chip, "metrics" {"cpuCores", "gpuCores"} as plain numbers.
-Copy numbers only from the text. Reply with ONE JSON object only: {"tiers": [{"label": "", "processor": "", "gpu": "", "ramGb": "16,24", "storageGb": "256,512", "metrics": {"cpuCores": null, "gpuCores": null}}]}
+  return `The official tech-specs page below describes ONE product, "${device.name}", which is sold with more than one chip. List ONLY the configurations built on the ${names} chip family (every chip option of that family offered in this product, including its "Configurable to" upgrades).
+"cpus": one entry per chip configuration (never split by memory or storage): "id" ("x1", "x2" …), "label" short Korean label with chip name and CPU core count, "name" the chip name as Geekbench lists it (e.g. "Apple ${names.split(", ")[0]}"), "cpuCores".
+"gpus": that chip's own GPU per configuration: "label" (e.g. "20코어 GPU"), "name" (chip name + "N-core GPU"), "type": "integrated", "gpuCores", "cpuIds": [the cpu id].
+"ramOptions" / "storageOptions": [{"gb": "24,48,64", "cpuIds": ["x1"]}] — the base amount and every "Configurable to" amount sold with that chip (1TB = 1024).
+Copy numbers only from the text. Reply with ONE JSON object only: {"cpus": [], "gpus": [], "ramOptions": [], "storageOptions": []}
 
 OFFICIAL TECH SPECS:
 ${official.slice(0, 12000)}`;
 }
 
-/** 빠진 칩 등급을 공식 사양서에서 한 번 더 뽑아 첫 번째(질의) 모델에 덧붙인다. 사양서에 없는 칩 등급은 버린다. */
-export function mergeSiblingTiers(device: Device, raw: unknown, chips: string[], official: string): Device {
-  const tiersRaw = (raw as { tiers?: unknown })?.tiers;
-  if (!Array.isArray(tiersRaw) || device.variants.length === 0) return device;
-  const tmp = normalizeDevice({ raw: { name: device.name, domain: device.domain, variants: [{ label: "x", tiers: tiersRaw }] }, provenance: "sourced", sources: [] });
+/** 빠진 칩 구성을 공식 사양서에서 한 번 더 뽑아 첫 번째(질의) 세대에 덧붙인다. 사양서에 없는 칩은 버린다. */
+export function mergeSiblingParts(device: Device, raw: unknown, chips: string[], official: string): Device {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  if (!Array.isArray(r.cpus) || device.variants.length === 0) return device;
+  const tmp = normalizeDevice({ raw: { name: device.name, domain: device.domain, variants: [{ label: "x", cpus: r.cpus, gpus: r.gpus, ramOptions: r.ramOptions, storageOptions: r.storageOptions }] }, provenance: "sourced", sources: [] });
+  const tv = tmp?.variants[0];
+  if (!tv) return device;
   const hay = official.toLowerCase();
-  const fresh = (tmp?.variants[0]?.tiers ?? []).filter((t) => {
-    const toks = modelTokens(`${t.label} ${t.processor}`);
-    return t.processor && chips.some((c) => toks.includes(c)) && toks.filter((x) => /^[a-z]+\d+$/.test(x)).every((x) => hasToken(hay, x));
+  const fresh = tv.cpus.filter((c) => {
+    const toks = modelTokens(`${c.label} ${c.name}`);
+    return chips.some((x) => toks.includes(x)) && toks.filter((x) => /^[a-z]+\d+$/.test(x)).every((x) => hasToken(hay, x));
   });
   if (fresh.length === 0) return device;
   const [first, ...rest] = device.variants;
-  const used = new Set(first.tiers.map((t) => t.id));
+  const used = new Set(first.cpus.map((c) => c.id));
+  const map = new Map<string, string>();
   let n = 0;
-  const nextId = () => {
-    while (used.has(`t${n}`)) n++;
-    used.add(`t${n}`);
-    return `t${n}`;
+  for (const c of fresh) {
+    while (used.has(`c${n}`)) n++;
+    used.add(`c${n}`);
+    map.set(c.id, `c${n}`);
+  }
+  const own = <T extends { compatibleCpuIds: string[] }>(xs: T[]) => xs.filter((x) => x.compatibleCpuIds.some((id) => map.has(id))).map((x) => ({ ...x, compatibleCpuIds: x.compatibleCpuIds.filter((id) => map.has(id)).map((id) => map.get(id)!) }));
+  const gpuIds = new Set(first.gpus.map((g) => g.id));
+  let gn = 0;
+  const gpus = own(tv.gpus).map((g) => {
+    while (gpuIds.has(`g${gn}`)) gn++;
+    gpuIds.add(`g${gn}`);
+    return { ...g, id: `g${gn}`, bench: undefined };
+  });
+  const merged: V = {
+    ...first,
+    cpus: [...first.cpus, ...fresh.map((c) => ({ ...c, id: map.get(c.id)!, bench: undefined }))].slice(0, 16),
+    gpus: [...first.gpus, ...gpus],
+    ramOptions: [...first.ramOptions, ...own(tv.ramOptions)],
+    storageOptions: [...first.storageOptions, ...own(tv.storageOptions)],
   };
-  const added = fresh.map((t) => ({ ...t, id: nextId(), bench: undefined }));
-  return { ...device, variants: [{ ...first, tiers: [...first.tiers, ...added].slice(0, 10) }, ...rest] };
+  return { ...device, variants: [remapCompat(merged, new Map()), ...rest] };
 }
 
 /** 공식 사양서의 칩 단락 제목 (예: "Apple M6 chip" · "Apple M5 Pro chip" → ["Apple M6", "Apple M5 Pro"]) */
@@ -1041,15 +1338,17 @@ export function evidencePrompt(query: string, today: string, evidence: string, o
   // "제품군 + 칩" 질의(예: 맥미니 m5)는 그 칩 옵션을 파는 모델 전체 구성을 원한다는 뜻을 명시한다
   const intent =
     chip && family
-      ? `\nThe user means the ${family} model that is sold with a ${chip.toUpperCase()}-family chip option (e.g. ${chip.toUpperCase()}, ${chip.toUpperCase()} Pro). Describe that model and list ALL of its chip configurations as tiers, including other chips sold in the same model (such as a base chip of a newer generation).`
+      ? `\nThe user means the ${family} model that is sold with a ${chip.toUpperCase()}-family chip option (e.g. ${chip.toUpperCase()}, ${chip.toUpperCase()} Pro). Describe that model and list ALL of its chip configurations as cpus, including other chips sold in the same model (such as a base chip of a newer generation).`
       : "";
+  const docs = [...new Set([...evidence.matchAll(/\[psref\.lenovo\.com official spec page: Lenovo PSREF — ([^\]]+)\]/g)].map((m) => m[1]))];
+  const gens = docs.length >= 2 ? `\nThe reference text contains ${docs.length} official spec sheets (${docs.join("; ")}). Output one variant for EACH sheet, newest first, with that sheet's own processors, graphics, panels, memory, storage and batteries. "year" is the launch year of that generation (not the document revision date).` : "";
   const chips = officialChips(official);
-  const lineup = chips.length >= 2 ? `\nThe official tech-specs page in the reference text lists these chip options for this model: ${chips.join(", ")}. Output one tier for EACH chip configuration (each chip, plus each "Configurable to" chip upgrade with more cores), with that chip's own core counts. Do not split a chip into several tiers by memory or storage: ramGb / storageGb list the base amount AND every "Configurable to" amount sold with that chip.` : "";
-  return `${buildPrompt(query, today)}${intent}${lineup}
+  const lineup = chips.length >= 2 ? `\nThe official tech-specs page in the reference text lists these chip options for this model: ${chips.join(", ")}. Output one cpus entry for EACH chip configuration (each chip, plus each "Configurable to" chip upgrade with more cores) with that chip's own core counts, and its own GPU in gpus with cpuIds [that chip]. Never split a chip by memory or storage: ramOptions / storageOptions list the base amount AND every "Configurable to" amount sold with that chip, with cpuIds [that chip].` : "";
+  return `${buildPrompt(query, today)}${intent}${lineup}${gens}
 
 You cannot browse. Use ONLY the reference text below as your search results. Copy numbers only when they appear in it; otherwise null. Leave "sources" empty.
 If the user did not name a generation or year, describe the most recent generation that appears in the reference text.
-If the maker sells one model whose official name combines chips (e.g. "Mac mini (M6 or M5 Pro)"), keep that official name and list every chip configuration as its own tier with its own core counts — include the other chip options of that same model too, even if the user typed only one chip (the app pre-selects the chip the user typed).
+If the maker sells one model whose official name combines chips (e.g. "Mac mini (M6 or M5 Pro)"), keep that official name and list every chip configuration as its own cpus entry with its own core counts — include the other chip options of that same model too, even if the user typed only one chip (the app pre-selects the chip the user typed).
 Fill gb6Single / gb6Multi / gb6Compute only with Geekbench 6 numbers written in the reference text for that exact chip; otherwise null.
 If the reference text does not clearly describe this exact product (the same generation, chip and model number the user means), reply {"found": false, "reason": "insufficient"} instead of guessing.
 
@@ -1135,9 +1434,95 @@ export interface EnrichContext {
   evidence?: string;
 }
 
+/** 근거 본문에서 부품 이름이 처음 나오는 위치 (optionInEvidence 와 같은 규칙) */
+function optionIndex(name: string, hay: string, from = 0): number {
+  const words = chipTokens(name).filter((w) => !OPTION_NOISE.has(w) && !/^\d+gb$/.test(w));
+  if (words.length === 0) return -1;
+  const esc = (w: string) => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(^|[^a-z0-9])${words.map(esc).join("(?:[^a-z0-9]+[a-z0-9]+){0,2}?[^a-z0-9]+")}([^a-z0-9]|$)`, "g");
+  re.lastIndex = from;
+  const m = re.exec(hay);
+  return m ? m.index : -1;
+}
+
 /**
- * 등급(tier)별 Geekbench 6 점수 결합. 우선순위:
- *  1) 정적 참조 테이블 (칩명 + CPU/GPU 코어 tier 일치)
+ * 한 세대에 내장 그래픽이 여럿인데 호환 프로세서가 비어 있으면(모든 CPU 와 조합되는 것처럼 보임),
+ * 공식 사양서 프로세서 표의 "Processor Graphics" 칸처럼 근거에서 각 CPU 바로 뒤(400자 이내)에 나오는 내장 그래픽으로 묶는다.
+ */
+export function bindIntegratedGpus(device: Device, evidence: string): void {
+  const hay = evidence.toLowerCase().replace(/[®™]/g, "").replace(/[\u2010-\u2015]/g, "-");
+  for (const v of device.variants) {
+    const igs = v.gpus.filter((g) => g.integrated && g.compatibleCpuIds.length === 0);
+    if (igs.length < 2 || v.cpus.length < 2) continue;
+    const bind = new Map<string, string[]>();
+    let ok = true;
+    for (const c of v.cpus) {
+      let at = optionIndex(c.name, hay);
+      let found: string | null = null;
+      while (at >= 0 && !found) {
+        const win = hay.slice(at, at + 400);
+        const hits = igs.map((g) => ({ g, i: optionIndex(g.name, win) })).filter((x) => x.i > 0).sort((a, b) => a.i - b.i);
+        if (hits.length) found = hits[0].g.id;
+        else at = optionIndex(c.name, hay, at + 1);
+      }
+      if (!found) {
+        ok = false;
+        break;
+      }
+      bind.set(found, [...(bind.get(found) ?? []), c.id]);
+    }
+    if (!ok) continue;
+    v.gpus = v.gpus.filter((g) => !igs.includes(g) || bind.has(g.id)).map((g) => (bind.has(g.id) ? { ...g, compatibleCpuIds: bind.get(g.id)! } : g));
+  }
+}
+
+/**
+ * 등급 없는 Intel 내장 그래픽("Iris Xe", "Intel Arc Graphics") 하나를 여러 CPU 가 공유하면, CPU 에 따라 실제 iGPU 가 다르므로
+ * (예: i5 → Iris Xe 80EU, i7 → 96EU) CPU 묶음별 그래픽 옵션으로 나눈다.
+ */
+export function splitIntelIgpus(device: Device): void {
+  for (const v of device.variants) {
+    const out: typeof v.gpus = [];
+    for (const g of v.gpus) {
+      if (!g.integrated) {
+        out.push(g);
+        continue;
+      }
+      const owners = v.cpus.filter((c) => g.compatibleCpuIds.length === 0 || g.compatibleCpuIds.includes(c.id));
+      const byIgpu = new Map<string, string[]>();
+      for (const c of owners) {
+        const ig = intelIgpuFor(g.name, c.name);
+        if (!ig) continue;
+        byIgpu.set(ig, [...(byIgpu.get(ig) ?? []), c.id]);
+      }
+      if (byIgpu.size < 2) {
+        out.push(g);
+        continue;
+      }
+      for (const [ig, ids] of byIgpu) {
+        const short = ig.replace(/^Intel\s+/, "").replace(/\s*G7\s*/, " ").replace(/\s+iGPU$/, "");
+        // 실제 iGPU 이름에 맞춘 코어 수 (원본 그래픽의 코어 수를 물려받으면 다른 등급 점수가 붙는다)
+        const metrics = { ...g.metrics };
+        const cores = /(\d+)-Core/.exec(ig);
+        if (cores) metrics.gpuCores = Number(cores[1]);
+        else delete metrics.gpuCores;
+        out.push({ ...g, id: `${g.id}${out.length}`, label: short, name: ig, compatibleCpuIds: ids, metrics });
+      }
+    }
+    // 같은 실제 그래픽(이름·코어 수)이 여러 번 나오면 호환 프로세서를 합친다 (예: "Intel Graphics" · "Arc Graphics" 둘 다 Arc 8코어로 특정)
+    const merged: typeof out = [];
+    for (const g of out) {
+      const same = merged.find((m) => m.name === g.name && m.integrated === g.integrated && m.metrics.gpuCores === g.metrics.gpuCores && m.metrics.vramGb === g.metrics.vramGb);
+      if (!same) merged.push(g);
+      else same.compatibleCpuIds = same.compatibleCpuIds.length === 0 || g.compatibleCpuIds.length === 0 ? [] : [...new Set([...same.compatibleCpuIds, ...g.compatibleCpuIds])];
+    }
+    v.gpus = merged.map((g, i) => ({ ...g, id: `g${i}` }));
+  }
+}
+
+/**
+ * 프로세서·그래픽 옵션별 Geekbench 6 점수 결합. 우선순위:
+ *  1) 정적 참조 테이블 (이름 + CPU/GPU 코어 tier 일치)
  *  2) D1 chip_gb6: 캐시 (이전에 공개 근거에서 검증된 신규 칩)
  *  3) 1단 파싱 값 중 근거 본문에 숫자가 그대로 있는 것 → chip_gb6: 에 저장
  *  4) 그라운딩 결과가 보고한 값 (구글 검색 근거)
@@ -1145,62 +1530,81 @@ export interface EnrichContext {
  */
 export async function enrichWithGeekbench(device: Device, ctx: EnrichContext = {}): Promise<Device> {
   if (!COMPUTING.includes(device.domain)) return device;
-  const apple = /apple/i.test(device.brand) || /^apple\b/i.test(device.name);
-  const tiers = device.variants.flatMap((v) => v.tiers);
-  const cpuOf = (t: (typeof tiers)[number]) => (device.domain === "gpu" ? "" : t.processor);
-  const keyOf = (t: (typeof tiers)[number]) => chipKey(cpuOf(t) || t.gpu || device.name, t.metrics.cpuCores);
-  const cached = await readChipCache(ctx.db, [...new Set(tiers.map(keyOf))]);
+  const galaxy = /galaxy/i.test(device.name);
+  const cpus = device.variants.flatMap((v) => v.cpus);
+  splitIntelIgpus(device);
+  const laptop = device.portable && device.domain === "computer";
+  const gpus = device.variants.flatMap((v) => v.gpus.map((g) => ({ g, v })));
+  const cpuKey = (c: (typeof cpus)[number]) => chipKey(c.name, c.metrics.cpuCores);
+  const gpuKey = (g: (typeof gpus)[number]["g"]) => `gpu-${chipKey(g.name, g.metrics.gpuCores)}`;
+  const cached = await readChipCache(ctx.db, [...new Set([...cpus.map(cpuKey), ...gpus.map(({ g }) => gpuKey(g))])]);
   const toSave = new Map<string, ChipScore>();
   let tableHit = false;
+  const sourced = (n: number | undefined) => (n !== undefined && ctx.evidence && numberInEvidence(n, ctx.evidence) ? n : undefined);
 
-  for (const t of tiers) {
-    const llm = { single: t.metrics.gb6Single, multi: t.metrics.gb6Multi, compute: t.metrics.gb6Compute };
-    delete t.metrics.gb6Single;
-    delete t.metrics.gb6Multi;
-    delete t.metrics.gb6Compute;
-    t.bench = undefined;
-
-    const cpuName = cpuOf(t);
-    const gpuNames = (apple ? [t.processor] : [t.gpu, device.domain === "gpu" ? device.name : ""]).filter(Boolean);
-    const cpu = cpuName ? lookupCpu(cpuName, t.metrics.cpuCores, /galaxy/i.test(device.name)) : null;
-    const gpu = gpuNames.map((n) => lookupCompute(n, apple ? t.metrics.gpuCores : null)).find(Boolean) ?? null;
-    if (cpu) {
-      t.metrics.gb6Single = cpu.single;
-      t.metrics.gb6Multi = cpu.multi;
-    }
-    if (gpu) t.metrics.gb6Compute = gpu.compute;
-    if (cpu || gpu) {
-      tableHit = true;
-      const names = [cpu?.matched, gpu?.matched].filter(Boolean).join(" · ");
-      t.bench = { kind: "geekbench_table", label: `Geekbench 6 · Notebookcheck 측정 평균 (${names})`, url: (cpu ?? gpu)!.url };
-      continue;
-    }
-
-    const key = keyOf(t);
-    const hit = cached.get(key);
+  for (const c of cpus) {
+    const llm = { single: c.metrics.gb6Single, multi: c.metrics.gb6Multi };
+    delete c.metrics.gb6Single;
+    delete c.metrics.gb6Multi;
+    c.bench = undefined;
+    // 정식 이름으로만 찾는다 (짧은 표시 이름 "Z1" 이 다른 칩 "Ryzen Z1" 에 붙지 않게)
+    const hit = lookupCpu(c.name, c.metrics.cpuCores, galaxy);
     if (hit) {
-      if (hit.single) t.metrics.gb6Single = hit.single;
-      if (hit.multi) t.metrics.gb6Multi = hit.multi;
-      if (hit.compute) t.metrics.gb6Compute = hit.compute;
-      t.bench = { kind: "geekbench_sourced", label: "Geekbench 6 · 공개 리뷰·문서 수치" };
+      c.metrics.gb6Single = hit.single;
+      c.metrics.gb6Multi = hit.multi;
+      c.bench = { kind: "geekbench_table", label: `Geekbench 6 · Notebookcheck 측정 평균 (${hit.matched})`, url: hit.url };
+      tableHit = true;
       continue;
     }
-
-    if (device.provenance === "sourced" && ctx.evidence) {
-      const ok = (n: number | undefined) => (n !== undefined && numberInEvidence(n, ctx.evidence!) ? n : undefined);
-      const v = { single: ok(llm.single), multi: ok(llm.multi), compute: ok(llm.compute) };
-      if (v.single || v.multi || v.compute) {
-        if (v.single) t.metrics.gb6Single = v.single;
-        if (v.multi) t.metrics.gb6Multi = v.multi;
-        if (v.compute) t.metrics.gb6Compute = v.compute;
-        t.bench = { kind: "geekbench_sourced", label: "Geekbench 6 · 공개 리뷰·문서 수치" };
-        toSave.set(key, { ...v, device: device.name });
+    const memo = cached.get(cpuKey(c));
+    if (memo && (memo.single || memo.multi)) {
+      if (memo.single) c.metrics.gb6Single = memo.single;
+      if (memo.multi) c.metrics.gb6Multi = memo.multi;
+      c.bench = { kind: "geekbench_sourced", label: "Geekbench 6 · 공개 리뷰·문서 수치" };
+      continue;
+    }
+    if (device.provenance === "sourced") {
+      const v = { single: sourced(llm.single), multi: sourced(llm.multi) };
+      if (v.single || v.multi) {
+        if (v.single) c.metrics.gb6Single = v.single;
+        if (v.multi) c.metrics.gb6Multi = v.multi;
+        c.bench = { kind: "geekbench_sourced", label: "Geekbench 6 · 공개 리뷰·문서 수치" };
+        toSave.set(cpuKey(c), { ...v, device: device.name });
       }
-    } else if (device.provenance === "grounded") {
-      if (llm.single) t.metrics.gb6Single = llm.single;
-      if (llm.multi) t.metrics.gb6Multi = llm.multi;
-      if (llm.compute) t.metrics.gb6Compute = llm.compute;
-      if (llm.single || llm.multi || llm.compute) t.bench = { kind: "web_grounded", label: "웹 검색 근거" };
+    } else if (device.provenance === "grounded" && (llm.single || llm.multi)) {
+      if (llm.single) c.metrics.gb6Single = llm.single;
+      if (llm.multi) c.metrics.gb6Multi = llm.multi;
+      c.bench = { kind: "web_grounded", label: "웹 검색 근거" };
+    }
+  }
+
+  for (const { g, v } of gpus) {
+    const llm = g.metrics.gb6Compute;
+    delete g.metrics.gb6Compute;
+    g.bench = undefined;
+    // 칩 내장 그래픽(Apple 등)은 그래픽 이름이 "16코어 GPU" 처럼 칩명을 빠뜨리므로 함께 출고되는 칩 이름으로도 찾는다
+    const owners = v.cpus.filter((c) => g.compatibleCpuIds.length === 0 || g.compatibleCpuIds.includes(c.id));
+    const names = [g.name, ...(g.integrated ? owners.map((c) => c.name) : []), device.domain === "gpu" ? device.name : ""].filter(Boolean);
+    const hit = names.map((n) => lookupCompute(n, g.metrics.gpuCores, { laptop, cpu: owners[0]?.name })).find(Boolean) ?? null;
+    if (hit) {
+      g.metrics.gb6Compute = hit.compute;
+      g.bench = { kind: "geekbench_table", label: `Geekbench 6 OpenCL · Notebookcheck 측정 평균 (${hit.matched})`, url: hit.url };
+      tableHit = true;
+      continue;
+    }
+    const memo = cached.get(gpuKey(g));
+    if (memo?.compute) {
+      g.metrics.gb6Compute = memo.compute;
+      g.bench = { kind: "geekbench_sourced", label: "Geekbench 6 · 공개 리뷰·문서 수치" };
+      continue;
+    }
+    if (device.provenance === "sourced" && sourced(llm)) {
+      g.metrics.gb6Compute = llm;
+      g.bench = { kind: "geekbench_sourced", label: "Geekbench 6 · 공개 리뷰·문서 수치" };
+      toSave.set(gpuKey(g), { compute: llm, device: device.name });
+    } else if (device.provenance === "grounded" && llm) {
+      g.metrics.gb6Compute = llm;
+      g.bench = { kind: "web_grounded", label: "웹 검색 근거" };
     }
   }
   await writeChipCache(ctx.db, toSave);
@@ -1223,12 +1627,11 @@ export interface SearchOptions {
 export async function searchDevice(env: SpecEnv, rawQuery: string, opts: SearchOptions = {}): Promise<SearchResult> {
   const query = rawQuery.normalize("NFKC").replace(/\s+/g, " ").trim().slice(0, 100);
   const stage = opts.onStage ?? (() => {});
-  stage("spec");
+  stage("identify");
   if (!opts.refresh) {
     const hit = await readCache(env.DB, query);
     if (hit) {
-      stage("bench");
-      stage("sheet");
+      stage("verify");
       return { status: "found", device: hit, cached: true };
     }
   }
@@ -1252,31 +1655,33 @@ export async function searchDevice(env: SpecEnv, rawQuery: string, opts: SearchO
   };
   const finish = async (device: Device): Promise<SearchResult> => {
     await saveCooldowns(env.DB);
-    stage("bench");
+    stage("verify");
     await enrichWithGeekbench(device, { db: env.DB, evidence: evidence.text });
-    stage("sheet");
     await writeCache(env.DB, query, device);
     return { status: "found", device, cached: false };
   };
 
   // 1단: 무료 공개 근거 → 일반 JSON 파싱 (googleSearch 일일 한도 절약)
-  const evidence = await collectEvidence(query);
+  const evidence = await collectEvidence(query, stage);
+  stage("compose");
   let lastError: UpstreamError = new UpstreamError("config", "no key");
   if (keys.length && evidence.text.length >= MIN_EVIDENCE_CHARS) {
     try {
       const r = await runChain(keys, PARSE_MODELS, evidencePrompt(query, today, evidence.text, evidence.official), "json");
       if ((r.json as { found?: unknown })?.found !== false) {
         const parsed = normalizeDevice({ raw: r.json, provenance: "sourced", sources: evidence.sources });
-        if (parsed) console.info(`[spec-search] parsed "${parsed.name}": ${parsed.variants.map((v) => `${v.label}[${v.tiers.map((t) => t.processor || t.label).join("/")}]`).join(" ; ")} · official:${evidence.official?.length ?? 0}`);
-        let device = parsed && pruneToQuery(parsed, query, evidence.official);
+        if (parsed) console.info(`[spec-search] parsed "${parsed.name}": ${parsed.variants.map((v) => `${v.label}[cpu ${v.cpus.map((c) => c.name).join("/")} · gpu ${v.gpus.map((g) => g.label).join("/")} · ram ${v.ramOptions.map((o) => o.gb).join(",")}]`).join(" ; ")} · official:${evidence.official?.length ?? 0}`);
+        // 근거에 없는 부품 옵션(합성 GPU 명칭 등) 제거 → 질의 모델·칩 기준 정리
+        if (parsed) bindIntegratedGpus(parsed, evidence.text);
+        let device = parsed && pruneToQuery(dropUnsourcedOptions(parsed, evidence.text), query, evidence.official);
         if (device && !nameContradictsQuery(device.name, query) && verifyAgainstEvidence(device, evidence.text)) {
           // 공식 통합 라인업에서 모델이 빠뜨린 칩 구성(예: Mac mini 의 M6)을 사양서만으로 한 번 더 추출 — 실패해도 본 결과는 유지
           const missing = evidence.official ? missingSiblingChips(device, query, evidence.official) : [];
           if (missing.length) {
             try {
               const extra = await runChain(keys, PARSE_MODELS, lineupPrompt(device, missing, evidence.official!), "json");
-              device = pruneToQuery(mergeSiblingTiers(device, extra.json, missing, evidence.official!), query, evidence.official);
-              console.info(`[spec-search] lineup +${missing.join(",")} → ${device.variants[0].tiers.map((t) => t.processor || t.label).join("/")}`);
+              device = pruneToQuery(mergeSiblingParts(device, extra.json, missing, evidence.official!), query, evidence.official);
+              console.info(`[spec-search] lineup +${missing.join(",")} → ${device.variants[0].cpus.map((c) => c.name).join("/")}`);
             } catch (e) {
               console.warn(`[spec-search] lineup ${missing.join(",")} skipped: ${String(e).slice(0, 160)}`);
             }

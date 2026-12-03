@@ -1,4 +1,4 @@
-// DELTA. 스펙 스키마 — 라인업(variants) × 공식 출고 구성(tiers · 메모리 · 저장공간 · 패널) 2계층 구조.
+// DELTA. 스펙 스키마 — 세대(variants) × 출고 CTO 부품(프로세서 · 그래픽 · 패널 · 메모리 · 저장공간 · 배터리) 독립 선택 구조.
 // 모든 정량 지표는 고정 물리 단위의 표준 metricKey 로만 저장한다.
 
 export type Domain = "computer" | "phone" | "tablet" | "gpu" | "camera" | "audio" | "wearable" | "other";
@@ -71,15 +71,27 @@ export interface BenchSource {
   url?: string;
 }
 
-/** 공식 출고되는 칩셋/프로세서 등급 */
-export interface Tier {
+/** 출고 프로세서(CPU · SoC) 옵션 */
+export interface CpuOption {
   id: string;
   label: string;
-  processor: string;
-  gpu: string;
-  ramGb: number[];
-  storageGb: number[];
+  /** Geekbench 표기와 맞춘 정식 이름 (예: "Intel Core Ultra 7 165H", "Apple M5 Pro") */
+  name: string;
+  /** cpuCores · gb6Single · gb6Multi · powerW */
   metrics: MetricMap;
+  bench?: BenchSource;
+}
+
+/** 출고 그래픽 옵션 (내장 · 외장) */
+export interface GpuOption {
+  id: string;
+  label: string;
+  name: string;
+  integrated: boolean;
+  /** gpuCores · vramGb · gb6Compute · powerW */
+  metrics: MetricMap;
+  /** 특정 프로세서와만 출고될 때만 채운다 (빈 배열 = 모든 프로세서와 조합 가능) */
+  compatibleCpuIds: string[];
   bench?: BenchSource;
 }
 
@@ -87,17 +99,47 @@ export interface Tier {
 export interface DisplayOption {
   id: string;
   label: string;
+  /** displayInch · brightnessNits · refreshHz */
+  metrics: MetricMap;
+  resolution?: string;
+  panel?: string;
+}
+
+/** 메모리 용량 옵션 */
+export interface RamOption {
+  gb: number;
+  compatibleCpuIds: string[];
+  /** true: SO-DIMM 슬롯 증설 가능 · false: 온보드(납땜) · null: 공개 정보 없음 */
+  upgradeable: boolean | null;
+}
+
+export interface StorageOption {
+  gb: number;
+  compatibleCpuIds: string[];
+}
+
+/** 배터리 옵션 (용량에 따라 무게가 달라지면 weightG 포함) */
+export interface BatteryOption {
+  id: string;
+  label: string;
   metrics: MetricMap;
 }
 
-/** 물리 모델/크기 (공식 출시 바디) */
+/** 공식 출시 세대 · 플랫폼 · 바디 (예: "Gen 2 · 2024", "Gen 1 AMD · 2023", "14형 (2023)") */
 export interface Variant {
   id: string;
   label: string;
   year: number | null;
+  /** 세대 공통 본체 지표 (무게 · 두께 · 화면 크기 …) */
   metrics: MetricMap;
-  tiers: Tier[];
+  cpus: CpuOption[];
+  gpus: GpuOption[];
   displays: DisplayOption[];
+  ramOptions: RamOption[];
+  storageOptions: StorageOption[];
+  batteries: BatteryOption[];
+  /** 이 세대 전용 세부 제원 */
+  specGroups: SpecGroup[];
 }
 
 export interface SpecRow {
@@ -116,13 +158,15 @@ export interface SourceLink {
 }
 
 export interface Device {
-  schema: "clean_v1";
+  /** clean_v2: 부품 독립 선택 구조 (clean_v1 의 tiers 묶음은 읽을 때 변환) */
+  schema: "clean_v2";
   slug: string;
   name: string;
   brand: string;
   domain: Domain;
   portable: boolean;
   variants: Variant[];
+  /** 세대 구분 없는 기기 공통 제원 (단일 세대 기기 · 구 캐시 호환) */
   specGroups: SpecGroup[];
   sources: SourceLink[];
   /** grounded: 구글 검색 그라운딩 · sourced: 공개 자료(위키·검색 스니펫) 교차검증 · backup: 임시(저장 안 함) */
@@ -132,10 +176,12 @@ export interface Device {
 
 export interface Selection {
   variantId: string;
-  tierId: string;
+  cpuId: string;
+  gpuId: string | null;
   ramGb: number | null;
   storageGb: number | null;
   displayId: string | null;
+  batteryId: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -267,7 +313,7 @@ function coerceMetricMap(raw: unknown): MetricMap {
 }
 
 function str(raw: unknown, max = 160): string {
-  return typeof raw === "string" ? raw.replace(/\s+/g, " ").trim().slice(0, max) : typeof raw === "number" ? String(raw) : "";
+  return typeof raw === "string" ? raw.replace(/[™®]/g, "").replace(/\s+/g, " ").trim().slice(0, max) : typeof raw === "number" ? String(raw) : "";
 }
 
 function numList(raw: unknown, key: "ramGb" | "storageGb"): number[] {
@@ -304,7 +350,7 @@ export interface NormalizeInput {
   now?: number;
 }
 
-/** LLM 원본 JSON 을 검증·정규화한다. 기기 정보가 성립하지 않으면 null. */
+/** LLM 원본 JSON(또는 구 clean_v1 tiers 캐시)을 검증·정규화한다. 기기 정보가 성립하지 않으면 null. */
 export function normalizeDevice({ raw, provenance, sources, now = Date.now() }: NormalizeInput): Device | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
@@ -312,44 +358,65 @@ export function normalizeDevice({ raw, provenance, sources, now = Date.now() }: 
   if (!name) return null;
   const domain = DOMAIN_IDS.includes(r.domain as Domain) ? (r.domain as Domain) : "other";
   const benchKind: BenchSource["kind"] = provenance === "grounded" ? "web_grounded" : provenance === "sourced" ? "web_sourced" : "web_backup";
+  const benchLabel = provenance === "grounded" ? "웹 검색 근거" : provenance === "sourced" ? "공개 자료 근거" : "백업 검색 근거";
+  const benchOf = (m: MetricMap, keys: MetricKey[], prev: unknown): BenchSource | undefined => {
+    const p = prev as BenchSource | undefined;
+    if (p && typeof p === "object" && typeof p.kind === "string" && typeof p.label === "string") return p;
+    return keys.some((k) => m[k] !== undefined) ? { kind: benchKind, label: benchLabel } : undefined;
+  };
 
-  const rawVariants = Array.isArray(r.variants) ? r.variants : [];
   const variants: Variant[] = [];
-  rawVariants.slice(0, 8).forEach((rv, vi) => {
+  (Array.isArray(r.variants) ? r.variants : []).slice(0, 8).forEach((rv, vi) => {
     if (!rv || typeof rv !== "object") return;
     const v = rv as Record<string, unknown>;
-    const rawTiers = Array.isArray(v.tiers) ? v.tiers : [];
-    const tiers: Tier[] = [];
-    rawTiers.slice(0, 10).forEach((rt, ti) => {
-      if (!rt || typeof rt !== "object") return;
-      const t = rt as Record<string, unknown>;
-      const metrics = coerceMetricMap(t.metrics ?? t);
-      const label = str(t.label, 80) || str(t.processor, 80);
+    const parts = Array.isArray(v.tiers) && !Array.isArray(v.cpus) ? { ...legacyParts(v.tiers, domain), displays: v.displays, batteries: v.batteries } : (v as RawParts);
+    const idMap = new Map<string, string>();
+    const cpus: CpuOption[] = [];
+    (Array.isArray(parts.cpus) ? parts.cpus : []).slice(0, 16).forEach((rc) => {
+      if (!rc || typeof rc !== "object") return;
+      const c = rc as Record<string, unknown>;
+      const label = str(c.label, 80) || str(c.name, 80);
       if (!label) return;
-      const hasBench = metrics.gb6Single !== undefined || metrics.gb6Multi !== undefined || metrics.gb6Compute !== undefined;
-      tiers.push({
-        id: `t${ti}`,
-        label,
-        processor: str(t.processor, 80),
-        gpu: str(t.gpu, 80),
-        ramGb: numList(t.ramGb, "ramGb"),
-        storageGb: numList(t.storageGb, "storageGb"),
-        metrics,
-        bench: hasBench ? { kind: benchKind, label: provenance === "grounded" ? "웹 검색 근거" : provenance === "sourced" ? "공개 자료 근거" : "백업 검색 근거" } : undefined,
-      });
+      const id = `c${cpus.length}`;
+      for (const k of [str(c.id, 40), label, str(c.name, 80)]) if (k && !idMap.has(k)) idMap.set(k, id);
+      const metrics = pick(coerceMetricMap(c.metrics ?? c), CPU_KEYS);
+      cpus.push({ id, label, name: str(c.name, 80) || label, metrics, bench: benchOf(metrics, ["gb6Single", "gb6Multi"], c.bench) });
     });
-    if (tiers.length === 0) {
-      // 칩 선택이 없는 단일 구성 기기(카메라·오디오 등)
-      tiers.push({ id: "t0", label: "기본 구성", processor: "", gpu: "", ramGb: [], storageGb: [], metrics: {} });
-    }
-    const rawDisplays = Array.isArray(v.displays) ? v.displays : [];
+    const ids = (raw: unknown): string[] => [...new Set(idList(raw).map((x) => idMap.get(x)).filter((x): x is string => !!x))];
+    const gpus: GpuOption[] = [];
+    (Array.isArray(parts.gpus) ? parts.gpus : []).slice(0, 12).forEach((rg) => {
+      if (!rg || typeof rg !== "object") return;
+      const g = rg as Record<string, unknown>;
+      const label = str(g.label, 80) || str(g.name, 80);
+      if (!label) return;
+      const gname = str(g.name, 80) || label;
+      const metrics = pick(coerceMetricMap(g.metrics ?? g), GPU_KEYS);
+      const type = str(g.type, 20).toLowerCase();
+      const integrated = typeof g.integrated === "boolean" ? g.integrated : type ? /integr|내장|shared/.test(type) : !DISCRETE_GPU.test(gname);
+      gpus.push({ id: `g${gpus.length}`, label, name: gname, integrated, metrics, compatibleCpuIds: ids(g.compatibleCpuIds ?? g.cpuIds), bench: benchOf(metrics, ["gb6Compute"], g.bench) });
+    });
     const displays: DisplayOption[] = [];
-    rawDisplays.slice(0, 6).forEach((rd, di) => {
+    (Array.isArray(parts.displays) ? parts.displays : []).slice(0, 8).forEach((rd) => {
       if (!rd || typeof rd !== "object") return;
       const d = rd as Record<string, unknown>;
       const label = str(d.label, 80);
       if (!label) return;
-      displays.push({ id: `d${di}`, label, metrics: coerceMetricMap(d.metrics ?? d) });
+      displays.push({ id: `d${displays.length}`, label, metrics: pick(coerceMetricMap(d.metrics ?? d), DISPLAY_KEYS), resolution: str(d.resolution, 40) || undefined, panel: str(d.panel, 40) || undefined });
+    });
+    const ramOptions: RamOption[] = [];
+    for (const ro of optionList(parts.ramOptions ?? parts.ram)) {
+      const up = ro.upgradeable === true || /so-?dimm|증설|upgrad/i.test(str(ro.type, 40)) ? true : ro.upgradeable === false || /onboard|soldered|온보드|lpddr/i.test(str(ro.type, 40)) ? false : null;
+      for (const gb of numList(ro.gb, "ramGb")) ramOptions.push({ gb, compatibleCpuIds: ids(ro.compatibleCpuIds ?? ro.cpuIds), upgradeable: up });
+    }
+    const storageOptions: StorageOption[] = [];
+    for (const so of optionList(parts.storageOptions ?? parts.storage)) for (const gb of numList(so.gb, "storageGb")) storageOptions.push({ gb, compatibleCpuIds: ids(so.compatibleCpuIds ?? so.cpuIds) });
+    const batteries: BatteryOption[] = [];
+    (Array.isArray(parts.batteries) ? parts.batteries : []).slice(0, 6).forEach((rb) => {
+      if (!rb || typeof rb !== "object") return;
+      const b = rb as Record<string, unknown>;
+      const metrics = pick(coerceMetricMap(b.metrics ?? b), BATTERY_KEYS);
+      const label = str(b.label, 60) || (metrics.batteryWh !== undefined ? `${metrics.batteryWh}Wh` : metrics.batteryMah !== undefined ? `${metrics.batteryMah}mAh` : "");
+      if (label) batteries.push({ id: `b${batteries.length}`, label, metrics });
     });
     const yearNum = Number(v.year);
     variants.push({
@@ -357,16 +424,83 @@ export function normalizeDevice({ raw, provenance, sources, now = Date.now() }: 
       label: str(v.label, 80) || name,
       year: Number.isInteger(yearNum) && yearNum > 1970 && yearNum < 2100 ? yearNum : null,
       metrics: coerceMetricMap(v.metrics),
-      tiers,
-      displays: displays.length >= 2 ? displays : [],
+      cpus,
+      gpus,
+      displays,
+      ramOptions: dedupeOptions(ramOptions),
+      storageOptions: dedupeOptions(storageOptions),
+      batteries,
+      specGroups: groups(v.specGroups),
     });
-    // 단일 패널은 variant 지표로 흡수
-    if (displays.length === 1) Object.assign(variants[variants.length - 1].metrics, displays[0].metrics);
   });
   if (variants.length === 0) return null;
 
-  const specGroups: SpecGroup[] = [];
-  (Array.isArray(r.specGroups) ? r.specGroups : []).slice(0, 10).forEach((rg) => {
+  const seen = new Set<string>();
+  const cleanSources = sources.filter((s) => {
+    if (!isSafeHttpUrl(s.url) || seen.has(s.url)) return false;
+    seen.add(s.url);
+    return true;
+  });
+
+  return {
+    schema: "clean_v2",
+    slug: slugify(name),
+    name,
+    brand: str(r.brand, 60),
+    domain,
+    portable: r.portable === true || domain === "phone" || domain === "tablet" || domain === "wearable" || domain === "audio" || domain === "camera",
+    variants,
+    specGroups: groups(r.specGroups),
+    sources: cleanSources.slice(0, 12),
+    provenance,
+    fetchedAt: now,
+  };
+}
+
+const CPU_KEYS: MetricKey[] = ["cpuCores", "gb6Single", "gb6Multi", "powerW"];
+const GPU_KEYS: MetricKey[] = ["gpuCores", "vramGb", "gb6Compute", "powerW", "memoryBandwidthGbs"];
+const DISPLAY_KEYS: MetricKey[] = ["displayInch", "brightnessNits", "refreshHz", "weightG"];
+const BATTERY_KEYS: MetricKey[] = ["batteryWh", "batteryMah", "weightG"];
+/** 외장 그래픽 이름 (type 이 없을 때 내장/외장 판정) */
+const DISCRETE_GPU = /\b(rtx|gtx|geforce|quadro|radeon\s+(rx|pro\s+w)|arc\s+(a|b)\d{3}|laptop gpu|\d+\s*gb\s*gddr)/i;
+
+type RawParts = { cpus?: unknown; gpus?: unknown; displays?: unknown; ramOptions?: unknown; ram?: unknown; storageOptions?: unknown; storage?: unknown; batteries?: unknown };
+
+function pick(m: MetricMap, keys: MetricKey[]): MetricMap {
+  const out: MetricMap = {};
+  for (const k of keys) if (m[k] !== undefined) out[k] = m[k];
+  return out;
+}
+
+function idList(raw: unknown): string[] {
+  const arr = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(/[,/]+/) : [];
+  return arr.map((x) => str(x, 80)).filter(Boolean);
+}
+
+/** [{gb:"16,32", cpuIds:[…]}] · "16,32" · [16, 32] 모두 받는다 */
+function optionList(raw: unknown): Array<Record<string, unknown>> {
+  if (typeof raw === "string" || typeof raw === "number") return [{ gb: raw }];
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 24).map((x) => (x && typeof x === "object" && !Array.isArray(x) ? (x as Record<string, unknown>) : { gb: x }));
+}
+
+/** 같은 용량은 호환 프로세서를 합친다 (한쪽이 '모든 프로세서'면 그대로 모두) */
+function dedupeOptions<T extends { gb: number; compatibleCpuIds: string[] }>(xs: T[]): T[] {
+  const out = new Map<number, T>();
+  for (const x of xs) {
+    const prev = out.get(x.gb);
+    if (!prev) out.set(x.gb, { ...x, compatibleCpuIds: [...x.compatibleCpuIds] });
+    else prev.compatibleCpuIds = prev.compatibleCpuIds.length === 0 || x.compatibleCpuIds.length === 0 ? [] : [...new Set([...prev.compatibleCpuIds, ...x.compatibleCpuIds])];
+  }
+  return [...out.values()].sort((a, b) => a.gb - b.gb);
+}
+
+/** 세대 간 중복 '주요 사양' 요약 묶음은 버린다 (선택 구성 · 핵심 요약과 겹친다) */
+const SUMMARY_GROUP = /^(주요\s*사양|핵심\s*사양|요약|개요|주요\s*특징)$/;
+
+function groups(raw: unknown): SpecGroup[] {
+  const out: SpecGroup[] = [];
+  (Array.isArray(raw) ? raw : []).slice(0, 10).forEach((rg) => {
     if (!rg || typeof rg !== "object") return;
     const g = rg as Record<string, unknown>;
     const title = str(g.title, 40);
@@ -377,64 +511,96 @@ export function normalizeDevice({ raw, provenance, sources, now = Date.now() }: 
         return { label: str(o.label, 40), value: str(o.value, 240) };
       })
       .filter((row) => row.label && row.value);
-    if (title && rows.length) specGroups.push({ title, rows });
+    if (title && rows.length && !SUMMARY_GROUP.test(title)) out.push({ title, rows });
   });
+  return out;
+}
 
-  const seen = new Set<string>();
-  const cleanSources = sources.filter((s) => {
-    if (!isSafeHttpUrl(s.url) || seen.has(s.url)) return false;
-    seen.add(s.url);
-    return true;
+/** 구 clean_v1 tiers(칩셋 = CPU+GPU 묶음) → 독립 부품 목록. tier i → 프로세서 c{i} + 그 칩 전용 그래픽 · 메모리 · 저장공간 */
+function legacyParts(tiers: unknown[], domain: Domain): RawParts {
+  const cpus: unknown[] = [];
+  const gpus: unknown[] = [];
+  const ram: unknown[] = [];
+  const storage: unknown[] = [];
+  tiers.slice(0, 16).forEach((rt, i) => {
+    if (!rt || typeof rt !== "object") return;
+    const t = rt as Record<string, unknown>;
+    const m = coerceMetricMap(t.metrics ?? t);
+    const label = str(t.label, 80) || str(t.processor, 80);
+    if (!label || label === "기본 구성") return;
+    const id = `t${i}`;
+    const processor = str(t.processor, 80);
+    const bench = t.bench as BenchSource | undefined;
+    if (domain !== "gpu" || processor) cpus.push({ id, label, name: processor || label, metrics: pick(m, CPU_KEYS), bench: bench && (m.gb6Single !== undefined || m.gb6Multi !== undefined) ? bench : undefined });
+    const gpuText = str(t.gpu, 80);
+    if (gpuText || m.gpuCores !== undefined || m.gb6Compute !== undefined) {
+      const apple = /^apple\s|^m\d/i.test(processor);
+      const glabel = gpuText && !/^\d+\s*-?\s*core$/i.test(gpuText) ? gpuText : m.gpuCores !== undefined ? `${m.gpuCores}코어 GPU` : `${processor} GPU`;
+      gpus.push({
+        label: glabel,
+        name: apple || !gpuText ? `${processor}${m.gpuCores ? ` ${m.gpuCores}-core GPU` : ""}` : gpuText,
+        integrated: apple || !DISCRETE_GPU.test(gpuText),
+        metrics: pick(m, GPU_KEYS),
+        compatibleCpuIds: domain === "gpu" && !processor ? [] : [id],
+        bench: bench && m.gb6Compute !== undefined ? bench : undefined,
+      });
+    }
+    ram.push({ gb: t.ramGb, compatibleCpuIds: [id] });
+    storage.push({ gb: t.storageGb, compatibleCpuIds: [id] });
   });
-
-  return {
-    schema: "clean_v1",
-    slug: slugify(name),
-    name,
-    brand: str(r.brand, 60),
-    domain,
-    portable: r.portable === true || domain === "phone" || domain === "tablet" || domain === "wearable" || domain === "audio" || domain === "camera",
-    variants,
-    specGroups,
-    sources: cleanSources.slice(0, 12),
-    provenance,
-    fetchedAt: now,
-  };
+  return { cpus, gpus, ramOptions: ram, storageOptions: storage };
 }
 
 // ---------------------------------------------------------------------------
 // 0ms 컴파일러 — 선택 상태 → 화면에 쓰는 수치 묶음 (순수 동기 함수)
 // ---------------------------------------------------------------------------
 
-export function defaultSelection(device: Device, variantId?: string): Selection {
-  const variant = device.variants.find((v) => v.id === variantId) ?? device.variants[0];
-  const tier = variant.tiers[0];
-  return {
-    variantId: variant.id,
-    tierId: tier.id,
-    ramGb: tier.ramGb[0] ?? null,
-    storageGb: tier.storageGb[0] ?? null,
-    displayId: variant.displays[0]?.id ?? null,
-  };
+const fits = (ids: string[], cpuId: string | undefined) => ids.length === 0 || !cpuId || ids.includes(cpuId);
+
+/** 선택한 프로세서와 함께 출고되는 그래픽 */
+export function gpuChoices(v: Variant, cpuId: string | undefined): GpuOption[] {
+  return v.gpus.filter((g) => fits(g.compatibleCpuIds, cpuId));
+}
+export function ramChoices(v: Variant, cpuId: string | undefined): RamOption[] {
+  return v.ramOptions.filter((o) => fits(o.compatibleCpuIds, cpuId));
+}
+export function storageChoices(v: Variant, cpuId: string | undefined): StorageOption[] {
+  return v.storageOptions.filter((o) => fits(o.compatibleCpuIds, cpuId));
 }
 
-/** 선택값을 실제 공식 구성 범위 안으로 고정한다 (세상에 없는 조합 생성 금지). */
+export function defaultSelection(device: Device, variantId?: string): Selection {
+  return clampSelection(device, { variantId });
+}
+
+/** 선택값을 실제 공식 출고 구성 범위 안으로 고정한다 (세상에 없는 조합 생성 금지). */
 export function clampSelection(device: Device, sel: Partial<Selection>): Selection {
   const variant = device.variants.find((v) => v.id === sel.variantId) ?? device.variants[0];
-  const tier = variant.tiers.find((t) => t.id === sel.tierId) ?? variant.tiers[0];
-  const ramGb = sel.ramGb !== undefined && sel.ramGb !== null && tier.ramGb.includes(sel.ramGb) ? sel.ramGb : (tier.ramGb[0] ?? null);
-  const storageGb =
-    sel.storageGb !== undefined && sel.storageGb !== null && tier.storageGb.includes(sel.storageGb) ? sel.storageGb : (tier.storageGb[0] ?? null);
+  const cpu = variant.cpus.find((c) => c.id === sel.cpuId) ?? variant.cpus[0];
+  const gpus = gpuChoices(variant, cpu?.id);
+  const gpu = gpus.find((g) => g.id === sel.gpuId) ?? gpus[0];
+  const rams = ramChoices(variant, cpu?.id).map((o) => o.gb);
+  const storages = storageChoices(variant, cpu?.id).map((o) => o.gb);
   const display = variant.displays.find((d) => d.id === sel.displayId) ?? variant.displays[0];
-  return { variantId: variant.id, tierId: tier.id, ramGb, storageGb, displayId: display?.id ?? null };
+  const battery = variant.batteries.find((b) => b.id === sel.batteryId) ?? variant.batteries[0];
+  return {
+    variantId: variant.id,
+    cpuId: cpu?.id ?? "",
+    gpuId: gpu?.id ?? null,
+    ramGb: sel.ramGb != null && rams.includes(sel.ramGb) ? sel.ramGb : (rams[0] ?? null),
+    storageGb: sel.storageGb != null && storages.includes(sel.storageGb) ? sel.storageGb : (storages[0] ?? null),
+    displayId: display?.id ?? null,
+    batteryId: battery?.id ?? null,
+  };
 }
 
 export interface Resolved {
   device: Device;
   selection: Selection;
   variant: Variant;
-  tier: Tier;
+  cpu: CpuOption | null;
+  gpu: GpuOption | null;
   display: DisplayOption | null;
+  battery: BatteryOption | null;
   metrics: MetricMap;
   configLabel: string;
 }
@@ -442,30 +608,39 @@ export interface Resolved {
 export function compileSelection(device: Device, partial: Partial<Selection>): Resolved {
   const selection = clampSelection(device, partial);
   const variant = device.variants.find((v) => v.id === selection.variantId)!;
-  const tier = variant.tiers.find((t) => t.id === selection.tierId)!;
+  const cpu = variant.cpus.find((c) => c.id === selection.cpuId) ?? null;
+  const gpu = variant.gpus.find((g) => g.id === selection.gpuId) ?? null;
   const display = variant.displays.find((d) => d.id === selection.displayId) ?? null;
-  const metrics: MetricMap = { ...variant.metrics, ...tier.metrics, ...(display?.metrics ?? {}) };
+  const battery = variant.batteries.find((b) => b.id === selection.batteryId) ?? null;
+  // 세대 공통 → 패널 → 배터리(무게 포함) → 프로세서 → 그래픽 순으로 덮어쓴다
+  const metrics: MetricMap = { ...variant.metrics, ...(display?.metrics ?? {}), ...(battery?.metrics ?? {}), ...(cpu?.metrics ?? {}), ...(gpu?.metrics ?? {}) };
+  if (cpu?.metrics.powerW !== undefined && gpu?.metrics.powerW === undefined) metrics.powerW = cpu.metrics.powerW;
   if (selection.ramGb !== null) metrics.ramGb = selection.ramGb;
   if (selection.storageGb !== null) metrics.storageGb = selection.storageGb;
   const parts = [
     device.variants.length > 1 ? variant.label : "",
-    tier.label !== "기본 구성" ? tier.label : "",
+    cpu?.label ?? "",
+    gpu && gpuChoices(variant, cpu?.id).length > 1 ? gpu.label : "",
     selection.ramGb !== null ? formatCapacity(selection.ramGb) : "",
     selection.storageGb !== null ? formatCapacity(selection.storageGb) : "",
-    display?.label ?? "",
+    variant.displays.length > 1 ? (display?.label ?? "") : "",
+    variant.batteries.length > 1 ? (battery?.label ?? "") : "",
   ].filter(Boolean);
-  return { device, selection, variant, tier, display, metrics, configLabel: parts.join(" · ") };
+  return { device, selection, variant, cpu, gpu, display, battery, metrics, configLabel: parts.join(" · ") };
 }
 
 export function encodeSelection(sel: Selection): string {
-  return [sel.variantId, sel.tierId, sel.ramGb ?? "", sel.storageGb ?? "", sel.displayId ?? ""].join(".");
+  return [sel.variantId, sel.cpuId, sel.gpuId ?? "", sel.ramGb ?? "", sel.storageGb ?? "", sel.displayId ?? "", sel.batteryId ?? ""].join(".");
 }
 
 export function decodeSelection(s: string | null | undefined): Partial<Selection> {
   if (!s) return {};
-  const [variantId, tierId, ram, storage, displayId] = s.split(".");
+  const p = s.split(".");
   const num = (x: string | undefined) => (x && Number.isFinite(Number(x)) ? Number(x) : null);
-  return { variantId, tierId, ramGb: num(ram), storageGb: num(storage), displayId: displayId || null };
+  // 구 URL (v.t.ram.storage.display): 칩셋 tN → 프로세서 cN
+  if (p.length === 5) return { variantId: p[0], cpuId: p[1]?.replace(/^t/, "c"), ramGb: num(p[2]), storageGb: num(p[3]), displayId: p[4] || null };
+  const [variantId, cpuId, gpuId, ram, storage, displayId, batteryId] = p;
+  return { variantId, cpuId, gpuId: gpuId || null, ramGb: num(ram), storageGb: num(storage), displayId: displayId || null, batteryId: batteryId || null };
 }
 
 // ---------------------------------------------------------------------------

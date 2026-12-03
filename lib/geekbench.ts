@@ -49,6 +49,7 @@ export function normalizeChipName(name: string): string {
     .replace(/[™®©]/g, "")
     .normalize("NFKC")
     .replace(/[\u2010-\u2015\u2212]/g, "-")
+    .replace(/\b\d+\s*GB\s*G?DDR\d+X?\b/gi, " ")
     .replace(/(\d+)\s*-?\s*코어/g, "$1-core")
     .replace(/(\d+)\s*c\s+(cpu|gpu)\b/gi, "$1-core $2")
     // "M5 Pro with 18-core CPU and 20-core GPU" → "M5 Pro 18-core" (구성 설명절은 칩 이름이 아니다)
@@ -115,8 +116,49 @@ export function lookupCpu(processor: string, cpuCores?: number | null, galaxy = 
   return { single: row.single, multi: row.multi, matched: name, kind: "geekbench_table", url: TABLE.urls.cpu, samples: row.n };
 }
 
-export function lookupCompute(gpu: string, gpuCores?: number | null): ComputeScore | null {
+/**
+ * 이름에 등급이 빠진 Intel 내장 그래픽("Intel Arc Graphics", "Iris Xe Graphics")을 함께 출고되는 CPU 로 특정한다 (Intel 공식 사양 기준).
+ * - Core Ultra 1세대 H: Ultra 5 → Arc 7코어, Ultra 7·9 → Arc 8코어
+ * - Core Ultra 200H: Ultra 5 → Arc 130T, Ultra 7·9 → Arc 140T / 200V: Ultra 5 → 130V, Ultra 7·9 → 140V
+ * - 11~13세대 Core i: i3·i5 → Iris Xe 80EU, i7·i9 → 96EU
+ */
+export function intelIgpuFor(gpu: string, cpu: string): string | null {
+  const g = gpu.toLowerCase();
+  // "Intel Graphics"(단일 채널 메모리 동작)·UHD 는 Arc/Iris 와 성능이 달라 특정하지 않는다
+  if (!/\b(arc|iris)\b/.test(g) || /\barc\s+(a|b)\d{3}|\d{3}[tv]\b|\d-core/.test(g)) return null;
+  const c = normalizeChipName(cpu).toLowerCase();
+  let m: RegExpExecArray | null;
+  if ((m = /ultra\s*([3579])\s*(1\d\d)h/.exec(c))) return m[1] === "5" || m[1] === "3" ? "Intel Arc 7-Core iGPU" : "Intel Arc 8-Core iGPU";
+  if ((m = /ultra\s*([3579])\s*(2\d\d)h/.exec(c))) return m[1] === "5" || m[1] === "3" ? "Intel Arc Graphics 130T" : "Intel Arc Graphics 140T";
+  if ((m = /ultra\s*([3579])\s*(2\d\d)v/.exec(c))) return m[1] === "5" || m[1] === "3" ? "Intel Arc Graphics 130V" : "Intel Arc Graphics 140V";
+  if ((m = /\bi([3579])-?1[123]\d{3}/.exec(c)) && /iris/.test(g)) return m[1] === "3" || m[1] === "5" ? "Intel Iris Xe Graphics G7 80EUs" : "Intel Iris Xe Graphics G7 96EUs";
+  return null;
+}
+
+export interface ComputeHints {
+  /** 노트북·휴대 기기: "RTX 2000 Ada" 처럼 Laptop 표기를 뺀 이름을 노트북용 GPU 로 찾는다 */
+  laptop?: boolean;
+  /** 함께 출고되는 CPU 이름 (내장 그래픽 등급 특정) */
+  cpu?: string;
+}
+
+export function lookupCompute(gpu: string, gpuCores?: number | null, hints: ComputeHints = {}): ComputeScore | null {
   if (!gpu) return null;
+  const names = [gpu];
+  if (hints.cpu) {
+    const ig = intelIgpuFor(gpu, hints.cpu);
+    if (ig) names.unshift(ig);
+  }
+  // 노트북은 같은 이름의 노트북용 GPU 를 먼저 (데스크톱 카드 점수를 붙이지 않게)
+  if (hints.laptop && !/laptop|mobile|\d{3,4}m\b/i.test(gpu) && /\b(rtx|gtx|geforce|quadro)\b/i.test(gpu)) names.splice(names.length - 1, 0, `${gpu} Laptop`);
+  for (const n of names) {
+    const r = lookupComputeExact(n, gpuCores);
+    if (r) return r;
+  }
+  return null;
+}
+
+function lookupComputeExact(gpu: string, gpuCores?: number | null): ComputeScore | null {
   const hit = pick(GPU_ROWS, gpu, gpuCores, (name) => coreTier(name));
   if (!hit) return null;
   const [name, row] = hit;

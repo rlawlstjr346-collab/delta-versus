@@ -1,18 +1,22 @@
 "use client";
 
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { COLORS, TONE_STYLE, compareComposite, compareMetric, type MetricComparison } from "@/lib/compare";
 import {
   DOMAINS,
   METRICS,
   axisLabel,
+  clampSelection,
   compileSelection,
   decodeSelection,
   encodeSelection,
   formatCapacity,
   formatMetric,
   formatMetricText,
+  gpuChoices,
   normalizeAxis,
+  ramChoices,
+  storageChoices,
   pickCallouts,
   resolveAxisKey,
   type Device,
@@ -21,7 +25,8 @@ import {
   type Selection,
   type SpecGroup,
 } from "@/lib/schema";
-import type { FetchState } from "./DeltaApp";
+import { STAGES, type FetchState } from "./DeltaApp";
+import type { Stage } from "@/lib/spec-search";
 import SearchBox from "./SearchBox";
 import SpecStage3D, { type StagePoint } from "./SpecStage3D";
 
@@ -65,7 +70,7 @@ export default function SpecSheet({ embed, sides, onSelect, onRetry, onRefresh, 
   const axisKeys = mode.axes.map((slot) => resolveAxisKey(slot, ...rs.map((r) => r.metrics))) as [MetricKey, MetricKey, MetricKey];
 
   const sameDevice = compare && rs.length === 2 && rs[0].device.slug === rs[1].device.slug;
-  const shortName = (r: Resolved) => (sameDevice ? r.configLabel || r.tier.label : r.device.name);
+  const shortName = (r: Resolved) => (sameDevice ? r.configLabel || r.cpu?.label || r.variant.label : r.device.name);
 
   const focusKey = (key: MetricKey) => {
     const mi = modes.findIndex((m) => m.axes.some((slot) => resolveAxisKey(slot, ...rs.map((r) => r.metrics)) === key));
@@ -239,7 +244,7 @@ export default function SpecSheet({ embed, sides, onSelect, onRetry, onRefresh, 
                 {rs.map((r, i) => (
                   <span key={i}>
                     {compare && `${shortName(r)}: `}
-                    {r.tier.bench ? r.tier.bench.label : "공개 측정값 없음"}
+                    {benchCaption(r)}
                     {i < rs.length - 1 && "  ·  "}
                   </span>
                 ))}
@@ -254,7 +259,7 @@ export default function SpecSheet({ embed, sides, onSelect, onRetry, onRefresh, 
             </div>
             <div className="tables" style={{ gridTemplateColumns: `repeat(${rs.length}, minmax(0, 1fr))` }}>
               {rs.map((r, i) => (
-                <SpecTables key={i} groups={[configGroup(r), ...r.device.specGroups]} title={compare ? shortName(r) : undefined} />
+                <SpecTables key={i} groups={[configGroup(r), ...variantGroups(r)]} title={compare ? shortName(r) : undefined} />
               ))}
             </div>
           </section>
@@ -290,17 +295,31 @@ export default function SpecSheet({ embed, sides, onSelect, onRetry, onRefresh, 
 
 function configGroup(r: Resolved): SpecGroup {
   const rows: SpecGroup["rows"] = [];
-  if (r.device.variants.length > 1) rows.push({ label: "모델", value: r.variant.label });
-  if (r.tier.label !== "기본 구성") rows.push({ label: "칩셋", value: r.tier.label });
-  if (r.tier.processor && r.tier.processor !== r.tier.label) rows.push({ label: "프로세서", value: r.tier.processor });
-  if (r.tier.gpu) rows.push({ label: "그래픽", value: r.tier.gpu });
-  if (r.display) rows.push({ label: "디스플레이", value: r.display.label });
+  if (r.device.variants.length > 1) rows.push({ label: "세대", value: r.variant.label });
+  if (r.cpu) rows.push({ label: r.device.domain === "computer" || r.device.domain === "other" ? "프로세서" : "칩셋", value: r.cpu.name && r.cpu.name !== r.cpu.label ? `${r.cpu.label} (${r.cpu.name})` : r.cpu.label });
+  if (r.gpu) rows.push({ label: "그래픽", value: `${r.gpu.label}${r.gpu.integrated ? " · 내장" : " · 외장"}${r.gpu.metrics.vramGb ? ` ${formatCapacity(r.gpu.metrics.vramGb)}` : ""}` });
+  if (r.display) rows.push({ label: "디스플레이", value: [r.display.label, r.display.resolution, r.display.panel].filter((x, i, all) => x && !all.slice(0, i).some((y) => y && y.includes(x))).join(" · ") });
+  if (r.battery && r.variant.batteries.length > 1) rows.push({ label: "배터리", value: r.battery.label });
+  const ram = r.variant.ramOptions.find((o) => o.gb === r.selection.ramGb);
   for (const k of Object.keys(METRICS) as MetricKey[]) {
     const v = r.metrics[k];
     if (v === undefined) continue;
-    rows.push({ label: METRICS[k].label, value: k === "ramGb" || k === "storageGb" ? formatCapacity(v) : formatMetricText(k, v) });
+    let value = k === "ramGb" || k === "storageGb" ? formatCapacity(v) : formatMetricText(k, v);
+    if (k === "ramGb" && ram?.upgradeable != null) value += ram.upgradeable ? " · 슬롯 증설 가능" : " · 온보드";
+    rows.push({ label: METRICS[k].label, value });
   }
   return { title: "선택한 구성", rows };
+}
+
+/** 세부 제원은 선택한 세대 전용. 세대 구분 없는 공통 제원은 세대가 하나일 때만 쓴다 (세대가 뒤섞이지 않게). */
+function variantGroups(r: Resolved): SpecGroup[] {
+  if (r.variant.specGroups.length) return r.variant.specGroups;
+  return r.device.variants.length === 1 ? r.device.specGroups : [];
+}
+
+function benchCaption(r: Resolved): string {
+  const parts = [r.cpu?.bench?.label, r.gpu?.bench && r.gpu.bench.label !== r.cpu?.bench?.label ? r.gpu.bench.label : undefined].filter(Boolean);
+  return parts.length ? parts.join(" · ") : "공개 측정값 없음";
 }
 
 function Term({ k }: { k: MetricKey }) {
@@ -439,11 +458,22 @@ function SpecTables({ groups, title }: { groups: SpecGroup[]; title?: string }) 
 // 헤더 · 선택기
 // ---------------------------------------------------------------------------
 
-const STEPS: Array<{ id: "spec" | "bench" | "sheet"; label: string }> = [
-  { id: "spec", label: "공식 제원 탐색" },
-  { id: "bench", label: "실측 벤치마크 대조" },
-  { id: "sheet", label: "3D 시트 생성" },
-];
+const STEP_LABEL: Record<Stage, string> = {
+  identify: "모델·출시연식 식별",
+  collect: "공식 사양서·벤치마크 수집",
+  compose: "출고 CTO 부품 옵션 구성",
+  verify: "실측 점수 검증",
+};
+
+/** 0.1초 단위 경과 타이머 */
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(since);
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 100);
+    return () => window.clearInterval(id);
+  }, [since]);
+  return <span className="wait-time num">{(Math.max(0, now - since) / 1000).toFixed(1)}초</span>;
+}
 
 function DeviceHead({
   side,
@@ -466,13 +496,18 @@ function DeviceHead({
 }) {
   const f = side.fetch;
   if (f.phase === "loading") {
-    const idx = f.stage === null ? 0 : STEPS.findIndex((s) => s.id === f.stage);
+    const idx = f.stage === null ? 0 : STAGES.indexOf(f.stage);
     return (
       <div className="head" aria-busy="true">
         <p className="head-query">{side.query}</p>
-        <ol className="steps">
-          {STEPS.map((s, i) => (
-            <li key={s.id} className={i < idx ? "done" : i === idx ? "now" : ""}>
+        <div className="wait" role="status" aria-live="polite">
+          <span className="spin" aria-hidden="true" />
+          <p className="wait-title">{STEP_LABEL[STAGES[idx]]} 중…</p>
+          <Elapsed since={f.startedAt || Date.now()} />
+        </div>
+        <ol className="steps v4">
+          {STAGES.map((id, i) => (
+            <li key={id} className={i < idx ? "done" : i === idx ? "now" : ""}>
               <span className="step-dot" aria-hidden="true">
                 {i < idx ? (
                   <svg width="10" height="10" viewBox="0 0 10 10">
@@ -482,7 +517,9 @@ function DeviceHead({
                   <span className="spin" />
                 ) : null}
               </span>
-              {s.label}
+              <span>
+                <span className="step-num">{"①②③④"[i]}</span> {STEP_LABEL[id]}
+              </span>
             </li>
           ))}
         </ol>
@@ -535,8 +572,14 @@ function DeviceHead({
     );
   }
   if (!resolved) return null;
-  const { device, variant, tier, selection } = resolved;
-  const set = (patch: Partial<Selection>) => onSelect({ ...selection, ...patch });
+  const { device, variant, selection } = resolved;
+  // 바뀐 부품에 맞춰 호환 범위로 고정한 뒤 URL 에 쓴다 (세대 변경 시 빈 선택값이 남지 않게)
+  const set = (patch: Partial<Selection>) => onSelect(clampSelection(device, { ...selection, ...patch }));
+  const pc = device.domain === "computer";
+  const gpus = gpuChoices(variant, selection.cpuId);
+  const rams = ramChoices(variant, selection.cpuId);
+  const storages = storageChoices(variant, selection.cpuId);
+  const ramLabel = (o: (typeof rams)[number]) => `${formatCapacity(o.gb)}${o.upgradeable === true ? " · 증설 가능" : o.upgradeable === false ? " · 온보드" : ""}`;
   return (
     <div className="head fade-in">
       <p className="head-brand">
@@ -550,28 +593,37 @@ function DeviceHead({
         <Segmented
           options={device.variants.map((v) => v.label)}
           value={device.variants.findIndex((v) => v.id === variant.id)}
-          onChange={(i) => set({ variantId: device.variants[i].id, tierId: device.variants[i].tiers[0].id, ramGb: null, storageGb: null, displayId: null })}
-          label="모델 선택"
+          onChange={(i) => set({ variantId: device.variants[i].id, cpuId: "", gpuId: null, ramGb: null, storageGb: null, displayId: null, batteryId: null })}
+          label="세대 선택"
           wrap
         />
       )}
       <div className="selects">
-        {variant.tiers.length > 1 && (
-          <Select label="칩셋" value={tier.id} options={variant.tiers.map((t) => ({ value: t.id, label: t.label }))} onChange={(v) => set({ tierId: v, ramGb: null, storageGb: null })} />
-        )}
-        {tier.ramGb.length > 1 && (
-          <Select label="메모리" value={String(selection.ramGb)} options={tier.ramGb.map((g) => ({ value: String(g), label: formatCapacity(g) }))} onChange={(v) => set({ ramGb: Number(v) })} />
-        )}
-        {tier.storageGb.length > 1 && (
+        {(variant.cpus.length > 1 || (pc && variant.cpus.length > 0)) && (
           <Select
-            label="저장공간"
-            value={String(selection.storageGb)}
-            options={tier.storageGb.map((g) => ({ value: String(g), label: formatCapacity(g) }))}
-            onChange={(v) => set({ storageGb: Number(v) })}
+            label={pc ? "프로세서" : "칩셋"}
+            value={selection.cpuId}
+            options={variant.cpus.map((c) => ({ value: c.id, label: c.label }))}
+            onChange={(v) => set({ cpuId: v, gpuId: null })}
+          />
+        )}
+        {(gpus.length > 1 || (pc && gpus.length > 0)) && (
+          <Select
+            label="그래픽"
+            value={selection.gpuId ?? ""}
+            options={gpus.map((g) => ({ value: g.id, label: `${g.label}${g.metrics.vramGb ? ` ${formatCapacity(g.metrics.vramGb)}` : ""}` }))}
+            onChange={(v) => set({ gpuId: v })}
           />
         )}
         {variant.displays.length > 1 && (
           <Select label="디스플레이" value={selection.displayId ?? ""} options={variant.displays.map((d) => ({ value: d.id, label: d.label }))} onChange={(v) => set({ displayId: v })} />
+        )}
+        {rams.length > 1 && <Select label="메모리" value={String(selection.ramGb)} options={rams.map((o) => ({ value: String(o.gb), label: ramLabel(o) }))} onChange={(v) => set({ ramGb: Number(v) })} />}
+        {storages.length > 1 && (
+          <Select label="저장공간" value={String(selection.storageGb)} options={storages.map((o) => ({ value: String(o.gb), label: formatCapacity(o.gb) }))} onChange={(v) => set({ storageGb: Number(v) })} />
+        )}
+        {variant.batteries.length > 1 && (
+          <Select label="배터리" value={selection.batteryId ?? ""} options={variant.batteries.map((b) => ({ value: b.id, label: b.label }))} onChange={(v) => set({ batteryId: v })} />
         )}
       </div>
       {f.phase === "found" && f.stale && (
@@ -601,7 +653,7 @@ function Select({ label, value, options, onChange }: { label: string; value: str
   return (
     <label className="select">
       <span>{label}</span>
-      <select value={value} onChange={(e) => onChange(e.target.value)}>
+      <select value={value} onChange={(e) => onChange(e.target.value)} disabled={options.length < 2} aria-disabled={options.length < 2}>
         {options.map((o) => (
           <option key={o.value} value={o.value}>
             {o.label}

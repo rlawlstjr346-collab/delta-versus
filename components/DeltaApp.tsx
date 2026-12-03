@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Device } from "@/lib/schema";
 import type { SearchResult, Stage } from "@/lib/spec-search";
 import SearchBox from "./SearchBox";
@@ -14,7 +14,7 @@ export interface Initial {
 }
 
 export type FetchState =
-  | { phase: "loading"; stage: Stage | null }
+  | { phase: "loading"; stage: Stage | null; startedAt: number }
   | { phase: "found"; device: Device; cached: boolean; stale?: boolean }
   | { phase: "not_found"; message: string }
   | { phase: "error"; message: string; suggestions?: string[] };
@@ -27,16 +27,22 @@ const EXAMPLES = [
   { cat: "그래픽카드", q: "RTX 5080" },
 ];
 
-/** NDJSON 스트림으로 실제 진행 단계를 받아온다 */
+export const STAGES: Stage[] = ["identify", "collect", "compose", "verify"];
+
+/**
+ * NDJSON 스트림으로 실제 진행 단계를 받아온다.
+ * 대기 상태는 effect 를 기다리지 않고 렌더 중에 요청 키로 파생한다 → Enter·클릭과 같은 커밋(1프레임)에서 이전 화면이 대기 화면으로 바뀐다.
+ */
 function useDevice(query: string, nonce: number, refresh: boolean): FetchState | null {
-  const [state, setState] = useState<FetchState | null>(null);
+  const key = query ? `${query}\u0000${nonce}\u0000${refresh}` : "";
+  const [state, setState] = useState<{ key: string; s: FetchState } | null>(null);
+  // 요청 키마다 경과 타이머 기준 시각 (Date.now 는 키가 바뀔 때만 다시 읽는다)
+  // eslint-disable-next-line react-hooks/purity
+  const startedAt = useMemo(() => Date.now(), [key]);
   useEffect(() => {
-    if (!query) {
-      setState(null);
-      return;
-    }
+    if (!key) return;
     const ac = new AbortController();
-    setState({ phase: "loading", stage: null });
+    const put = (s: FetchState) => setState({ key, s });
     (async () => {
       try {
         const res = await fetch(`/api/v1/spec?stream=1&q=${encodeURIComponent(query)}${refresh ? "&refresh=1" : ""}`, { signal: ac.signal });
@@ -55,23 +61,27 @@ function useDevice(query: string, nonce: number, refresh: boolean): FetchState |
             buf = buf.slice(nl + 1);
             if (!lineStr) continue;
             const msg = JSON.parse(lineStr) as { type: "stage"; stage: Stage } | { type: "result"; result: SearchResult };
-            if (msg.type === "stage") setState({ phase: "loading", stage: msg.stage });
+            if (msg.type === "stage") put({ phase: "loading", stage: msg.stage, startedAt });
             else result = msg.result;
           }
         }
         if (!result) throw new Error("no result");
-        if (result.status === "found") setState({ phase: "found", device: result.device, cached: result.cached, stale: result.stale });
-        else if (result.status === "not_found") setState({ phase: "not_found", message: result.message });
-        else setState({ phase: "error", message: result.message, suggestions: result.suggestions });
+        if (result.status === "found") put({ phase: "found", device: result.device, cached: result.cached, stale: result.stale });
+        else if (result.status === "not_found") put({ phase: "not_found", message: result.message });
+        else put({ phase: "error", message: result.message, suggestions: result.suggestions });
       } catch (e) {
         if (ac.signal.aborted) return;
         void e;
-        setState({ phase: "error", message: "네트워크 연결이 불안정합니다. 다시 시도해 주세요." });
+        put({ phase: "error", message: "네트워크 연결이 불안정합니다. 다시 시도해 주세요." });
       }
     })();
     return () => ac.abort();
-  }, [query, nonce, refresh]);
-  return state;
+    // query · refresh 는 key 에 포함된다
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  if (!key) return null;
+  if (!state || state.key !== key) return { phase: "loading", stage: null, startedAt };
+  return state.s;
 }
 
 interface Slot {
@@ -133,11 +143,13 @@ export default function DeltaApp({ embed, initial }: { embed: boolean; initial: 
     window.scrollTo({ top: 0 });
   }, []);
 
-  const loading = fa?.phase === "loading" || fb?.phase === "loading";
+  const loadings = [fa, fb].filter((f): f is Extract<FetchState, { phase: "loading" }> => f?.phase === "loading");
+  // 진행 바: 가장 늦은 쪽 단계 기준 (단계 수신 전에도 즉시 표시)
+  const progress = loadings.length ? Math.min(...loadings.map((f) => (f.stage ? STAGES.indexOf(f.stage) + 1 : 0.4))) / (STAGES.length + 0.6) : 0;
 
   const sides: SideState[] = [];
-  if (a) sides.push({ query: a.query, sel: a.sel, fetch: fa ?? { phase: "loading", stage: null } });
-  if (b) sides.push({ query: b.query, sel: b.sel, fetch: fb ?? { phase: "loading", stage: null } });
+  if (a) sides.push({ query: a.query, sel: a.sel, fetch: fa ?? { phase: "loading", stage: null, startedAt: 0 } });
+  if (b) sides.push({ query: b.query, sel: b.sel, fetch: fb ?? { phase: "loading", stage: null, startedAt: 0 } });
 
   const setSel = (i: number, sel: string) => (i === 0 ? setA((s) => (s ? { ...s, sel } : s)) : setB((s) => (s ? { ...s, sel } : s)));
   const retry = (i: number, refresh: boolean) =>
@@ -145,7 +157,11 @@ export default function DeltaApp({ embed, initial }: { embed: boolean; initial: 
 
   return (
     <>
-      {loading && <div className="loadbar" role="progressbar" aria-label="검색 중" />}
+      {loadings.length > 0 && (
+        <div className="loadbar" role="progressbar" aria-label="검색 진행" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)}>
+          <span className="loadbar-fill" style={{ transform: `scaleX(${Math.max(0.08, progress)})` }} />
+        </div>
+      )}
       {!embed && a && <GlobalNav onSearch={go} names={sides.map((s) => (s.fetch.phase === "found" ? s.fetch.device.name : s.query))} />}
       {!a ? (
         <Home onSearch={go} />
