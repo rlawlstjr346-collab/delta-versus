@@ -1,7 +1,7 @@
 // 시트용 순수 계산 — 실측 지표 선별 · 카테고리 현실 상한 대비 막대 비율 · 성향 태그 · 1:1 배수 배지.
 // 가짜 환산 점수는 만들지 않는다. 모든 값은 metricsOf()가 돌려준 실측 수치 그대로다.
 
-import { physOrder, type Metric, type Resolved } from "./derive";
+import { physOrder, pickAxes, type GraphMode, type Metric, type Resolved } from "./derive";
 import type { Category, PhysKey } from "./types";
 
 const COMPUTE: Category[] = ["laptop", "desktop", "phone", "tablet", "console"];
@@ -17,7 +17,8 @@ export function sheetMetrics(category: Category, metrics: Metric[]): Metric[] {
   const gpu = pick((m) => m.id === "gb6Gpu") ?? pick((m) => isTimeSpy(m.id));
   const bench = [pick((m) => m.id === "gb6Single"), pick((m) => m.id === "gb6Multi"), pick((m) => isR23(m.id)), gpu].filter((m): m is Metric => !!m);
   const phys = metrics.filter((m) => m.group === "phys");
-  if (COMPUTE.includes(category) || bench.length > 0) {
+  // 벤치가 하나라도 있을 때만 성능 중심 구성 — 전부 비면 확보된 물리 스펙 막대로 채운다
+  if (bench.length > 0) {
     const core: PhysKey[] = ["weightG", "batteryWh", "batteryMah", "batteryHours", "brightnessNits"];
     const ph = core.map((k) => phys.find((m) => m.id === k)).filter((m): m is Metric => !!m);
     // 배터리는 한 줄만 (Wh 우선)
@@ -42,11 +43,11 @@ export function barCeiling(id: string, category: Category, discreteGpu = false):
   const mobile = MOBILE.includes(category);
   switch (id) {
     case "weightG":
-      return mobile ? 800 : category === "camera" ? 2000 : category === "desktop" ? (discreteGpu ? 15_000 : 5000) : 3500;
+      return mobile ? 800 : category === "camera" || category === "console" ? 2000 : category === "desktop" ? (discreteGpu ? 15_000 : 5000) : 3500;
     case "batteryWh":
       return 100;
     case "batteryMah":
-      return mobile ? 10_000 : 30_000;
+      return mobile || category === "console" ? 10_000 : 30_000;
     case "batteryHours":
       return 60;
     case "brightnessNits":
@@ -190,4 +191,19 @@ export function sourceChips(urls: string[]): Array<{ label: string; url: string 
     if (!out.has(label)) out.set(label, { label, url });
   }
   return [...out.values()];
+}
+
+/** 3D 기본 모드 — 공통 성능 축이 2개 미만(벤치 미매칭 신형·비연산 기기)이면 상세 스펙(물리) 3D로 시작 */
+export function defaultGraphMode(sets: Metric[][]): GraphMode {
+  const perf = pickAxes("perf", sets);
+  if (perf.mode !== "perf" || perf.axes.length >= 2) return perf.mode;
+  return pickAxes("phys", sets).axes.length >= 2 ? "phys" : "perf";
+}
+
+/** 두 기기명에 공통 브랜드 접두어가 있으면 떼어 막대 라벨을 짧게 (예: "Lenovo ThinkPad T14 Gen 2" → "ThinkPad T14 Gen 2") */
+export function shortNames(a: string, b: string): [string, string] {
+  const wa = a.split(" ");
+  const wb = b.split(" ");
+  if (wa.length > 1 && wb.length > 1 && wa[0].toLowerCase() === wb[0].toLowerCase()) return [wa.slice(1).join(" "), wb.slice(1).join(" ")];
+  return [a, b];
 }

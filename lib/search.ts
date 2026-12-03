@@ -11,7 +11,7 @@ import type { AppEnv } from "./env";
 import { geminiJson } from "./gemini";
 import { parseKreamQuery } from "./kream";
 import { resolveLineage, type SourceCategory } from "./lineage";
-import { addSources, buildSpec, cleanNoise, type Doc } from "./normalize";
+import { addSources, buildSpec, cleanNoise, expandRamOptions, type Doc } from "./normalize";
 import { NOT_FOUND_MESSAGE, STAGES, type SpecResponse } from "./types";
 
 const TAVILY_SEARCH = "https://api.tavily.com/search";
@@ -458,7 +458,7 @@ Return JSON:
    "cpus": [{"name": "ALL factory-configurable processor names cleanly without ®/™, e.g. Intel Core i5-8250U, Intel Core Ultra 7 258V, Apple M5 Pro 18-core", "detail": "짧은 한국어 핵심 수치만 (예: 16코어 22스레드 · 최대 4.8GHz); omit if unknown"}],
    "gpus": [{"name": "ALL factory graphics options INCLUDING integrated GPU first then every discrete GPU, e.g. Intel Arc Graphics 140V, Intel UHD Graphics 620, NVIDIA GeForce MX150, NVIDIA RTX 2000 Ada, Apple M5 Pro 20-core GPU", "kind": "integrated|discrete", "detail": "숫자 중심 요약 (예: 8GB GDDR6 · 35W); omit if unknown"}],
    "displays": [{"label": "ALL display panel options with size, panel type, resolution, brightness nits, refresh Hz (예: 14형 2.8K OLED 500nits 120Hz)", "sizeInch": 14, "resolution": "2880x1800", "refreshHz": 120, "brightnessNits": 500}],
-   "rams": [{"label": "every selectable RAM option for THIS variant only (예: 24GB 통합 메모리, 48GB 통합 메모리, 64GB 통합 메모리)", "gb": 24}],
+   "rams": [{"label": "every selectable RAM option for THIS variant only, one entry per capacity with its type (e.g. 16GB DDR5, 32GB DDR5); never a single \"Up to\" line when the capacities are listed (예: 24GB 통합 메모리, 48GB 통합 메모리, 64GB 통합 메모리)", "gb": 24}],
    "storages": [{"label": "every selectable storage option (예: 256GB SSD, 512GB SSD, 1TB SSD)", "gb": 256}],
    "batteries": [{"label": "list EACH battery option or dual-battery combination as its OWN separate array entry — never merge multiple capacities into one string (e.g. separate items for 24Wh+24Wh (48Wh), 24Wh+48Wh (72Wh), 24Wh+72Wh (96Wh))", "wh": 96, "mah": 5000}],
    "physical": {"weightG": 0, "thicknessMm": 0, "batteryWh": 0, "batteryMah": 0, "displayInch": 0, "brightnessNits": 0, "refreshHz": 0, "sensorMp": 0, "burstFps": 0, "videoK": 0, "driverMm": 0, "batteryHours": 0},
@@ -496,7 +496,7 @@ export async function resolveSpec(env: AppEnv, query: string, opts: { refresh?: 
   stage(1);
   if (!opts.refresh) {
     const hit = await readCache(env.DB, q);
-    if (hit) return { found: true, spec: { ...hit, query: rawQ }, cached: true };
+    if (hit) return { found: true, spec: { ...expandRamOptions(hit), query: rawQ }, cached: true };
   }
   if (!env.TAVILY_API_KEY) throw new Error("TAVILY_API_KEY 없음");
 
@@ -510,8 +510,9 @@ export async function resolveSpec(env: AppEnv, query: string, opts: { refresh?: 
 
   stage(3);
   const raw = await geminiJson(env, extractPrompt(q, lineage.resolvedModel, docs));
-  let spec = buildSpec(raw, docs, q);
-  if (!spec) return { found: false, message: NOT_FOUND_MESSAGE };
+  const built = buildSpec(raw, docs, q);
+  if (!built) return { found: false, message: NOT_FOUND_MESSAGE };
+  let spec = expandRamOptions(built);
 
   // 상위 시리즈 분기 정보 부착
   if (lineage.siblingModels && lineage.siblingModels.length >= 2) {

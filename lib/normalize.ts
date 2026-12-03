@@ -436,3 +436,83 @@ export function addSources(spec: DeviceSpec, docs: Doc[]): DeviceSpec {
   const all = dedupeBy([...spec.sources.map((s) => ({ url: s.url, title: s.title, text: "" })), ...docs], (d) => d.url);
   return { ...spec, sources: sourcesFrom(all, used) };
 }
+
+// ── RAM 드롭다운 개방 ──
+// 사양서가 "Up to 64GB DDR5" · "최대 32GB" · "8GB DDR4" 처럼 한 줄만 주면 메모리가 고정 텍스트로 잠긴다.
+// 노트북·데스크톱(미니PC·워크스테이션 포함)은 규격을 보존한 채 현실 표준 용량 단계로 펼친다.
+
+const RAM_STEPS = [8, 16, 24, 32, 48, 64, 96, 128];
+
+/** Apple Silicon 칩별 실출고 통합 메모리 단계 (긴 이름 먼저 매칭) */
+const APPLE_RAM: Array<[RegExp, number[]]> = [
+  [/\bM1\s*Max\b/i, [32, 64]],
+  [/\bM1\s*Pro\b/i, [16, 32]],
+  [/\bM1\s*Ultra\b/i, [64, 128]],
+  [/\bM1\b/i, [8, 16]],
+  [/\bM2\s*Max\b/i, [32, 64, 96]],
+  [/\bM2\s*Pro\b/i, [16, 32]],
+  [/\bM2\s*Ultra\b/i, [64, 128, 192]],
+  [/\bM2\b/i, [8, 16, 24]],
+  [/\bM3\s*Max\b/i, [36, 48, 64, 96, 128]],
+  [/\bM3\s*Pro\b/i, [18, 36]],
+  [/\bM3\s*Ultra\b/i, [96, 256, 512]],
+  [/\bM3\b/i, [8, 16, 24]],
+  [/\bM4\s*Max\b/i, [36, 48, 64, 128]],
+  [/\bM4\s*Pro\b/i, [24, 48, 64]],
+  [/\bM4\b/i, [16, 24, 32]],
+];
+
+const UPTO_RE = /up\s*to|최대|max(?:imum)?|so-?dimm|slot|슬롯|확장/i;
+
+function ramType(labels: string[]): string {
+  const all = labels.join(" ");
+  const t = all.match(/\b(LPDDR5X|LPDDR5|LPDDR4X|LPDDR4|DDR5|DDR4|DDR3)\b/i);
+  if (t) return t[1].toUpperCase().replace(/X$/, "x");
+  if (/통합|unified/i.test(all)) return "통합 메모리";
+  return "";
+}
+
+/** 한 세대의 RAM 옵션을 표준 단계로 펼친다. 바꿀 필요가 없으면 그대로 돌려준다. */
+export function expandRams(category: Category, v: Variant): CapacityOption[] {
+  const rams = v.rams;
+  if (category !== "laptop" && category !== "desktop") return rams;
+  if (rams.length === 0) return rams;
+  const labels = rams.map((r) => r.label);
+  const upTo = labels.some((l) => UPTO_RE.test(l));
+  if (rams.length > 1 && !upTo) return rams;
+
+  const gbs = [...new Set([...rams.map((r) => r.gb ?? 0), ...labels.flatMap((l) => [...l.matchAll(/(\d{1,3})\s*(?:GB|기가)/gi)].map((m) => Number(m[1])))])].filter((g) => g >= 4 && g <= 512);
+  if (gbs.length === 0) return rams;
+  const type = ramType(labels);
+  const label = (gb: number) => `${gb}GB${type ? ` ${type}` : ""}`;
+
+  const apple = v.cpus.some((c) => /^apple\s+m\d/i.test(c.name)) || type === "통합 메모리";
+  let steps: number[];
+  if (apple) {
+    const chips = v.cpus.map((c) => c.name).join(" ");
+    const hit = APPLE_RAM.find(([re]) => re.test(chips));
+    if (!hit) return rams; // 미등재 신형 칩은 사양서 값을 그대로 둔다
+    steps = hit[1];
+  } else {
+    const hi = Math.max(...gbs);
+    const lo = upTo ? 8 : Math.min(...gbs);
+    // 상한이 명시되지 않은 단일 표기는 규격별 현실 상한으로 (SO-DIMM DDR4 32GB · DDR5 64GB, 데스크톱은 2배)
+    const typeCap = /DDR4/.test(type) ? 32 : /DDR5/.test(type) && !/LP/.test(type) ? 64 : hi;
+    const cap = upTo ? hi : category === "desktop" ? typeCap * 2 : typeCap;
+    steps = RAM_STEPS.filter((g) => g >= lo && g <= Math.max(cap, lo));
+  }
+  if (steps.length < 2) return rams;
+  return steps.map((gb) => ({ id: slug(label(gb)), label: label(gb), gb }));
+}
+
+/** 신규 수집 결과와 D1 캐시 읽기 결과 모두에 적용 (재검색 없이 기존 캐시도 즉시 보정) */
+export function expandRamOptions(spec: DeviceSpec): DeviceSpec {
+  let changed = false;
+  const variants = spec.variants.map((v) => {
+    const rams = expandRams(spec.category, v);
+    if (rams === v.rams) return v;
+    changed = true;
+    return { ...v, rams };
+  });
+  return changed ? { ...spec, variants } : spec;
+}

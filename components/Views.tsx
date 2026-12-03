@@ -14,7 +14,7 @@ import {
   type Resolved,
   type Selection,
 } from "@/lib/derive";
-import { barCeiling, barRatio, deriveTags, multiplier, roleOf, sheetMetrics, sourceChips } from "@/lib/compare";
+import { barCeiling, barRatio, defaultGraphMode, deriveTags, multiplier, roleOf, sheetMetrics, shortNames, sourceChips } from "@/lib/compare";
 import { applyKreamPreselect, buildKreamSearchUrl, parseKreamQuery } from "@/lib/kream";
 import { addSources } from "@/lib/normalize";
 import type { CpuOption, DeviceSpec, GpuOption, Source } from "@/lib/types";
@@ -25,6 +25,9 @@ import { SearchBox, Seg, Term } from "./ui";
 export const COLORS = { a: "#222222", b: "#0071E3" } as const;
 const WIN_BLUE = "#0071E3";
 const LOSE_GRAY = "#8E8E93";
+
+const BENCH_BASIS =
+  "Geekbench 6 · Cinebench R23 점수는 선택된 프로세서(CPU)·그래픽(GPU) 칩셋의 표준 평균 기준이며, 메모리(RAM) 용량 변경에 따라 점수가 달라지지 않습니다(완제품 발열·전력 설계에 따라 실사용 편차 존재).";
 
 const REFURB_NOTE = "출고 사양·표준 벤치마크 기준이며, 중고·리퍼비시 기기는 개체별 배터리 효율에 따라 실사용 시간이 다를 수 있습니다.";
 
@@ -87,13 +90,15 @@ function Val({ m }: { m: Metric }) {
 // ── 3D 그래프 패널 ──
 
 export function GraphPanel({ entries, focusReq }: { entries: Array<{ key: "a" | "b"; label: string; metrics: Metric[] }>; focusReq?: FocusReq | null }) {
-  const [mode, setMode] = useState<GraphMode>("perf");
+  // null = 자동 (벤치 미보유 시 상세 스펙 3D) · 사용자가 토글하면 그 선택을 따른다
+  const [mode, setMode] = useState<GraphMode | null>(null);
 
   useEffect(() => {
     if (focusReq) setMode(focusReq.mode);
   }, [focusReq]);
 
-  const { mode: eff, axes, perfAvailable } = pickAxes(mode, entries.map((e) => e.metrics));
+  const sets = entries.map((e) => e.metrics);
+  const { mode: eff, axes, perfAvailable } = pickAxes(mode ?? defaultGraphMode(sets), sets);
   if (axes.length === 0) return <p className="meta">그래프로 나타낼 수 있는 공통 수치가 없습니다.</p>;
 
   const adv = entries.length === 2 ? combinedAdvantage(entries[0].metrics, entries[1].metrics, axes) : null;
@@ -135,15 +140,19 @@ export function GraphPanel({ entries, focusReq }: { entries: Array<{ key: "a" | 
       externalFocus={externalFocus}
       hud={
         <>
-          <Seg
-            label="그래프 축"
-            value={eff}
-            onChange={setMode}
-            items={[
-              { id: "perf", label: "성능", disabled: !perfAvailable },
-              { id: "phys", label: "물리" },
-            ]}
-          />
+          {perfAvailable ? (
+            <Seg
+              label="그래프 축"
+              value={eff}
+              onChange={setMode}
+              items={[
+                { id: "perf", label: "성능" },
+                { id: "phys", label: "물리" },
+              ]}
+            />
+          ) : (
+            <span className="mode-chip">상세 스펙 3D</span>
+          )}
           {adv ? (
             <span className={`big-badge num${adv.winner === "tie" ? " tie" : ""}`}>
               {leader ? `${leader.label} · ${axes.length}축 합산 +${adv.pct}%` : `${axes.length}축 합산 동률`}
@@ -174,7 +183,7 @@ function MetricHead({ m, axisMode, onFocus }: { m: Metric; axisMode: GraphMode |
     <div className="mh">
       <span className="mh-l">
         <Term tip={m.hint}>{m.label}</Term>
-        {role ? <span className="role">{role}</span> : null}
+        {role && role !== m.label ? <span className="role">{role}</span> : null}
       </span>
       {axisMode && onFocus ? (
         <button type="button" className="txt-btn" onClick={() => onFocus(m.id, axisMode)}>
@@ -199,6 +208,12 @@ const axisModes = (sets: Metric[][]) => {
   return (m: Metric): GraphMode | null => (m.group === "perf" && perf.has(m.id) ? "perf" : m.group === "phys" && phys.has(m.id) ? "phys" : null);
 };
 
+const hasBench = (rows: Metric[]) => rows.some((m) => m.group === "perf");
+
+function BasisCaption() {
+  return <p className="sec-cap">{BENCH_BASIS}</p>;
+}
+
 function BenchSingle({ spec, r, metrics, onFocus }: { spec: DeviceSpec; r: Resolved; metrics: Metric[]; onFocus: (id: string, mode: GraphMode) => void }) {
   const rows = sheetMetrics(spec.category, metrics);
   const modeOf = axisModes([metrics]);
@@ -206,6 +221,7 @@ function BenchSingle({ spec, r, metrics, onFocus }: { spec: DeviceSpec; r: Resol
   const discrete = r.gpu?.kind === "discrete";
   return (
     <>
+      {hasBench(rows) ? <BasisCaption /> : null}
       <Tags tags={deriveTags(spec.category, metrics, r)} />
       <div className="mrows">
         {rows.map((m) => {
@@ -248,7 +264,10 @@ function BenchCompare({
   const rows = compareMetrics(ma, mb).filter((row) => ids.has(row.id));
   const modeOf = axisModes([ma, mb]);
   if (rows.length === 0) return <p className="meta">두 기기에서 함께 확인된 실측 수치가 없습니다.</p>;
+  const names = shortNames(specs.a.name, specs.b.name);
   return (
+    <>
+    {rows.some((row) => row.group === "perf") ? <BasisCaption /> : null}
     <div className="mrows">
       {rows.map((row) => {
         const base = (row.a ?? row.b)!;
@@ -265,7 +284,7 @@ function BenchCompare({
             <div className={`bar-line cmp ${tone}`} key={side}>
               <span className="who" title={specs[side].name}>
                 <i style={{ background: COLORS[side] }} aria-hidden />
-                {specs[side].name}
+                <span>{names[side === "a" ? 0 : 1]}</span>
               </span>
               {m ? <Bar ratio={barRatio(m.value, ceil, fallbackMax)} tone={tone} /> : <span className="track" aria-hidden />}
               <span className="v">
@@ -285,6 +304,7 @@ function BenchCompare({
         );
       })}
     </div>
+    </>
   );
 }
 
