@@ -1,12 +1,18 @@
 // Cloudflare Workers 바인딩 · 시크릿 접근 (개발 서버에서는 initOpenNextCloudflareForDev 가 .dev.vars · 로컬 D1 을 주입한다)
 
-export interface D1Like {
-  prepare(sql: string): {
-    bind(...values: unknown[]): {
-      first<T = Record<string, unknown>>(): Promise<T | null>;
-      run(): Promise<unknown>;
-    };
+export interface D1Statement {
+  bind(...values: unknown[]): {
+    first<T = Record<string, unknown>>(): Promise<T | null>;
+    all<T = Record<string, unknown>>(): Promise<{ results?: T[] }>;
+    run(): Promise<unknown>;
   };
+  first<T = Record<string, unknown>>(): Promise<T | null>;
+  all<T = Record<string, unknown>>(): Promise<{ results?: T[] }>;
+  run(): Promise<unknown>;
+}
+
+export interface D1Like {
+  prepare(sql: string): D1Statement;
 }
 
 export interface AppEnv {

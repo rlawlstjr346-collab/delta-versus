@@ -14,12 +14,21 @@ import {
   type Resolved,
   type Selection,
 } from "@/lib/derive";
-import type { Benchmark, DeviceSpec, Source } from "@/lib/types";
+import { addSources, classifySourceKind, mergeBenchmarks } from "@/lib/normalize";
+import type { Benchmark, DeviceSpec, Source, SourceKind } from "@/lib/types";
 import Graph3D from "./Graph3D";
 import Parts, { configRows } from "./Parts";
 import { CATEGORY_LABEL, host, SearchBox, Seg, Term } from "./ui";
 
 export const COLORS = { a: "#1D1D1F", b: "#0071E3" } as const;
+
+const SOURCE_BADGE: Record<SourceKind, { label: string; cls: string }> = {
+  official: { label: "공식 사양서", cls: "src-tag official" },
+  encyclopedia: { label: "하드웨어 백과", cls: "src-tag encyclopedia" },
+  wiki: { label: "위키 계보", cls: "src-tag wiki" },
+  benchmark: { label: "벤치마크 DB", cls: "src-tag benchmark" },
+  web: { label: "웹 문서", cls: "src-tag web" },
+};
 
 function yearSpan(spec: DeviceSpec): string {
   const ys = spec.variants.map((v) => v.year).filter((y): y is number => !!y);
@@ -30,6 +39,90 @@ function yearSpan(spec: DeviceSpec): string {
 
 function Meta({ spec }: { spec: DeviceSpec }) {
   return <div className="meta">{[spec.brand, CATEGORY_LABEL[spec.category], yearSpan(spec)].filter(Boolean).join(" · ")}</div>;
+}
+
+/** 2계층 상위 시리즈 검색 시 타이틀 상단에 노출되는 하위 상세 모델 원클릭 전환 바 */
+function SiblingBar({ spec, onSelect }: { spec: DeviceSpec; onSelect: (model: string) => void }) {
+  const list = spec.siblingModels;
+  if (!list || list.length < 2) return null;
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const curNorm = norm(spec.name);
+  return (
+    <nav className="siblings" aria-label={`${spec.seriesName ?? "시리즈"} 하위 모델 전환`}>
+      <span className="sib-lbl">{spec.seriesName ? `${spec.seriesName} 라인업` : "하위 모델"}</span>
+      <div className="sib-list">
+        {list.map((m) => {
+          const mNorm = norm(m);
+          const active = curNorm === mNorm || curNorm.endsWith(mNorm) || mNorm.endsWith(curNorm);
+          return (
+            <button
+              key={m}
+              type="button"
+              className={`sib-pill${active ? " on" : ""}`}
+              aria-current={active ? "page" : undefined}
+              onClick={() => {
+                if (!active) onSelect(m);
+              }}
+            >
+              {m}
+            </button>
+          );
+        })}
+      </div>
+    </nav>
+  );
+}
+
+/** 선택된 CPU·GPU 부품의 벤치마크를 실시간으로 보강하는 원클릭 버튼 */
+function BenchRefreshBtn({
+  spec,
+  r,
+  onPatch,
+}: {
+  spec: DeviceSpec;
+  r: Resolved;
+  onPatch: (next: DeviceSpec) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const chips: Array<{ name: string; part: "cpu" | "gpu" }> = [];
+  if (r.cpu) chips.push({ name: r.cpu.name, part: "cpu" });
+  if (r.gpu) chips.push({ name: r.gpu.name, part: "gpu" });
+  if (chips.length === 0) return null;
+
+  const run = async () => {
+    if (busy) return;
+    setBusy(true);
+    setNote(null);
+    try {
+      const resp = await fetch("/api/v1/bench", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chips, force: true, cacheQuery: spec.query }),
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = (await resp.json()) as { benchmarks?: Record<string, Benchmark[]>; sources?: Source[] };
+      const map = new Map<string, Benchmark[]>(Object.entries(data.benchmarks ?? {}));
+      const docs = (data.sources ?? []).map((s) => ({ url: s.url, title: s.title, text: "" }));
+      const next = addSources(mergeBenchmarks(spec, map), docs);
+      onPatch(next);
+      const count = [...map.values()].reduce((s, l) => s + l.length, 0);
+      setNote(count > 0 ? `${count}개 점수 반영` : "추가 점수 없음");
+    } catch {
+      setNote("보강 실패");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <span className="bench-refresh">
+      <button type="button" className="btn sm" onClick={run} disabled={busy}>
+        {busy ? "벤치마크 검색 중…" : "선택 부품 벤치마크 재검색"}
+      </button>
+      {note ? <span className="meta">{note}</span> : null}
+    </span>
+  );
 }
 
 function Num({ m }: { m: Metric }) {
@@ -121,7 +214,7 @@ function metricLabel(b: Benchmark): { label: string; hint?: string } {
 
 function Bars({ r }: { r: Resolved }) {
   const sets = benchSets(r);
-  if (sets.length === 0) return <p className="meta">웹에서 확인된 벤치마크 점수가 없습니다.</p>;
+  if (sets.length === 0) return <p className="meta">확인된 벤치마크 점수가 없습니다. 위 버튼으로 선택 부품 점수를 보강할 수 있습니다.</p>;
   return (
     <div className="bars">
       {sets.map((s) => {
@@ -156,14 +249,19 @@ function SourcesList({ sources }: { sources: Source[] }) {
   if (sources.length === 0) return null;
   return (
     <ul className="sources">
-      {sources.map((s) => (
-        <li key={s.url}>
-          <a href={s.url} target="_blank" rel="noopener noreferrer">
-            <span className="host">{host(s.url)}</span>
-            {s.title}
-          </a>
-        </li>
-      ))}
+      {sources.map((s) => {
+        const kind = s.kind ?? classifySourceKind(s.url);
+        const badge = SOURCE_BADGE[kind];
+        return (
+          <li key={s.url}>
+            <a href={s.url} target="_blank" rel="noopener noreferrer">
+              <span className={badge.cls}>[{badge.label}]</span>
+              <span className="host">{host(s.url)}</span>
+              {s.title}
+            </a>
+          </li>
+        );
+      })}
     </ul>
   );
 }
@@ -195,12 +293,16 @@ export function SingleView({
   onSel,
   onAdd,
   onRefresh,
+  onSwitchModel,
+  onPatchSpec,
 }: {
   spec: DeviceSpec;
   sel: Selection;
   onSel: (s: Selection) => void;
   onAdd: (q: string) => void;
   onRefresh: () => void;
+  onSwitchModel: (q: string) => void;
+  onPatchSpec: (next: DeviceSpec) => void;
 }) {
   const [adding, setAdding] = useState(false);
   const r = resolve(spec, sel);
@@ -208,6 +310,7 @@ export function SingleView({
   return (
     <main className="wrap fade-in">
       <header className="dev-head">
+        <SiblingBar spec={spec} onSelect={onSwitchModel} />
         <Meta spec={spec} />
         <h1>{spec.name}</h1>
         <div className="actions">
@@ -251,7 +354,10 @@ export function SingleView({
       </section>
       {r.variant.cpus.length + r.variant.gpus.length > 0 ? (
         <section className="section">
-          <h2>벤치마크</h2>
+          <div className="sec-title">
+            <span>벤치마크</span>
+            <BenchRefreshBtn spec={spec} r={r} onPatch={onPatchSpec} />
+          </div>
           <Bars r={r} />
         </section>
       ) : null}
@@ -351,6 +457,7 @@ export function CompareView({
   onReplace,
   onRemove,
   onRefresh,
+  onPatchSpec,
 }: {
   specs: { a: DeviceSpec; b: DeviceSpec };
   sel: { a: Selection; b: Selection };
@@ -358,6 +465,7 @@ export function CompareView({
   onReplace: (side: "a" | "b", q: string) => void;
   onRemove: (side: "a" | "b") => void;
   onRefresh: (side: "a" | "b") => void;
+  onPatchSpec: (side: "a" | "b", next: DeviceSpec) => void;
 }) {
   const [editing, setEditing] = useState<"a" | "b" | null>(null);
   const ra = resolve(specs.a, sel.a);
@@ -382,6 +490,7 @@ export function CompareView({
             const r = s === "a" ? ra : rb;
             return (
               <div className="col" key={s}>
+                <SiblingBar spec={specs[s]} onSelect={(m) => onReplace(s, m)} />
                 <Meta spec={specs[s]} />
                 <h1>{specs[s].name}</h1>
                 <div className="actions">
@@ -394,6 +503,7 @@ export function CompareView({
                   <button className="btn" onClick={() => onRemove(s)}>
                     빼기
                   </button>
+                  <BenchRefreshBtn spec={specs[s]} r={r} onPatch={(next) => onPatchSpec(s, next)} />
                 </div>
                 {editing === s ? (
                   <div className="add-form">

@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import type { SpecResponse, StageEvent } from "@/lib/types";
+import { useCallback, useEffect, useState } from "react";
+import type { DeviceSpec, SpecResponse, StageEvent } from "@/lib/types";
 
 export type SpecState =
   | { status: "idle" }
@@ -17,13 +17,27 @@ export function cachedSpec(q: string): SpecResponse | undefined {
   return memo.get(keyOf(q));
 }
 
+export function patchCachedSpec(q: string, spec: DeviceSpec): void {
+  memo.set(keyOf(q), { found: true, spec, cached: true });
+}
+
 /**
  * q 가 바뀌는 그 렌더에서 곧바로 loading 상태를 돌려준다(0ms 전환).
  * nonce 가 바뀌면 refresh=1 로 다시 검색한다.
  */
-export function useSpec(q: string | undefined, nonce = 0): SpecState {
+export function useSpec(q: string | undefined, nonce = 0): SpecState & { patchSpec: (spec: DeviceSpec) => void } {
   const id = q ? `${keyOf(q)}#${nonce}` : "";
   const [state, setState] = useState<{ id: string; s: SpecState }>({ id: "", s: { status: "idle" } });
+
+  const patchSpec = useCallback(
+    (spec: DeviceSpec) => {
+      if (!q) return;
+      const res: SpecResponse = { found: true, spec, cached: false };
+      memo.set(keyOf(q), res);
+      setState({ id, s: { status: "done", res } });
+    },
+    [id, q],
+  );
 
   useEffect(() => {
     if (!q) return;
@@ -55,7 +69,7 @@ export function useSpec(q: string | undefined, nonce = 0): SpecState {
             const ev = JSON.parse(line) as StageEvent;
             if (ev.type === "stage") setState({ id, s: { status: "loading", stage: ev.stage, startedAt } });
             else if (ev.type === "result") {
-              memo.set(keyOf(q), ev.data);
+              if (ev.data.found) memo.set(keyOf(q), ev.data);
               setState({ id, s: { status: "done", res: ev.data } });
             } else if (ev.type === "error") setState({ id, s: { status: "error", message: ev.message } });
           }
@@ -67,11 +81,11 @@ export function useSpec(q: string | undefined, nonce = 0): SpecState {
     return () => ctrl.abort();
   }, [id, q, nonce]);
 
-  if (!q) return { status: "idle" };
+  if (!q) return { status: "idle", patchSpec };
   // 새 검색어로 바뀐 직후(이펙트 실행 전) 렌더에서도 바로 로딩 화면을 그린다
   if (state.id !== id) {
     const hit = nonce === 0 ? memo.get(keyOf(q)) : undefined;
-    return hit ? { status: "done", res: hit } : { status: "loading", stage: 1, startedAt: performance.now() };
+    return hit ? { status: "done", res: hit, patchSpec } : { status: "loading", stage: 1, startedAt: performance.now(), patchSpec };
   }
-  return state.s;
+  return { ...state.s, patchSpec };
 }

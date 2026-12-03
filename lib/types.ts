@@ -96,9 +96,12 @@ export interface Variant {
   specGroups: SpecGroup[];
 }
 
+export type SourceKind = "official" | "encyclopedia" | "wiki" | "benchmark" | "web";
+
 export interface Source {
   title: string;
   url: string;
+  kind?: SourceKind;
 }
 
 export interface DeviceSpec {
@@ -106,6 +109,10 @@ export interface DeviceSpec {
   name: string;
   brand: string;
   category: Category;
+  /** 상위 시리즈 검색 시 계보명 (예: "ThinkPad X1", "Samsung Galaxy S25") */
+  seriesName?: string;
+  /** 상위 시리즈에 속한 원클릭 전환용 하위 상세 모델 목록 */
+  siblingModels?: string[];
   variants: Variant[];
   sources: Source[];
   fetchedAt: number;
@@ -123,4 +130,4 @@ export type StageEvent =
   | { type: "result"; data: SpecResponse }
   | { type: "error"; message: string };
 
-export const STAGES = ["저장된 결과 확인", "웹에서 사양·벤치마크 검색", "문서에서 사양 정리", "빠진 벤치마크 보강 검색", "결과 저장"] as const;
+export const STAGES = ["저장된 결과·계보 확인", "공식 사양서·하드웨어 백과 검색", "사양·옵션 구조화", "벤치마크 DB 결합·보강", "결과 저장"] as const;

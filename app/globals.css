@@ -109,7 +109,21 @@ a { color: inherit; }
 .btn:hover { border-color: var(--ink); }
 .btn:active { transform: scale(0.97); }
 .btn.solid { background: var(--ink); border-color: var(--ink); color: #fff; }
+.btn.sm { padding: 6px 12px; font-size: clamp(11px, 0.22vw + 9.5px, 14px); }
+.btn:disabled { opacity: 0.55; cursor: progress; }
 .add-form { margin-top: 14px; max-width: 560px; }
+
+/* 2계층 상위 시리즈 → 하위 상세 모델 원클릭 전환 바 */
+.siblings { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.sib-lbl { font-size: var(--fs-0); font-weight: 600; color: var(--ink-2); white-space: nowrap; }
+.sib-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.sib-pill { border: 1px solid var(--line-2); background: #fff; color: var(--ink); border-radius: 999px; padding: 5px 13px; font-size: var(--fs-0); font-weight: 600; cursor: pointer; transition: border-color 160ms var(--ease), background-color 160ms var(--ease), color 160ms var(--ease), transform 160ms var(--ease); }
+.sib-pill:hover { border-color: var(--ink); }
+.sib-pill:active { transform: scale(0.97); }
+.sib-pill.on { background: var(--ink); border-color: var(--ink); color: #fff; cursor: default; }
+
+/* 벤치마크 재검색 컨트롤 */
+.bench-refresh { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
 /* 세대 탭 — 슬라이딩 캡슐 */
 .tabs { position: relative; display: inline-flex; max-width: 100%; overflow-x: auto; scrollbar-width: none; background: var(--surface); border-radius: 999px; padding: 4px; gap: 2px; }
@@ -201,6 +215,12 @@ a { color: inherit; }
 .sources a { text-decoration: none; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sources a:hover { text-decoration: underline; }
 .sources .host { color: var(--ink-2); margin-right: 8px; }
+.src-tag { display: inline-block; font-weight: 700; margin-right: 6px; font-size: 0.88em; letter-spacing: -0.01em; }
+.src-tag.official { color: #0055b3; }
+.src-tag.encyclopedia { color: #1d1d1f; }
+.src-tag.wiki { color: #4b5563; }
+.src-tag.benchmark { color: #0b6b3a; }
+.src-tag.web { color: #6e6e73; }
 
 /* 용어 풀이 */
 .term { position: relative; display: inline-flex; }

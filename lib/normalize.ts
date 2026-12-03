@@ -14,6 +14,7 @@ import type {
   PhysKey,
   PhysMap,
   Source,
+  SourceKind,
   SpecGroup,
   Variant,
 } from "./types";
@@ -47,10 +48,18 @@ type Raw = Record<string, unknown>;
 
 const isObj = (v: unknown): v is Raw => typeof v === "object" && v !== null && !Array.isArray(v);
 const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+/** 상표·PDF 특수문자 노이즈 제거: (R), (TM), ®, ™, PSREF 사설 글리프 */
+export function cleanNoise(s: string): string {
+  return s
+    .replace(/\(r\)|\(tm\)|\(c\)|®|™|[\uf000-\uf8ff]/gi, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 const str = (v: unknown, max = 200): string | undefined => {
   if (typeof v === "number") return String(v);
   if (typeof v !== "string") return undefined;
-  const s = v.replace(/\s+/g, " ").trim();
+  const s = cleanNoise(v);
   return s ? s.slice(0, max) : undefined;
 };
 export const num = (v: unknown, range?: [number, number]): number | undefined => {
@@ -75,8 +84,8 @@ export function slug(s: string): string {
 export function chipKey(s: string): string {
   return s
     .toLowerCase()
-    .replace(/\(r\)|\(tm\)|®|™/g, "")
-    .replace(/\b(intel|amd|nvidia|apple|qualcomm|mediatek|samsung|google|geforce|core|processor|cpu|gpu|graphics|laptop|mobile)\b/g, " ")
+    .replace(/\(r\)|\(tm\)|®|™|[\uf000-\uf8ff]/g, "")
+    .replace(/\b(intel|amd|nvidia|apple|qualcomm|mediatek|samsung|google|geforce|core|processor|cpu|gpu|graphics|laptop|mobile|generation)\b/g, " ")
     .replace(/[^a-z0-9]+/g, "");
 }
 
@@ -347,11 +356,47 @@ export function mergeBenchmarks(spec: DeviceSpec, extra: Map<string, Benchmark[]
   };
 }
 
+export function classifySourceKind(url: string): SourceKind {
+  try {
+    const u = new URL(url);
+    const h = u.hostname.toLowerCase().replace(/^www\./, "");
+    const p = u.pathname.toLowerCase();
+    if (h === "browser.geekbench.com" || h === "opendata.blender.org" || (h === "notebookcheck.net" && /benchmark-list/i.test(p))) return "benchmark";
+    if (h.endsWith("wikipedia.org") || h.endsWith("wikidata.org")) return "wiki";
+    if (
+      h === "psref.lenovo.com" ||
+      p.endsWith(".pdf") ||
+      /^(support\.)?(apple|samsung|sony|lenovo|dell|hp|asus|lg|lge|microsoft|canon|nikon|fujifilm|nintendo|acer|msi|razer)\./.test(h)
+    ) {
+      return "official";
+    }
+    if (
+      [
+        "notebookcheck.net",
+        "everymac.com",
+        "gsmarena.com",
+        "dpreview.com",
+        "cameradecision.com",
+        "displayspecifications.com",
+        "laptopmedia.com",
+        "techpowerup.com",
+        "danawa.com",
+        "prod.danawa.com",
+      ].some((d) => h === d || h.endsWith(`.${d}`))
+    ) {
+      return "encyclopedia";
+    }
+    return "web";
+  } catch {
+    return "web";
+  }
+}
+
 export function sourcesFrom(docs: Doc[], used: Set<string>): Source[] {
   return dedupeBy(
     docs.filter((d) => used.has(d.url)),
     (d) => d.url,
-  ).map((d) => ({ title: d.title || new URL(d.url).hostname, url: d.url }));
+  ).map((d) => ({ title: cleanNoise(d.title) || new URL(d.url).hostname, url: d.url, kind: classifySourceKind(d.url) }));
 }
 
 /** Gemini 1차 정리 JSON → DeviceSpec. 근거 부족·미존재 판정이면 null */

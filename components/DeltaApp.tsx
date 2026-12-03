@@ -8,7 +8,7 @@ import { SearchBox } from "./ui";
 import { useSpec, type SpecState } from "./useSpec";
 import { CompareView, SingleView } from "./Views";
 
-const EXAMPLES = ["ThinkPad T480", "씽크패드 P16v", "맥미니 M5", "소니 a7C II", "갤럭시 S25 울트라"];
+const EXAMPLES = ["씽크패드 X1", "ThinkPad T480", "씽크패드 P16v", "맥미니 M5", "갤럭시 S25", "소니 a7C II"];
 
 const emptySel = (): Record<Side, Selection> => ({ a: {}, b: {} });
 
@@ -148,6 +148,7 @@ export default function DeltaApp({ initial }: { initial: ViewState }) {
               commit({ a: view[keep], sel: { a: view.sel[keep], b: {} } }, true);
             }}
             onRefresh={refresh}
+            onPatchSpec={(side, next) => (side === "a" ? sa.patchSpec(next) : sb.patchSpec(next))}
           />
         );
       } else if (res.a?.found) {
@@ -161,6 +162,8 @@ export default function DeltaApp({ initial }: { initial: ViewState }) {
               commit({ a: view.a, b: q, sel: { a: view.sel.a, b: {} } }, true);
             }}
             onRefresh={() => refresh("a")}
+            onSwitchModel={search}
+            onPatchSpec={(next) => sa.patchSpec(next)}
           />
         );
       }

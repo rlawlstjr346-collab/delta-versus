@@ -3,7 +3,7 @@
 import type { D1Like } from "./env";
 import type { DeviceSpec } from "./types";
 
-export const CACHE_VERSION = "t1";
+export const CACHE_VERSION = "t2";
 
 export function cacheKey(query: string): string {
   return `${CACHE_VERSION}:${query.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim()}`;
