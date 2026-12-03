@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { parseView, viewToSearch, type Selection, type Side, type ViewState } from "@/lib/derive";
-import { KREAM_CATALOG, KREAM_CATEGORIES, KREAM_MATCHUPS, type KreamCategoryId } from "@/lib/kream";
 import { NOT_FOUND_MESSAGE } from "@/lib/types";
 import Loading, { type LoadingSide } from "./Loading";
 import { SearchBox } from "./ui";
@@ -15,7 +14,6 @@ export default function DeltaApp({ initial }: { initial: ViewState }) {
   const [view, setView] = useState<ViewState>(initial);
   const [nonce, setNonce] = useState<Record<Side, number>>({ a: 0, b: 0 });
   const [viewMode, setViewMode] = useState<DisplayMode>("kream");
-  const [homeCat, setHomeCat] = useState<KreamCategoryId | "all">("all");
   const sa = useSpec(view.a, nonce.a);
   const sb = useSpec(view.b, nonce.b);
 
@@ -35,17 +33,12 @@ export default function DeltaApp({ initial }: { initial: ViewState }) {
   useEffect(() => {
     const name = (s: SpecState, q?: string) => (s.status === "done" && s.res.found ? s.res.spec.name : q);
     const t = view.a && view.b ? `${name(sa, view.a)} vs ${name(sb, view.b)}` : view.a ? name(sa, view.a) : "";
-    document.title = t ? `${t} — DELTA.` : "DELTA. — KREAM 테크 스펙 · 실측 체급 비교";
+    document.title = t ? `${t} — DELTA.` : "DELTA. — 테크 사양 · 실측 체급 비교";
   }, [view, sa, sb]);
 
   const search = (q: string) => {
     setNonce({ a: 0, b: 0 });
     commit({ a: q, sel: emptySel() }, true);
-    window.scrollTo({ top: 0 });
-  };
-  const comparePair = (a: string, b: string) => {
-    setNonce({ a: 0, b: 0 });
-    commit({ a, b, sel: emptySel() }, true);
     window.scrollTo({ top: 0 });
   };
   const home = () => commit({ sel: emptySel() }, true);
@@ -64,95 +57,13 @@ export default function DeltaApp({ initial }: { initial: ViewState }) {
 
   let body: React.ReactNode;
   if (!view.a) {
-    const visibleCatalog = homeCat === "all" ? KREAM_CATALOG.filter((it) => it.featured) : KREAM_CATALOG.filter((it) => it.category === homeCat);
     body = (
-      <main className="wrap home-kream fade-in">
-        <section className="hero-band">
-          <div className="kream-crumb">
-            <span>SHOP</span>
-            <span aria-hidden>›</span>
-            <span>테크</span>
-            <span aria-hidden>›</span>
-            <span>상세 스펙 · 체급 모듈</span>
-          </div>
-          <h1>
-            KREAM 테크 상세 스펙과
-            <br />
-            실측 체급을 한눈에.
-          </h1>
-          <p className="lead">
-            기기명이나 KREAM 상품명(리퍼비시 등급·용량 포함)을 입력하면 공식 사양서와 벤치마크 DB에서 스펙을 정리하고, 신품과 리퍼·세대 간 체급 차이를 1:1로 비교합니다.
-          </p>
-          <SearchBox
-            onSubmit={search}
-            big
-            autoFocus
-            label="홈 검색"
-            placeholder="예: 씽크패드 X1, [S등급] 리퍼비시 2024 맥미니 M4 Pro 512기가 24기가 램"
-          />
-        </section>
-
-        <section className="section">
-          <div className="sec-title">
-            <span>KREAM 테크 10대 카테고리</span>
-            <span className="meta">케이스·생활가전 제외 · 실제 등록 본체 하드웨어 {KREAM_CATALOG.length}종</span>
-          </div>
-          <div className="cat-tabs" role="tablist" aria-label="KREAM 테크 카테고리 필터">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={homeCat === "all"}
-              className={homeCat === "all" ? "on" : ""}
-              onClick={() => setHomeCat("all")}
-            >
-              대표 인기
-            </button>
-            {KREAM_CATEGORIES.map((c) => (
-              <button
-                key={c.id}
-                type="button"
-                role="tab"
-                aria-selected={homeCat === c.id}
-                className={homeCat === c.id ? "on" : ""}
-                onClick={() => setHomeCat(c.id)}
-              >
-                {c.label}
-              </button>
-            ))}
-          </div>
-          <div className="cat-grid">
-            {visibleCatalog.map((it) => (
-              <button key={it.id} type="button" className="cat-item" onClick={() => search(it.query)}>
-                <div className="cat-item-top">
-                  <span className="cat-brand">{it.brand}</span>
-                  {it.grade ? <span className="grade-badge sm">{it.grade} 리퍼</span> : <span className="new-tag">신품 기준</span>}
-                </div>
-                <div className="cat-ko">{it.titleKo}</div>
-                <div className="cat-en">{it.titleEn}</div>
-              </button>
-            ))}
-          </div>
-        </section>
-
-        <section className="section">
-          <div className="sec-title">
-            <span>초보자 인기 고민 1:1 매치업</span>
-            <span className="meta">신품 vs S등급 리퍼 · 세대 업그레이드 즉시 비교</span>
-          </div>
-          <div className="match-grid">
-            {KREAM_MATCHUPS.map((m) => (
-              <button key={m.id} type="button" className="match-item" onClick={() => comparePair(m.a, m.b)}>
-                <span className="match-tag">{m.tag}</span>
-                <div className="match-vs">
-                  <span>{m.labelA}</span>
-                  <span className="vs">vs</span>
-                  <span>{m.labelB}</span>
-                </div>
-                <span className="meta">{m.title} →</span>
-              </button>
-            ))}
-          </div>
-        </section>
+      <main className="wrap home-pure fade-in">
+        <div className="home-pure-inner">
+          <h1 className="home-logo">DELTA.</h1>
+          <p className="home-sub">기기명 또는 KREAM 상품명을 입력하면 공식 사양과 실측 체급을 즉시 분석합니다.</p>
+          <SearchBox onSubmit={search} big autoFocus label="홈 검색" placeholder="기기명 또는 KREAM 상품명 입력" />
+        </div>
       </main>
     );
   } else {
@@ -257,7 +168,7 @@ export default function DeltaApp({ initial }: { initial: ViewState }) {
     <>
       {header}
       {body}
-      <footer className="wrap foot">DELTA. · 사양과 벤치마크는 공식 사양서·하드웨어 백과·정형 벤치마크 DB에서 실시간 정리하며 모든 수치의 출처를 함께 표시합니다.</footer>
+      <footer className="wrap foot">DELTA. · 사양과 벤치마크는 공식 사양서·하드웨어 백과·벤치마크 DB에서 정리하며 모든 수치의 출처를 함께 표시합니다.</footer>
     </>
   );
 }

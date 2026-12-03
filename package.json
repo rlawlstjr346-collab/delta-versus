@@ -7,7 +7,8 @@
     "build": "next build",
     "start": "next start -p 3005",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "models:sync": "node scripts/add-models.mjs"
   },
   "dependencies": {
     "next": "^16.4.6",

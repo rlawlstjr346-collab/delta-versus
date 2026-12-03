@@ -16,54 +16,87 @@ export interface GraphPoint {
 interface Props {
   axes: Axis[];
   points: GraphPoint[];
-  /** 비교 시 A→B 벡터 */
+  /** 비교 시 두 점 사이 3D 화살표 벡터 */
   vector?: boolean;
+  /** 비교 시 벡터 방향 (낮은 쪽 → 우위 쪽) 및 중앙 합산 배지 */
+  vectorDir?: { fromKey: string; toKey: string; badge: string };
+  /** 외부(핵심 수치 카드·벤치마크 행 클릭)에서 특정 축을 포커스할 때 전달 */
+  externalFocus?: { axisIndex: number; seq: number } | null;
   hud?: React.ReactNode;
 }
 
 type V3 = [number, number, number];
 
 const AXIS_DIR: V3[] = [
-  [1, 0, 0],
-  [0, 0, 1],
-  [0, 1, 0],
+  [1, 0, 0], // X (바닥 가로)
+  [0, 0, 1], // Z (바닥 깊이)
+  [0, 1, 0], // Y (수직 높이)
 ];
-// 축 i 를 화면에서 가장 잘 보이게 하는 카메라 각도 (yaw, pitch)
-const FOCUS: Array<[number, number]> = [
-  [-0.05, 0.18],
-  [-Math.PI / 2 + 0.05, 0.18],
-  [-0.62, 1.05],
-];
-// 원점(세 축이 만나는 모서리)을 뒤쪽에 두고 두 바닥 축이 앞으로 뻗어 나오게 본다
-const HOME: [number, number] = [-2.2, 0.4];
 
-function rotate([x, y, z]: V3, yaw: number, pitch: number): V3 {
-  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+const MIN_PITCH = 0.16;
+const MAX_PITCH = 0.86;
+const MIN_ZOOM = 0.7;
+const MAX_ZOOM = 2.2;
+
+const clampPitch = (p: number) => Math.max(MIN_PITCH, Math.min(MAX_PITCH, p));
+const clampZoom = (z: number) => Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z));
+
+// 원점을 좌측 후면에 두고 Y축 기둥이 왼쪽에 수직으로 서며 X·Z축이 우측·전방으로 뻗는 건축 투시 기본 구도
+const HOME: [number, number] = [-0.52, 0.38];
+
+// 축 i 가 가장 잘 보이도록 부드럽게 회전하는 카메라 각도 (pitch ∈ [0.16, 0.86])
+const FOCUS_CAM: Array<[number, number]> = [
+  [-0.24, 0.34], // X 축 정면 강조
+  [-Math.PI / 2 - 0.24, 0.34], // Z 축 정면 강조
+  [-0.52, 0.2], // Y 수직 높이 축 강조
+];
+
+/**
+ * 무-Roll 턴테이블 회전:
+ *  ① 월드 수직축(Y) 기준 yaw 회전 → ② 화면 수평축(X) 기준 pitch 회전
+ *  결과 x1 은 y 에 무관하므로 모든 수직 기둥과 바닥 낙하선이 어떤 회전 각도에서도 정확히 수직을 유지한다.
+ */
+function rotateTurntable([x, y, z]: V3, yaw: number, pitch: number): V3 {
+  const cy = Math.cos(yaw);
+  const sy = Math.sin(yaw);
   const x1 = x * cy - z * sy;
   const z1 = x * sy + z * cy;
-  const cp = Math.cos(pitch), sp = Math.sin(pitch);
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
   const y2 = y * cp - z1 * sp;
   const z2 = y * sp + z1 * cp;
   return [x1, y2, z2];
 }
 
-/** 축 좌표(0..1) → 월드 (-0.5..0.5). 축0=x, 축1=z(깊이), 축2=y(위) */
-function world(c: Array<number | null>): V3 {
-  const a = c[0] ?? 0, b = c[1] ?? 0, h = c[2] ?? 0;
-  return [a - 0.5, h - 0.5, b - 0.5];
+/** 정규화 좌표 [0,1]³ → 큐브 정중앙 (0.5, 0.5, 0.5) 기준 평행이동 [-0.5, 0.5]³ */
+function toWorld(c: Array<number | null>): V3 {
+  const x = Math.max(0, Math.min(1, c[0] ?? 0));
+  const z = Math.max(0, Math.min(1, c[1] ?? 0));
+  const y = Math.max(0, Math.min(1, c[2] ?? 0));
+  return [x - 0.5, y - 0.5, z - 0.5];
 }
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-const ease = (t: number) => 1 - Math.pow(1 - t, 3);
+const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
 
-interface Box { x: number; y: number; w: number; h: number }
-const overlap = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+function textWidth(text: string, fs: number): number {
+  return [...text].reduce((sum, ch) => sum + (/[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af\u4e00-\u9fff]/.test(ch) ? fs * 0.96 : fs * 0.58), 0);
+}
 
-export default function Graph3D({ axes, points, vector, hud }: Props) {
+interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+const overlaps = (a: Box, b: Box, pad = 4) =>
+  a.x - pad < b.x + b.w && b.x - pad < a.x + a.w && a.y - pad < b.y + b.h && b.y - pad < a.y + a.h;
+
+export default function Graph3D({ axes, points, vector, vectorDir, externalFocus, hud }: Props) {
   const svgRef = useRef<SVGSVGElement>(null);
   const [size, setSize] = useState({ w: 800, h: 480 });
   const cam = useRef({ yaw: HOME[0], pitch: HOME[1], zoom: 1, vy: 0, vp: 0 });
-  const target = useRef<{ yaw: number; pitch: number } | null>(null);
+  const target = useRef<{ yaw: number; pitch: number; zoom?: number } | null>(null);
   const [, setTick] = useState(0);
   const [focus, setFocus] = useState<number | null>(null);
   const raf = useRef<number | null>(null);
@@ -87,14 +120,24 @@ export default function Graph3D({ axes, points, vector, hud }: Props) {
       if (target.current) {
         const t = target.current;
         c.yaw = lerp(c.yaw, t.yaw, 0.14);
-        c.pitch = lerp(c.pitch, t.pitch, 0.14);
-        if (Math.abs(c.yaw - t.yaw) < 0.001 && Math.abs(c.pitch - t.pitch) < 0.001) target.current = null;
-        else active = true;
-      } else if (!drag.current && (Math.abs(c.vy) > 0.0004 || Math.abs(c.vp) > 0.0004)) {
+        c.pitch = clampPitch(lerp(c.pitch, t.pitch, 0.14));
+        if (t.zoom !== undefined) c.zoom = clampZoom(lerp(c.zoom, t.zoom, 0.18));
+        const doneYaw = Math.abs(c.yaw - t.yaw) < 0.0015;
+        const donePitch = Math.abs(c.pitch - t.pitch) < 0.0015;
+        const doneZoom = t.zoom === undefined || Math.abs(c.zoom - t.zoom) < 0.002;
+        if (doneYaw && donePitch && doneZoom) {
+          c.yaw = t.yaw;
+          c.pitch = clampPitch(t.pitch);
+          if (t.zoom !== undefined) c.zoom = clampZoom(t.zoom);
+          target.current = null;
+        } else {
+          active = true;
+        }
+      } else if (!drag.current && (Math.abs(c.vy) > 0.00035 || Math.abs(c.vp) > 0.00035)) {
         c.yaw += c.vy;
-        c.pitch = Math.max(-1.45, Math.min(1.45, c.pitch + c.vp));
-        c.vy *= 0.92;
-        c.vp *= 0.92;
+        c.pitch = clampPitch(c.pitch + c.vp);
+        c.vy *= 0.91;
+        c.vp *= 0.91;
         active = true;
       }
       if (morph.current) {
@@ -111,10 +154,23 @@ export default function Graph3D({ axes, points, vector, hud }: Props) {
   useEffect(
     () => () => {
       if (raf.current !== null) cancelAnimationFrame(raf.current);
-      raf.current = null; // 다시 마운트되면(StrictMode 등) 애니메이션 루프를 새로 시작할 수 있게
+      raf.current = null;
     },
     [],
   );
+
+  // 외부(핵심 수치 카드·벤치마크 행 클릭)에서 축 포커스 요청 시 즉시 하이라이트 + 회전
+  const extSeq = externalFocus?.seq;
+  const extIdx = externalFocus?.axisIndex;
+  useEffect(() => {
+    if (extSeq === undefined || extIdx === undefined || extIdx < 0 || extIdx >= axes.length) return;
+    setFocus(extIdx);
+    const [ty, tp] = FOCUS_CAM[extIdx] ?? HOME;
+    target.current = { yaw: ty, pitch: tp };
+    cam.current.vy = 0;
+    cam.current.vp = 0;
+    kick();
+  }, [extSeq, extIdx, axes.length, kick]);
 
   // 데이터가 바뀌면 이전 위치에서 새 위치로 모핑
   const sig = JSON.stringify(points.map((p) => [p.key, p.coords]));
@@ -133,20 +189,22 @@ export default function Graph3D({ axes, points, vector, hud }: Props) {
     if (!el) return;
     const ro = new ResizeObserver(() => {
       const r = el.getBoundingClientRect();
-      setSize({ w: Math.max(200, r.width), h: Math.max(200, r.height) });
+      setSize({ w: Math.max(240, r.width), h: Math.max(240, r.height) });
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
 
-  // 휠 줌 (passive: false 로 페이지 스크롤 방지)
+  // 마우스 휠 줌 (70%~220%, passive: false 로 페이지 스크롤 간섭 완전 차단)
   useEffect(() => {
     const el = svgRef.current;
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      e.stopPropagation();
       const c = cam.current;
-      c.zoom = Math.max(0.6, Math.min(2.4, c.zoom * Math.exp(-e.deltaY * 0.0015)));
+      target.current = null;
+      c.zoom = clampZoom(c.zoom * Math.exp(-e.deltaY * 0.0014));
       setTick((n) => n + 1);
     };
     el.addEventListener("wheel", onWheel, { passive: false });
@@ -164,13 +222,14 @@ export default function Graph3D({ axes, points, vector, hud }: Props) {
   const onMove = (e: React.PointerEvent) => {
     const d = drag.current;
     if (!d || d.id !== e.pointerId) return;
-    const dx = e.clientX - d.x, dy = e.clientY - d.y;
+    const dx = e.clientX - d.x;
+    const dy = e.clientY - d.y;
     const c = cam.current;
-    c.yaw += dx * 0.008;
-    c.pitch = Math.max(-1.45, Math.min(1.45, c.pitch + dy * 0.008));
-    const dt = Math.max(1, performance.now() - d.t);
-    c.vy = (dx * 0.008 * 16) / dt;
-    c.vp = (dy * 0.008 * 16) / dt;
+    c.yaw += dx * 0.0075;
+    c.pitch = clampPitch(c.pitch + dy * 0.0065);
+    const dt = Math.max(8, performance.now() - d.t);
+    c.vy = Math.max(-0.08, Math.min(0.08, (dx * 0.0075 * 16) / dt));
+    c.vp = Math.max(-0.05, Math.min(0.05, (dy * 0.0065 * 16) / dt));
     drag.current = { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId };
     setFocus(null);
     setTick((n) => n + 1);
@@ -187,26 +246,43 @@ export default function Graph3D({ axes, points, vector, hud }: Props) {
       target.current = { yaw: HOME[0], pitch: HOME[1] };
     } else {
       setFocus(i);
-      target.current = { yaw: FOCUS[i][0], pitch: FOCUS[i][1] };
+      const [ty, tp] = FOCUS_CAM[i] ?? HOME;
+      target.current = { yaw: ty, pitch: tp };
     }
     cam.current.vy = 0;
     cam.current.vp = 0;
     kick();
   };
 
-  // ── 투영 ──
-  const { w, h } = size;
-  const c = cam.current;
-  const scale = Math.min(w, h) * (w < 520 ? 0.5 : 0.62) * c.zoom;
-  const cx = w / 2, cy = h / 2 + h * 0.04;
-  const project = (p: V3) => {
-    const [x, y, z] = rotate(p, c.yaw, c.pitch);
-    const persp = 3.2 / (3.2 + z);
-    return { x: cx + x * scale * persp, y: cy - y * scale * persp, z };
+  const stepZoom = (delta: number) => {
+    const next = clampZoom(Math.round((cam.current.zoom + delta) * 10) / 10);
+    target.current = { yaw: cam.current.yaw, pitch: cam.current.pitch, zoom: next };
+    kick();
   };
 
-  // 현재 프레임의 점 좌표
-  const mt = morph.current ? ease(Math.min(1, (performance.now() - morph.current.start) / 380)) : 1;
+  const resetView = () => {
+    setFocus(null);
+    cam.current.vy = 0;
+    cam.current.vp = 0;
+    target.current = { yaw: HOME[0], pitch: HOME[1], zoom: 1 };
+    kick();
+  };
+
+  // ── 무-Roll 직교 턴테이블 투영 (큐브가 스테이지 높이 ~75% 채움, 수직 기둥 dx===0 유지) ──
+  const { w, h } = size;
+  const c = cam.current;
+  const baseScale = Math.min(h * 0.51, w * (w < 520 ? 0.5 : 0.44));
+  const scale = baseScale * c.zoom;
+  const cx = w / 2;
+  const cy = h / 2 + h * 0.03;
+
+  const project = (p: V3) => {
+    const [x1, y2, z2] = rotateTurntable(p, c.yaw, c.pitch);
+    return { x: cx + x1 * scale, y: cy - y2 * scale, z: z2 };
+  };
+
+  // 현재 프레임의 점 좌표 (모핑 반영)
+  const mt = morph.current ? easeOutCubic(Math.min(1, (performance.now() - morph.current.start) / 380)) : 1;
   const cur = new Map<string, Array<number | null>>();
   for (const p of points) {
     const prev = from.current.get(p.key);
@@ -215,54 +291,120 @@ export default function Graph3D({ axes, points, vector, hud }: Props) {
   }
   shown.current = cur;
 
-  // 큐브 모서리
+  // 큐브 8꼭짓점 & 12모서리 (원점에서 뻗는 3주축 모서리는 별도 강조하므로 보조 외곽선에서 제외)
   const corners: V3[] = [];
   for (const x of [-0.5, 0.5]) for (const y of [-0.5, 0.5]) for (const z of [-0.5, 0.5]) corners.push([x, y, z]);
-  const edges: Array<[number, number]> = [];
-  for (let i = 0; i < 8; i++) for (let j = i + 1; j < 8; j++) {
-    const d = corners[i].reduce((s, v, k) => s + (v !== corners[j][k] ? 1 : 0), 0);
-    if (d === 1) edges.push([i, j]);
+  const isOriginEdge = (a: V3, b: V3) =>
+    (a[0] === -0.5 && a[1] === -0.5 && a[2] === -0.5) || (b[0] === -0.5 && b[1] === -0.5 && b[2] === -0.5);
+  const auxEdges: Array<[number, number]> = [];
+  for (let i = 0; i < 8; i++) {
+    for (let j = i + 1; j < 8; j++) {
+      const diff = corners[i].reduce((s, v, k) => s + (v !== corners[j][k] ? 1 : 0), 0);
+      if (diff === 1 && !isOriginEdge(corners[i], corners[j])) auxEdges.push([i, j]);
+    }
   }
   const pc = corners.map(project);
   const origin: V3 = [-0.5, -0.5, -0.5];
   const po = project(origin);
 
-  // 바닥 격자
-  const grid: Array<[V3, V3]> = [];
-  for (let t = 0.25; t < 1; t += 0.25) {
-    grid.push([[-0.5 + t, -0.5, -0.5], [-0.5 + t, -0.5, 0.5]]);
-    grid.push([[-0.5, -0.5, -0.5 + t], [0.5, -0.5, -0.5 + t]]);
+  // 바닥면 (y = -0.5) 폴리곤 + 25%/50%/75%/100% 등분 격자
+  const floorQuad = (
+    [
+      [-0.5, -0.5, -0.5],
+      [0.5, -0.5, -0.5],
+      [0.5, -0.5, 0.5],
+      [-0.5, -0.5, 0.5],
+    ] as V3[]
+  ).map(project);
+  const floorPoly = floorQuad.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+
+  const gridLines: Array<{ a: V3; b: V3; major: boolean }> = [];
+  for (const t of [0.25, 0.5, 0.75, 1.0]) {
+    const major = t === 0.5 || t === 1.0;
+    gridLines.push({ a: [-0.5 + t, -0.5, -0.5], b: [-0.5 + t, -0.5, 0.5], major });
+    gridLines.push({ a: [-0.5, -0.5, -0.5 + t], b: [0.5, -0.5, -0.5 + t], major });
   }
 
-  const used: Box[] = [];
-  const place = (x: number, y: number, text: string, anchor: "start" | "middle" | "end", fs: number) => {
-    // 한글·한자는 거의 정사각형 글리프라 폭을 따로 잡는다
-    const tw = [...text].reduce((sum, ch) => sum + (/[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af\u4e00-\u9fff]/.test(ch) ? fs * 1.0 : fs * 0.6), 0) + 8;
-    const bx = anchor === "start" ? x : anchor === "end" ? x - tw : x - tw / 2;
-    let box: Box = { x: bx, y: y - fs, w: tw, h: fs + 6 };
-    for (let k = 0; k < 12 && used.some((u) => overlap(u, box)); k++) {
-      box = { ...box, y: box.y + (k % 2 === 0 ? 1 : -1) * (k + 1) * (fs + 2) };
-    }
-    box.y = Math.max(4, Math.min(h - box.h - 4, box.y));
-    box.x = Math.max(4, Math.min(w - box.w - 4, box.x));
-    used.push(box);
-    return { x: anchor === "start" ? box.x : anchor === "end" ? box.x + box.w : box.x + box.w / 2, y: box.y + fs };
-  };
+  // 바닥 눈금 (25% / 50% / 75% / 100%)
+  const tickFs = Math.max(9, Math.min(11, w / 85));
+  const floorTicks = [0.25, 0.5, 0.75, 1.0].map((t) => ({
+    label: `${Math.round(t * 100)}%`,
+    xPos: project([-0.5 + t, -0.5, -0.56]),
+    zPos: project([-0.56, -0.5, -0.5 + t]),
+  }));
 
-  const fs = Math.max(11, Math.min(22, w / 60));
+  // 폰트 및 점 크기
+  const fs = Math.max(11, Math.min(14, w / 68));
+  const capH = fs + 11;
+  const r = Math.max(6.5, Math.min(9.5, w / 95));
+
+  // 충돌 회피용 배치 상자 목록 (상단 HUD · 하단 컨트롤 영역도 예약해 겹침 차단)
+  const topSafe = w < 560 && vector ? 96 : 52;
+  const usedBoxes: Box[] = [
+    { x: 0, y: 0, w: vector ? w : Math.min(w, 340), h: topSafe }, // 상단 HUD (모바일 비교 시 2줄)
+    { x: Math.max(0, w - 260), y: Math.max(0, h - 46), w: 260, h: 46 }, // 우하단 줌 컨트롤
+  ];
+
+  // 3대 기준축 + 화살촉 + 선명한 축 이름 캡슐
   const axisEls = axes.map((ax, i) => {
-    const end: V3 = [origin[0] + AXIS_DIR[i][0], origin[1] + AXIS_DIR[i][1], origin[2] + AXIS_DIR[i][2]];
+    const dir = AXIS_DIR[i];
+    const end: V3 = [origin[0] + dir[0], origin[1] + dir[1], origin[2] + dir[2]];
     const pe = project(end);
-    const ext = project([origin[0] + AXIS_DIR[i][0] * 1.12, origin[1] + AXIS_DIR[i][1] * 1.12, origin[2] + AXIS_DIR[i][2] * 1.12]);
-    const dim = focus !== null && focus !== i;
-    const anchor = ext.x < cx - 10 ? "end" : ext.x > cx + 10 ? "start" : "middle";
-    const lp = place(ext.x, ext.y, ax.label, anchor, fs);
+    const ext = project([origin[0] + dir[0] * 1.15, origin[1] + dir[1] * 1.15, origin[2] + dir[2] * 1.15]);
+    const isFocused = focus === i;
+    const dim = focus !== null && !isFocused;
+    const stroke = isFocused ? "#0071E3" : "#1D1D1F";
+    const sw = isFocused ? 3.2 : 2.5;
+
+    // 화살촉 좌표 계산
+    const adx = pe.x - po.x;
+    const ady = pe.y - po.y;
+    const alen = Math.max(1, Math.hypot(adx, ady));
+    const ux = adx / alen;
+    const uy = ady / alen;
+    const headLen = isFocused ? 11 : 9.5;
+    const headW = isFocused ? 4.8 : 4.2;
+    const arrowPath = `M ${pe.x.toFixed(1)} ${pe.y.toFixed(1)} L ${(pe.x - ux * headLen - uy * headW).toFixed(1)} ${(pe.y - uy * headLen + ux * headW).toFixed(1)} L ${(pe.x - ux * headLen + uy * headW).toFixed(1)} ${(pe.y - uy * headLen - ux * headW).toFixed(1)} Z`;
+
+    // 축 이름 캡슐 박스 배치
+    const tw = textWidth(ax.label, fs);
+    const pw = tw + 18;
+    const ph = capH;
+    const bx = Math.max(8, Math.min(w - pw - 8, ext.x - pw / 2));
+    const by = Math.max(46, Math.min(h - ph - 42, ext.y - ph / 2));
+    usedBoxes.push({ x: bx, y: by, w: pw, h: ph });
+
     return (
-      <g key={ax.id} opacity={dim ? 0.3 : 1} style={{ transition: "opacity 240ms" }}>
-        <line x1={po.x} y1={po.y} x2={pe.x} y2={pe.y} stroke={focus === i ? "#0071E3" : "#1D1D1F"} strokeWidth={focus === i ? 2.5 : 1.5} />
-        <g className="axis-hit" role="button" tabIndex={0} aria-label={`${ax.label} 축 보기`} onClick={() => focusAxis(i)} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), focusAxis(i))}>
+      <g key={ax.id} opacity={dim ? 0.28 : 1} style={{ transition: "opacity 220ms" }}>
+        <line x1={po.x} y1={po.y} x2={pe.x - ux * 4} y2={pe.y - uy * 4} stroke={stroke} strokeWidth={sw} strokeLinecap="round" />
+        <path d={arrowPath} fill={stroke} />
+        <g
+          className="axis-hit"
+          role="button"
+          tabIndex={0}
+          aria-label={`${ax.label} 축 보기`}
+          onClick={() => focusAxis(i)}
+          onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && (e.preventDefault(), focusAxis(i))}
+        >
           <line x1={po.x} y1={po.y} x2={pe.x} y2={pe.y} stroke="transparent" strokeWidth={18} />
-          <text x={lp.x} y={lp.y} textAnchor={anchor} fontSize={fs} fontWeight={700} fill={focus === i ? "#0071E3" : "#1D1D1F"}>
+          <rect
+            x={bx}
+            y={by}
+            width={pw}
+            height={ph}
+            rx={ph / 2}
+            fill={isFocused ? "#0071E3" : "#FFFFFF"}
+            stroke={isFocused ? "#0071E3" : "rgba(29,29,31,0.18)"}
+            strokeWidth={1.2}
+          />
+          <text
+            x={bx + pw / 2}
+            y={by + ph / 2 + fs * 0.35}
+            textAnchor="middle"
+            fontSize={fs}
+            fontWeight={700}
+            fill={isFocused ? "#FFFFFF" : "#1D1D1F"}
+          >
             {ax.label}
           </text>
         </g>
@@ -270,82 +412,295 @@ export default function Graph3D({ axes, points, vector, hud }: Props) {
     );
   });
 
+  // 기기 포인트 + 바닥 낙하점 + X·Z 보조 투영점 계산
   const projected = points
     .map((p) => {
       const co = cur.get(p.key) ?? p.coords;
-      const wp = world(co);
+      const wp = toWorld(co);
       const pp = project(wp);
       const floor = project([wp[0], -0.5, wp[2]]);
-      return { p, pp, floor, wp };
+      const projX = project([wp[0], -0.5, -0.5]); // X축 위 투영 접점
+      const projZ = project([-0.5, -0.5, wp[2]]); // Z축 위 투영 접점
+      return { p, pp, floor, projX, projZ, wp };
     })
-    .sort((a, b) => b.pp.z - a.pp.z);
+    .sort((a, b) => a.pp.z - b.pp.z);
 
-  const r = Math.max(6, Math.min(14, w / 70));
-  const vecEl =
-    vector && projected.length === 2
-      ? (() => {
-          const a = projected.find((x) => x.p.key === "a");
-          const b = projected.find((x) => x.p.key === "b");
-          if (!a || !b) return null;
-          const dx = b.pp.x - a.pp.x, dy = b.pp.y - a.pp.y;
-          const len = Math.hypot(dx, dy);
-          if (len < r * 2.5) return null;
-          const ux = dx / len, uy = dy / len;
-          const ex = b.pp.x - ux * (r + 4), ey = b.pp.y - uy * (r + 4);
-          return (
+  // 기기 포인트 충돌 박스 (벡터 배지 및 기기 라벨이 포인트를 가리지 않도록 사전 계산)
+  const pointBoxes: Box[] = projected.map((x) => ({ x: x.pp.x - r - 4, y: x.pp.y - r - 4, w: (r + 4) * 2, h: (r + 4) * 2 }));
+
+  // 1:1 비교 3D 화살표 벡터 & 중앙 3축 합산 배지
+  let vecEl: React.ReactNode = null;
+  if (vector && projected.length === 2) {
+    const fromKey = vectorDir?.fromKey ?? "a";
+    const toKey = vectorDir?.toKey ?? "b";
+    const a = projected.find((x) => x.p.key === fromKey) ?? projected[0];
+    const b = projected.find((x) => x.p.key === toKey) ?? projected[1];
+    const dx = b.pp.x - a.pp.x;
+    const dy = b.pp.y - a.pp.y;
+    const len = Math.hypot(dx, dy);
+    if (len >= r * 2.2) {
+      const ux = dx / len;
+      const uy = dy / len;
+      const sx = a.pp.x + ux * (r + 3);
+      const sy = a.pp.y + uy * (r + 3);
+      const ex = b.pp.x - ux * (r + 5);
+      const ey = b.pp.y - uy * (r + 5);
+      const mx = (sx + ex) / 2;
+      const my = (sy + ey) / 2;
+      const badgeTxt = vectorDir?.badge ?? "";
+      const btw = badgeTxt ? textWidth(badgeTxt, fs - 1) + 18 : 0;
+      const bth = fs + 9;
+      let bBox: Box | null = null;
+      if (badgeTxt) {
+        // 벡터에 수직 양방향 후보 중 축 캡슐·HUD·기기 포인트와 겹치지 않는 위치 선택
+        const nx = -uy;
+        const ny = ux;
+        const badgeCandidates: Array<[number, number]> = [
+          [mx + nx * 24 - btw / 2, my + ny * 24 - bth / 2],
+          [mx - nx * 24 - btw / 2, my - ny * 24 - bth / 2],
+          [mx + nx * 40 - btw / 2, my + ny * 40 - bth / 2],
+          [mx - nx * 40 - btw / 2, my - ny * 40 - bth / 2],
+          [mx - btw / 2, my - bth - 20],
+          [mx - btw / 2, my + 20],
+          [mx - btw - 24, my - bth / 2],
+          [mx + 24, my - bth / 2],
+        ];
+        const clampBadge = ([x0, y0]: [number, number]): Box => ({
+          x: Math.max(8, Math.min(w - btw - 8, x0)),
+          y: Math.max(topSafe, Math.min(h - bth - 44, y0)),
+          w: btw,
+          h: bth,
+        });
+        bBox = clampBadge(badgeCandidates[0]);
+        for (const cand of badgeCandidates) {
+          const box = clampBadge(cand);
+          if (!usedBoxes.some((u) => overlaps(u, box, 5)) && !pointBoxes.some((pb) => overlaps(pb, box, 4))) {
+            bBox = box;
+            break;
+          }
+        }
+        usedBoxes.push(bBox);
+      }
+      vecEl = (
+        <g>
+          <line x1={sx} y1={sy} x2={ex} y2={ey} stroke="#0071E3" strokeWidth={2.2} strokeDasharray="6 4" />
+          <path
+            d={`M ${ex.toFixed(1)} ${ey.toFixed(1)} L ${(ex - ux * 11 - uy * 5).toFixed(1)} ${(ey - uy * 11 + ux * 5).toFixed(1)} L ${(ex - ux * 11 + uy * 5).toFixed(1)} ${(ey - uy * 11 - ux * 5).toFixed(1)} Z`}
+            fill="#0071E3"
+          />
+          {bBox && badgeTxt ? (
             <g>
-              <line x1={a.pp.x + ux * (r + 2)} y1={a.pp.y + uy * (r + 2)} x2={ex} y2={ey} stroke="#0071E3" strokeWidth={2} strokeDasharray="6 5" />
-              <path d={`M ${ex} ${ey} L ${ex - ux * 10 - uy * 5} ${ey - uy * 10 + ux * 5} L ${ex - ux * 10 + uy * 5} ${ey - uy * 10 - ux * 5} Z`} fill="#0071E3" />
+              <rect x={bBox.x} y={bBox.y} width={bBox.w} height={bBox.h} rx={bBox.h / 2} fill="#0071E3" />
+              <text
+                x={bBox.x + bBox.w / 2}
+                y={bBox.y + bBox.h / 2 + (fs - 1) * 0.35}
+                textAnchor="middle"
+                fontSize={fs - 1}
+                fontWeight={700}
+                fill="#FFFFFF"
+                className="num"
+              >
+                {badgeTxt}
+              </text>
             </g>
-          );
-        })()
-      : null;
+          ) : null}
+        </g>
+      );
+    }
+  }
 
-  const labels = projected.map(({ p, pp }) => {
+  // 기기 포인트 라벨 캡슐 배치 — 2D 근접 시 상하·좌우 자동 분리 오프셋 + 리더 라인 연결 (겹침 0건 보장)
+  const placedLabels = projected.map((item, idx) => {
+    const { p, pp } = item;
     const valTxt = focus !== null && p.values[focus] !== null ? ` · ${formatValue(p.values[focus]!, axes[focus].unit)}${axes[focus].unit === "점" ? "점" : ""}` : "";
     const text = `${p.label}${valTxt}`;
-    const lp = place(pp.x + r + 6, pp.y - r - 2, text, "start", fs);
-    return { key: p.key, text, lp, color: p.color, pp };
+    const pw = Math.min(w - 24, textWidth(text, fs) + 20);
+    const ph = capH;
+
+    // 2개 포인트가 가까우면 위쪽 포인트는 상단·좌우, 아래쪽 포인트는 하단·반대쪽으로 우선 후보 배치
+    const other = projected.length === 2 ? projected[1 - idx] : null;
+    const goUp = !other || pp.y <= other.pp.y;
+    const goRight = !other ? pp.x <= cx : pp.x >= other.pp.x;
+
+    const candidates: Array<[number, number]> = [
+      [goRight ? pp.x + r + 12 : pp.x - r - 12 - pw, goUp ? pp.y - ph - 10 : pp.y + 12],
+      [goRight ? pp.x - r - 12 - pw : pp.x + r + 12, goUp ? pp.y - ph - 10 : pp.y + 12],
+      [pp.x - pw / 2, goUp ? pp.y - ph - 22 : pp.y + 22],
+      [pp.x + r + 18, pp.y - ph / 2],
+      [pp.x - r - 18 - pw, pp.y - ph / 2],
+      [pp.x - pw / 2, goUp ? pp.y - ph - 46 : pp.y + 46],
+      [pp.x - pw / 2, goUp ? pp.y + 30 : pp.y - ph - 30],
+      [pp.x + r + 26, goUp ? pp.y - ph - 32 : pp.y + 32],
+      [pp.x - r - 26 - pw, goUp ? pp.y - ph - 32 : pp.y + 32],
+    ];
+
+    let chosen: Box = {
+      x: Math.max(8, Math.min(w - pw - 8, candidates[0][0])),
+      y: Math.max(topSafe, Math.min(h - ph - 44, candidates[0][1])),
+      w: pw,
+      h: ph,
+    };
+
+    for (const [cx0, cy0] of candidates) {
+      const box: Box = {
+        x: Math.max(8, Math.min(w - pw - 8, cx0)),
+        y: Math.max(topSafe, Math.min(h - ph - 44, cy0)),
+        w: pw,
+        h: ph,
+      };
+      const hitsUsed = usedBoxes.some((u) => overlaps(u, box, 5));
+      const hitsDot = pointBoxes.some((pb) => overlaps(pb, box, 2));
+      if (!hitsUsed && !hitsDot) {
+        chosen = box;
+        break;
+      }
+    }
+
+    // 혹시 모든 기본 후보가 겹치면 수직 스캔으로 반드시 빈 공간 확보
+    for (let step = 1; step <= 10 && usedBoxes.some((u) => overlaps(u, chosen, 4)); step++) {
+      const dir = (goUp ? -1 : 1) * (step % 2 === 1 ? 1 : -1);
+      chosen = { ...chosen, y: Math.max(topSafe, Math.min(h - ph - 44, chosen.y + dir * (ph + 8))) };
+    }
+
+    usedBoxes.push(chosen);
+    // 리더 라인 시작점(캡슐 테두리 최근접점)
+    const lx = Math.max(chosen.x, Math.min(chosen.x + chosen.w, pp.x));
+    const ly = Math.max(chosen.y, Math.min(chosen.y + chosen.h, pp.y));
+    const dist = Math.hypot(lx - pp.x, ly - pp.y);
+    return { key: p.key, text, box: chosen, color: p.color, pp, leader: dist > r + 4 ? { x1: pp.x, y1: pp.y, x2: lx, y2: ly } : null };
   });
+
+  const zoomPct = Math.round(c.zoom * 100);
 
   return (
     <div className="stage">
       <svg
         ref={svgRef}
         role="img"
-        aria-label={`3D 그래프: ${axes.map((a) => a.label).join(", ")}`}
+        aria-label={`3D 체급 그래프: ${axes.map((a) => a.label).join(", ")}`}
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
         onPointerCancel={onUp}
         viewBox={`0 0 ${w} ${h}`}
       >
-        {grid.map(([a, b], i) => {
-          const pa = project(a), pb = project(b);
-          return <line key={`g${i}`} x1={pa.x} y1={pa.y} x2={pb.x} y2={pb.y} stroke="#E5E5EA" strokeWidth={1} />;
+        {/* 바닥면 음영 */}
+        <polygon points={floorPoly} fill="rgba(29,29,31,0.022)" />
+
+        {/* 바닥면 25% / 50% / 75% / 100% 등분 격자 */}
+        {gridLines.map((g, i) => {
+          const pa = project(g.a);
+          const pb = project(g.b);
+          return (
+            <line
+              key={`g${i}`}
+              x1={pa.x}
+              y1={pa.y}
+              x2={pb.x}
+              y2={pb.y}
+              stroke={g.major ? "rgba(0,0,0,0.12)" : "rgba(0,0,0,0.065)"}
+              strokeWidth={1}
+            />
+          );
         })}
-        {edges.map(([i, j]) => (
-          <line key={`e${i}${j}`} x1={pc[i].x} y1={pc[i].y} x2={pc[j].x} y2={pc[j].y} stroke="#D2D2D7" strokeWidth={1} />
-        ))}
-        {axisEls}
-        {projected.map(({ p, pp, floor }) => (
-          <g key={p.key}>
-            <line x1={pp.x} y1={pp.y} x2={floor.x} y2={floor.y} stroke={p.color} strokeOpacity={0.35} strokeDasharray="3 4" />
-            <ellipse cx={floor.x} cy={floor.y} rx={r * 0.8} ry={r * 0.3} fill={p.color} opacity={0.15} />
+
+        {/* 바닥 25/50/75/100% 눈금 라벨 */}
+        {floorTicks.map((tk) => (
+          <g key={tk.label} opacity={0.45} style={{ pointerEvents: "none" }}>
+            <text x={tk.xPos.x} y={tk.xPos.y} textAnchor="middle" fontSize={tickFs} fill="#6E6E73" className="num">
+              {tk.label}
+            </text>
+            <text x={tk.zPos.x} y={tk.zPos.y} textAnchor="middle" fontSize={tickFs} fill="#6E6E73" className="num">
+              {tk.label}
+            </text>
           </g>
         ))}
-        {vecEl}
-        {projected.map(({ p, pp }) => (
-          <circle key={`c${p.key}`} cx={pp.x} cy={pp.y} r={r} fill={p.color} stroke="#fff" strokeWidth={2.5} />
+
+        {/* 큐브 보조 외곽선 (은은한 1px rgba(0,0,0,0.08)) */}
+        {auxEdges.map(([i, j]) => (
+          <line key={`e${i}${j}`} x1={pc[i].x} y1={pc[i].y} x2={pc[j].x} y2={pc[j].y} stroke="rgba(0,0,0,0.08)" strokeWidth={1} />
         ))}
-        {labels.map((l) => (
-          <text key={`t${l.key}`} x={l.lp.x} y={l.lp.y} fontSize={fs} fontWeight={700} fill={l.color} paintOrder="stroke" stroke="#F5F5F7" strokeWidth={4} strokeLinejoin="round">
-            {l.text}
-          </text>
+
+        {/* X · Y · Z 3대 기준축 + 화살촉 + 축 캡슐 */}
+        {axisEls}
+
+        {/* 원점 (0,0,0) 마커 */}
+        <circle cx={po.x} cy={po.y} r={4} fill="#1D1D1F" stroke="#FFFFFF" strokeWidth={1.5} />
+
+        {/* 각 기기 포인트 바닥 수직 낙하선(Drop-line) + 바닥 타깃 링 + 바닥 X/Z 보조 투영선 */}
+        {projected.map(({ p, pp, floor, projX, projZ }) => (
+          <g key={`proj-${p.key}`} style={{ pointerEvents: "none" }}>
+            <line x1={floor.x} y1={floor.y} x2={projX.x} y2={projX.y} stroke={p.color} strokeOpacity={0.28} strokeWidth={1.1} strokeDasharray="3 3" />
+            <line x1={floor.x} y1={floor.y} x2={projZ.x} y2={projZ.y} stroke={p.color} strokeOpacity={0.28} strokeWidth={1.1} strokeDasharray="3 3" />
+            <circle cx={projX.x} cy={projX.y} r={2.5} fill={p.color} opacity={0.55} />
+            <circle cx={projZ.x} cy={projZ.y} r={2.5} fill={p.color} opacity={0.55} />
+            <line x1={pp.x} y1={pp.y} x2={floor.x} y2={floor.y} stroke={p.color} strokeOpacity={0.52} strokeWidth={1.4} strokeDasharray="4 4" />
+            <ellipse cx={floor.x} cy={floor.y} rx={r * 1.15} ry={r * 0.48} fill="none" stroke={p.color} strokeOpacity={0.45} strokeWidth={1.3} />
+            <circle cx={floor.x} cy={floor.y} r={2.6} fill={p.color} opacity={0.75} />
+          </g>
+        ))}
+
+        {/* 1:1 비교 3D 화살표 벡터 + 중앙 합산 배지 */}
+        {vecEl}
+
+        {/* 리더 라인 */}
+        {placedLabels.map((l) =>
+          l.leader ? (
+            <line
+              key={`ld-${l.key}`}
+              x1={l.leader.x1}
+              y1={l.leader.y1}
+              x2={l.leader.x2}
+              y2={l.leader.y2}
+              stroke={l.color}
+              strokeOpacity={0.45}
+              strokeWidth={1.2}
+            />
+          ) : null,
+        )}
+
+        {/* 기기 포인트 (외곽 링 + 솔리드 점) */}
+        {projected.map(({ p, pp }) => (
+          <g key={`pt-${p.key}`}>
+            <circle cx={pp.x} cy={pp.y} r={r + 4.5} fill={p.color} opacity={0.14} />
+            <circle cx={pp.x} cy={pp.y} r={r} fill={p.color} stroke="#FFFFFF" strokeWidth={2.5} />
+          </g>
+        ))}
+
+        {/* 기기 라벨 캡슐 (겹침 0건) */}
+        {placedLabels.map((l) => (
+          <g key={`lb-${l.key}`} style={{ pointerEvents: "none" }}>
+            <rect x={l.box.x} y={l.box.y} width={l.box.w} height={l.box.h} rx={l.box.h / 2} fill={l.color} />
+            <text
+              x={l.box.x + l.box.w / 2}
+              y={l.box.y + l.box.h / 2 + fs * 0.35}
+              textAnchor="middle"
+              fontSize={fs}
+              fontWeight={700}
+              fill="#FFFFFF"
+            >
+              {l.text}
+            </text>
+          </g>
         ))}
       </svg>
+
       {hud ? <div className="hud">{hud}</div> : null}
-      <div className="hint">드래그로 회전 · 휠로 확대 · 축 이름을 누르면 그 축으로 맞춥니다</div>
+
+      <div className="zoom-hud" role="group" aria-label="3D 그래프 확대·초기화 컨트롤">
+        <button type="button" onClick={() => stepZoom(-0.2)} disabled={c.zoom <= MIN_ZOOM + 0.01} aria-label="축소">
+          −
+        </button>
+        <span className="zoom-val num">{zoomPct}%</span>
+        <button type="button" onClick={() => stepZoom(0.2)} disabled={c.zoom >= MAX_ZOOM - 0.01} aria-label="확대">
+          +
+        </button>
+        <button type="button" className="zoom-reset" onClick={resetView}>
+          초기화
+        </button>
+      </div>
+
+      <div className="hint">드래그로 회전 · 휠로 확대 · 축·수치를 누르면 해당 축으로 맞춥니다</div>
     </div>
   );
 }

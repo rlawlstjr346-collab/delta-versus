@@ -3,23 +3,20 @@ import { resolve } from "@/lib/derive";
 import {
   applyKreamPreselect,
   buildKreamSearchUrl,
-  KREAM_CATALOG,
   KREAM_CATEGORIES,
-  KREAM_MATCHUPS,
   parseKreamQuery,
-  recommendedRivals,
+  REGISTERED_MODELS,
 } from "@/lib/kream";
 import type { DeviceSpec } from "@/lib/types";
 
-describe("KREAM catalog & query parser", () => {
-  it("contains exactly the 10 hardware categories and excludes accessories/appliances", () => {
+describe("KREAM declarative model registry & query parser", () => {
+  it("loads declarative models from data/kream-models.json and preserves 10 hardware categories", () => {
     expect(KREAM_CATEGORIES).toHaveLength(10);
     const labels = KREAM_CATEGORIES.map((c) => c.label);
     expect(labels).toEqual(["노트북", "스마트폰", "태블릿", "데스크탑", "그래픽카드", "카메라", "헤드폰/이어폰", "스피커", "게임기", "스마트워치"]);
-    expect(KREAM_CATALOG.length).toBeGreaterThanOrEqual(35);
-    expect(KREAM_MATCHUPS).toHaveLength(6);
+    expect(REGISTERED_MODELS.length).toBeGreaterThanOrEqual(35);
     for (const c of KREAM_CATEGORIES) {
-      expect(KREAM_CATALOG.some((item) => item.category === c.id)).toBe(true);
+      expect(REGISTERED_MODELS.some((m) => m.category === c.id)).toBe(true);
     }
   });
 
@@ -87,30 +84,13 @@ describe("KREAM catalog & query parser", () => {
     const autoSel = applyKreamPreselect(macMini, parsed, {});
     expect(autoSel).toMatchObject({ v: "m4pro-2024", ram: "24g", ssd: "512g" });
 
-    // 사용자가 직접 48GB를 고르면 덮어쓰지 않음
     const userSel = applyKreamPreselect(macMini, parsed, { v: "m4pro-2024", ram: "48g" });
     expect(userSel.ram).toBe("48g");
 
-    // 동적 KREAM 매물 검색 URL 생성 검증
     const r = resolve(macMini, userSel);
     const url = buildKreamSearchUrl(macMini, r);
     expect(url).toContain("https://kream.co.kr/search?keyword=");
     expect(decodeURIComponent(url)).toContain("48GB");
     expect(decodeURIComponent(url)).toContain("512GB");
-  });
-
-  it("suggests relevant same-category and matchup rivals", () => {
-    const s25u: DeviceSpec = {
-      query: "삼성 갤럭시 S25 울트라 256기가",
-      name: "Samsung Galaxy S25 Ultra",
-      brand: "Samsung",
-      category: "phone",
-      fetchedAt: 0,
-      sources: [],
-      variants: [],
-    };
-    const rivals = recommendedRivals(s25u);
-    expect(rivals.length).toBeGreaterThanOrEqual(2);
-    expect(rivals.some((r) => r.label.includes("S24 울트라"))).toBe(true);
   });
 });

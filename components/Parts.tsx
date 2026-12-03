@@ -88,7 +88,7 @@ export default function Parts({
         <div className="parts-tools">
           {canInjectChip ? (
             <button type="button" className="btn sm" onClick={() => setChipOpen((x) => !x)} aria-expanded={chipOpen}>
-              {chipOpen ? "칩 직접 대입 닫기" : "+ 다른 칩 대입 (3,836종 DB)"}
+              {chipOpen ? "칩 변경 닫기" : "칩 변경"}
             </button>
           ) : null}
           {kreamSearchUrl ? (
@@ -114,8 +114,8 @@ export default function Parts({
               type="search"
               value={chipQ}
               onChange={(e) => setChipQ(e.target.value)}
-              placeholder={chipPart === "cpu" ? "칩 이름 검색 (예: M5 Pro, Ultra 7 258V, Ryzen 9)" : "GPU 검색 (예: RTX 2000 Ada, Arc 140V, MX150)"}
-              aria-label="D1 벤치마크 DB 칩 검색"
+              placeholder={chipPart === "cpu" ? "다른 프로세서 이름 검색" : "다른 그래픽 이름 검색"}
+              aria-label="칩 검색"
               autoFocus
             />
           </div>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   combinedAdvantage,
   compareMetrics,
@@ -14,7 +14,7 @@ import {
   type Resolved,
   type Selection,
 } from "@/lib/derive";
-import { applyKreamPreselect, buildKreamSearchUrl, kreamBreadcrumbCategory, parseKreamQuery, recommendedRivals } from "@/lib/kream";
+import { applyKreamPreselect, buildKreamSearchUrl, kreamBreadcrumbCategory, parseKreamQuery } from "@/lib/kream";
 import { addSources, classifySourceKind, mergeBenchmarks } from "@/lib/normalize";
 import type { Benchmark, CpuOption, DeviceSpec, GpuOption, Source, SourceKind } from "@/lib/types";
 import Graph3D from "./Graph3D";
@@ -24,6 +24,8 @@ import { CATEGORY_LABEL, host, SearchBox, Seg, Term } from "./ui";
 export type DisplayMode = "kream" | "sheet";
 
 export const COLORS = { a: "#1D1D1F", b: "#0071E3" } as const;
+const WIN_BLUE = "#0071E3";
+const LOSE_GRAY = "#8E8E93";
 
 const SOURCE_BADGE: Record<SourceKind, { label: string; cls: string }> = {
   official: { label: "공식 사양서", cls: "src-tag official" },
@@ -35,6 +37,12 @@ const SOURCE_BADGE: Record<SourceKind, { label: string; cls: string }> = {
 
 const REFURB_DISCLAIMER =
   "출고 사양 및 표준 벤치마크 기준이며, KREAM 중고·리퍼비시(95점·S/A등급) 기기는 개체별 배터리 효율에 따라 실사용 시간이 다를 수 있습니다.";
+
+interface FocusReq {
+  mode: GraphMode;
+  metricId: string;
+  seq: number;
+}
 
 function yearSpan(spec: DeviceSpec): string {
   const ys = spec.variants.map((v) => v.year).filter((y): y is number => !!y);
@@ -147,7 +155,6 @@ function BenchRefreshBtn({
   );
 }
 
-/** D1 3,836종 DB에서 선택한 칩을 현재 세대 옵션에 즉시 주입하고 선택한다 */
 function injectChipIntoSpec(
   spec: DeviceSpec,
   variantId: string,
@@ -181,24 +188,59 @@ function Num({ m }: { m: Metric }) {
 
 // ── 3D 그래프 패널 ──
 
-export function GraphPanel({ entries }: { entries: Array<{ key: "a" | "b"; label: string; metrics: Metric[] }> }) {
+export function GraphPanel({
+  entries,
+  focusReq,
+}: {
+  entries: Array<{ key: "a" | "b"; label: string; metrics: Metric[] }>;
+  focusReq?: FocusReq | null;
+}) {
   const [mode, setMode] = useState<GraphMode>("perf");
+
+  useEffect(() => {
+    if (focusReq) setMode(focusReq.mode);
+  }, [focusReq]);
+
   const { mode: eff, axes, perfAvailable } = pickAxes(mode, entries.map((e) => e.metrics));
   if (axes.length === 0) return <p className="meta">그래프로 나타낼 수 있는 공통 수치가 없습니다.</p>;
+
+  const adv = entries.length === 2 ? combinedAdvantage(entries[0].metrics, entries[1].metrics, axes) : null;
+  const leader = adv && adv.winner !== "tie" ? entries.find((e) => e.key === adv.winner)! : null;
+
+  // 단독 뷰: #0071E3, 1:1 비교 뷰: 우위 #0071E3 · 열세 #8E8E93 (동률 시 a=#1D1D1F, b=#0071E3)
+  const colorFor = (k: "a" | "b") => {
+    if (entries.length === 1) return WIN_BLUE;
+    if (!adv || adv.winner === "tie") return COLORS[k];
+    return adv.winner === k ? WIN_BLUE : LOSE_GRAY;
+  };
+
   const points = entries.map((e) => ({
     key: e.key,
     label: e.label,
-    color: COLORS[e.key],
+    color: colorFor(e.key),
     coords: coordsOf(e.metrics, axes),
     values: axes.map((ax) => e.metrics.find((m) => m.id === ax.id)?.value ?? null),
   }));
-  const adv = entries.length === 2 ? combinedAdvantage(entries[0].metrics, entries[1].metrics, axes) : null;
-  const leader = adv && adv.winner !== "tie" ? entries.find((e) => e.key === adv.winner)! : null;
+
+  const vectorDir =
+    entries.length === 2 && adv
+      ? {
+          fromKey: adv.winner === "a" ? "b" : "a",
+          toKey: adv.winner === "a" ? "a" : "b",
+          badge: adv.winner === "tie" ? `${axes.length}축 합산 동률` : `${axes.length}축 합산 +${adv.pct}%`,
+        }
+      : undefined;
+
+  const focusIdx = focusReq ? axes.findIndex((ax) => ax.id === focusReq.metricId) : -1;
+  const externalFocus = focusReq && focusIdx >= 0 ? { axisIndex: focusIdx, seq: focusReq.seq } : null;
+
   return (
     <Graph3D
       axes={axes}
       points={points}
       vector={entries.length === 2}
+      vectorDir={vectorDir}
+      externalFocus={externalFocus}
       hud={
         <>
           <Seg
@@ -225,6 +267,7 @@ export function GraphPanel({ entries }: { entries: Array<{ key: "a" | "b"; label
 
 interface BarSet {
   id: string;
+  metricId: string;
   label: string;
   hint?: string;
   basis: string;
@@ -236,9 +279,10 @@ function benchSets(r: Resolved): BarSet[] {
   const add = (parts: Array<{ id: string; name: string; benchmarks: Benchmark[] }>, selId: string | undefined, prefix: string) => {
     for (const p of parts)
       for (const b of p.benchmarks) {
-        const id = `${prefix}:${b.key === "other" ? b.name.toLowerCase() : b.key}`;
+        const metricId = b.key === "other" ? `other:${b.name.toLowerCase()}` : b.key;
+        const id = `${prefix}:${metricId}`;
         const m = metricLabel(b);
-        const s = sets.get(id) ?? { id, label: m.label, hint: m.hint, basis: b.name, rows: [] };
+        const s = sets.get(id) ?? { id, metricId, label: m.label, hint: m.hint, basis: b.name, rows: [] };
         s.rows.push({ id: p.id, name: p.name, value: b.value, url: b.url, selected: p.id === selId });
         sets.set(id, s);
       }
@@ -255,13 +299,14 @@ function metricLabel(b: Benchmark): { label: string; hint?: string } {
   return { label: b.name };
 }
 
-function Bars({ r }: { r: Resolved }) {
+function Bars({ r, onFocusMetric }: { r: Resolved; onFocusMetric?: (metricId: string, group: GraphMode) => void }) {
   const sets = benchSets(r);
   if (sets.length === 0) return <p className="meta">확인된 벤치마크 점수가 없습니다. 위 버튼으로 선택 부품 점수를 보강할 수 있습니다.</p>;
   return (
     <div className="bars">
       {sets.map((s) => {
         const max = Math.max(...s.rows.map((x) => x.value));
+        const is3dAxis = s.metricId === "gb6Single" || s.metricId === "gb6Multi" || s.metricId === "gb6Gpu";
         return (
           <div className="bar-group" key={s.id}>
             <h3>
@@ -269,14 +314,26 @@ function Bars({ r }: { r: Resolved }) {
               <span className="meta">{s.basis}</span>
             </h3>
             {s.rows.map((row) => (
-              <div className={`bar-row${row.selected ? " sel" : ""}`} key={row.id}>
+              <div
+                className={`bar-row${row.selected ? " sel" : ""}${is3dAxis && onFocusMetric ? " clickable" : ""}`}
+                key={row.id}
+                onClick={is3dAxis && onFocusMetric ? () => onFocusMetric(s.metricId, "perf") : undefined}
+                title={is3dAxis ? "클릭하면 3D 그래프에서 이 축을 강조합니다" : undefined}
+              >
                 <span className="name" title={row.name}>
                   {row.name}
                 </span>
                 <span className="track">
                   <span className="fill" style={{ display: "block", transform: `scaleX(${row.value / max})` }} />
                 </span>
-                <a className="val num" href={row.url} target="_blank" rel="noopener noreferrer" title={`출처: ${host(row.url)}`}>
+                <a
+                  className="val num"
+                  href={row.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={`출처: ${host(row.url)}`}
+                  onClick={(e) => e.stopPropagation()}
+                >
                   {row.value.toLocaleString("ko-KR")}
                 </a>
               </div>
@@ -359,13 +416,23 @@ export function SingleView({
   onPatchSpec: (next: DeviceSpec) => void;
 }) {
   const [adding, setAdding] = useState(false);
+  const [focusReq, setFocusReq] = useState<FocusReq | null>(null);
+  const graphSecRef = useRef<HTMLElement>(null);
+
   const parsed = parseKreamQuery(spec.query);
   const effSel = applyKreamPreselect(spec, parsed, sel);
   const r = resolve(spec, effSel);
   const metrics = metricsOf(spec, r);
   const kreamUrl = buildKreamSearchUrl(spec, r);
-  const rivals = recommendedRivals(spec);
   const kreamCat = kreamBreadcrumbCategory(spec);
+
+  const perfAxisIds = new Set(pickAxes("perf", [metrics]).axes.map((a) => a.id));
+  const physAxisIds = new Set(pickAxes("phys", [metrics]).axes.map((a) => a.id));
+
+  const focusMetric = (metricId: string, group: GraphMode) => {
+    setFocusReq((prev) => ({ mode: group, metricId, seq: (prev?.seq ?? 0) + 1 }));
+    graphSecRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
 
   const handleInjectChip = (part: "cpu" | "gpu", option: CpuOption | GpuOption, source?: Source) => {
     onPatchSpec(injectChipIntoSpec(spec, r.variant.id, part, option, source));
@@ -420,7 +487,7 @@ export function SingleView({
 
           <div className="actions">
             <button className="btn solid" onClick={() => setAdding((x) => !x)} aria-expanded={adding}>
-              + 다른 기기와 1:1 비교
+              + 비교 기기 검색
             </button>
             <button className="btn" onClick={onRefresh}>
               사양 다시 검색
@@ -428,7 +495,7 @@ export function SingleView({
           </div>
           {adding ? (
             <div className="add-form">
-              <SearchBox onSubmit={onAdd} cta="비교" autoFocus label="비교할 기기" placeholder="비교할 기기 또는 KREAM 상품명" />
+              <SearchBox onSubmit={onAdd} cta="비교" autoFocus label="비교할 기기" placeholder="비교할 기기 또는 KREAM 상품명 입력" />
             </div>
           ) : null}
 
@@ -442,7 +509,7 @@ export function SingleView({
             <span className="on" aria-current="page">
               상세 스펙 · 체급 (DELTA.)
             </span>
-            {rivals.length > 0 ? <a href="#kream-rivals">1:1 비교 추천</a> : null}
+            <a href="#kream-compare-slot">1:1 비교</a>
           </nav>
         </header>
       ) : (
@@ -455,7 +522,7 @@ export function SingleView({
           <h1>{spec.name}</h1>
           <div className="actions">
             <button className="btn solid" onClick={() => setAdding((x) => !x)} aria-expanded={adding}>
-              + 비교 기기 추가
+              + 비교 기기 검색
             </button>
             <button className="btn" onClick={onRefresh}>
               다시 검색
@@ -463,7 +530,7 @@ export function SingleView({
           </div>
           {adding ? (
             <div className="add-form">
-              <SearchBox onSubmit={onAdd} cta="비교" autoFocus label="비교할 기기" placeholder="비교할 기기 이름" />
+              <SearchBox onSubmit={onAdd} cta="비교" autoFocus label="비교할 기기" placeholder="비교할 기기 이름 입력" />
             </div>
           ) : null}
         </header>
@@ -484,24 +551,49 @@ export function SingleView({
         <section className="section">
           <h2>핵심 수치</h2>
           <div className="keynums">
-            {metrics.slice(0, 6).map((m) => (
-              <div className="keynum" key={m.id}>
-                <div className="v">
-                  <Num m={m} />
+            {metrics.slice(0, 6).map((m) => {
+              const targetMode: GraphMode | null =
+                m.group === "perf" && perfAxisIds.has(m.id)
+                  ? "perf"
+                  : m.group === "phys" && physAxisIds.has(m.id)
+                    ? "phys"
+                    : null;
+              return (
+                <div
+                  className={`keynum${targetMode ? " clickable" : ""}`}
+                  key={m.id}
+                  onClick={targetMode ? () => focusMetric(m.id, targetMode) : undefined}
+                  role={targetMode ? "button" : undefined}
+                  tabIndex={targetMode ? 0 : undefined}
+                  onKeyDown={
+                    targetMode
+                      ? (e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            focusMetric(m.id, targetMode);
+                          }
+                        }
+                      : undefined
+                  }
+                  title={targetMode ? "클릭하면 3D 그래프에서 이 축으로 회전합니다" : undefined}
+                >
+                  <div className="v">
+                    <Num m={m} />
+                  </div>
+                  <div className="l">
+                    <Term tip={m.hint}>{m.label}</Term>
+                    {m.part ? ` · ${m.part}` : ""}
+                  </div>
                 </div>
-                <div className="l">
-                  <Term tip={m.hint}>{m.label}</Term>
-                  {m.part ? ` · ${m.part}` : ""}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       ) : null}
 
-      <section className="section">
+      <section className="section" ref={graphSecRef}>
         <h2>체급 그래프</h2>
-        <GraphPanel entries={[{ key: "a", label: spec.name, metrics }]} />
+        <GraphPanel entries={[{ key: "a", label: spec.name, metrics }]} focusReq={focusReq} />
       </section>
 
       {r.variant.cpus.length + r.variant.gpus.length > 0 ? (
@@ -510,7 +602,7 @@ export function SingleView({
             <span>벤치마크</span>
             <BenchRefreshBtn spec={spec} r={r} onPatch={onPatchSpec} />
           </div>
-          <Bars r={r} />
+          <Bars r={r} onFocusMetric={focusMetric} />
         </section>
       ) : null}
 
@@ -519,23 +611,15 @@ export function SingleView({
         <SpecTable r={r} />
       </section>
 
-      {rivals.length > 0 ? (
-        <section className="section" id="kream-rivals">
-          <h2>1:1 비교 추천</h2>
-          <p className="meta" style={{ marginTop: -8, marginBottom: 14 }}>
-            전작 리퍼비시·동급 인기 기기를 누르면 현재 페이지에서 바로 대칭 1:1 수치 비교로 전환됩니다.
-          </p>
-          <div className="rival-chips">
-            {rivals.map((rv) => (
-              <button key={rv.query} type="button" className="rival-chip" onClick={() => onAdd(rv.query)}>
-                {rv.grade ? <span className="grade-badge sm">{rv.grade}</span> : null}
-                <span>{rv.label}</span>
-                <span className="meta">비교 →</span>
-              </button>
-            ))}
-          </div>
-        </section>
-      ) : null}
+      <section className="section" id="kream-compare-slot">
+        <h2>+ 비교 기기 검색</h2>
+        <p className="meta" style={{ marginTop: -8, marginBottom: 14 }}>
+          다른 기기명이나 KREAM 상품명을 입력하면 현재 기기와 즉시 1:1 체급 비교로 전환됩니다.
+        </p>
+        <div className="add-form" style={{ marginTop: 0 }}>
+          <SearchBox onSubmit={onAdd} cta="1:1 비교" label="하단 비교 기기 검색" placeholder="비교할 기기명 또는 KREAM 상품명 입력" />
+        </div>
+      </section>
 
       <section className="section">
         <h2>출처</h2>
@@ -550,13 +634,25 @@ export function SingleView({
 
 const LOWER_WORD: Record<string, string> = { weightG: "더 가벼움", thicknessMm: "더 얇음" };
 
-function CompareSheet({ a, b }: { a: Metric[]; b: Metric[] }) {
+function CompareSheet({
+  a,
+  b,
+  onFocusMetric,
+}: {
+  a: Metric[];
+  b: Metric[];
+  onFocusMetric?: (metricId: string, group: GraphMode) => void;
+}) {
   const rows = compareMetrics(a, b);
   if (rows.length === 0) return null;
+  const perfIds = new Set(pickAxes("perf", [a, b]).axes.map((x) => x.id));
+  const physIds = new Set(pickAxes("phys", [a, b]).axes.map((x) => x.id));
   return (
     <div>
       {rows.map((row) => {
         const max = Math.max(row.a?.value ?? 0, row.b?.value ?? 0);
+        const targetMode: GraphMode | null =
+          row.group === "perf" && perfIds.has(row.id) ? "perf" : row.group === "phys" && physIds.has(row.id) ? "phys" : null;
         const cell = (side: "a" | "b") => {
           const m = row[side];
           if (!m) return <div className="v na">정보 없음</div>;
@@ -575,7 +671,12 @@ function CompareSheet({ a, b }: { a: Metric[]; b: Metric[] }) {
           );
         };
         return (
-          <div className="sheet-row" key={row.id}>
+          <div
+            className={`sheet-row${targetMode && onFocusMetric ? " clickable" : ""}`}
+            key={row.id}
+            onClick={targetMode && onFocusMetric ? () => onFocusMetric(row.id, targetMode) : undefined}
+            title={targetMode ? "클릭하면 3D 그래프에서 이 축을 강조합니다" : undefined}
+          >
             <div className="lab">
               <Term tip={row.hint}>{row.label}</Term>
               {row.basis && row.basis !== row.label ? <span>{row.basis}</span> : null}
@@ -644,6 +745,9 @@ export function CompareView({
   onPatchSpec: (side: "a" | "b", next: DeviceSpec) => void;
 }) {
   const [editing, setEditing] = useState<"a" | "b" | null>(null);
+  const [focusReq, setFocusReq] = useState<FocusReq | null>(null);
+  const graphSecRef = useRef<HTMLElement>(null);
+
   const pa = parseKreamQuery(specs.a.query);
   const pb = parseKreamQuery(specs.b.query);
   const effA = applyKreamPreselect(specs.a, pa, sel.a);
@@ -652,6 +756,14 @@ export function CompareView({
   const rb = resolve(specs.b, effB);
   const ma = metricsOf(specs.a, ra);
   const mb = metricsOf(specs.b, rb);
+  const headAxes = pickAxes("perf", [ma, mb]).axes;
+  const headAdv = headAxes.length > 0 ? combinedAdvantage(ma, mb, headAxes) : null;
+  const headColor = (s: "a" | "b") => (!headAdv || headAdv.winner === "tie" ? COLORS[s] : headAdv.winner === s ? WIN_BLUE : LOSE_GRAY);
+
+  const focusMetric = (metricId: string, group: GraphMode) => {
+    setFocusReq((prev) => ({ mode: group, metricId, seq: (prev?.seq ?? 0) + 1 }));
+    graphSecRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+  };
 
   return (
     <main className="fade-in">
@@ -661,7 +773,7 @@ export function CompareView({
             const p = s === "a" ? pa : pb;
             return (
               <div className="nm" key={s}>
-                <i style={{ background: COLORS[s] }} aria-hidden />
+                <i style={{ background: headColor(s) }} aria-hidden />
                 <span>{specs[s].name}</span>
                 {p.grade ? <span className="grade-badge sm">{p.grade}</span> : null}
               </div>
@@ -730,19 +842,20 @@ export function CompareView({
           })}
         </section>
 
-        <section className="section">
+        <section className="section" ref={graphSecRef}>
           <h2>체급 그래프</h2>
           <GraphPanel
             entries={[
               { key: "a", label: pa.grade ? `${specs.a.name} (${pa.grade.split(" ")[0]})` : specs.a.name, metrics: ma },
               { key: "b", label: pb.grade ? `${specs.b.name} (${pb.grade.split(" ")[0]})` : specs.b.name, metrics: mb },
             ]}
+            focusReq={focusReq}
           />
         </section>
 
         <section className="section">
           <h2>수치 비교</h2>
-          <CompareSheet a={ma} b={mb} />
+          <CompareSheet a={ma} b={mb} onFocusMetric={focusMetric} />
         </section>
 
         <section className="section">
