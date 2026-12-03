@@ -1,0 +1,393 @@
+// Gemini 가 웹 문서에서 뽑은 JSON 을 검증해 DeviceSpec 으로 만든다.
+// 핵심 규칙: 벤치마크 수치는 실제로 받아온 웹 문서 본문에 그 숫자가 적혀 있을 때만 남긴다(지어낸 점수 0%).
+
+import type {
+  Benchmark,
+  BenchKey,
+  BatteryOption,
+  CapacityOption,
+  Category,
+  CpuOption,
+  DeviceSpec,
+  DisplayOption,
+  GpuOption,
+  PhysKey,
+  PhysMap,
+  Source,
+  SpecGroup,
+  Variant,
+} from "./types";
+
+export interface Doc {
+  url: string;
+  title: string;
+  text: string;
+}
+
+const CATEGORIES: Category[] = ["laptop", "desktop", "phone", "tablet", "camera", "audio", "wearable", "console", "other"];
+
+export const PHYS_RANGES: Record<PhysKey, [number, number]> = {
+  weightG: [1, 100000],
+  thicknessMm: [1, 1000],
+  batteryWh: [1, 400],
+  batteryMah: [20, 60000],
+  displayInch: [0.5, 100],
+  brightnessNits: [50, 10000],
+  refreshHz: [24, 1000],
+  sensorMp: [1, 500],
+  burstFps: [0.5, 1000],
+  videoK: [1, 16],
+  driverMm: [1, 150],
+  batteryHours: [1, 1000],
+  ramGb: [0.25, 4096],
+  storageGb: [1, 200000],
+};
+
+type Raw = Record<string, unknown>;
+
+const isObj = (v: unknown): v is Raw => typeof v === "object" && v !== null && !Array.isArray(v);
+const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+const str = (v: unknown, max = 200): string | undefined => {
+  if (typeof v === "number") return String(v);
+  if (typeof v !== "string") return undefined;
+  const s = v.replace(/\s+/g, " ").trim();
+  return s ? s.slice(0, max) : undefined;
+};
+export const num = (v: unknown, range?: [number, number]): number | undefined => {
+  const n = typeof v === "number" ? v : typeof v === "string" ? Number(v.replace(/,/g, "").replace(/[^\d.\-]/g, "")) : NaN;
+  if (!Number.isFinite(n) || n <= 0) return undefined;
+  if (range && (n < range[0] || n > range[1])) return undefined;
+  return Math.round(n * 100) / 100;
+};
+
+export function slug(s: string): string {
+  return (
+    s
+      .toLowerCase()
+      .normalize("NFKD")
+      .replace(/[^\p{L}\p{N}]+/gu, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48) || "x"
+  );
+}
+
+/** 칩 이름 비교용 키 — 상표·공백·기호를 지운다 (예: "Intel® Core™ i5-8250U" → "i58250u") */
+export function chipKey(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/\(r\)|\(tm\)|®|™/g, "")
+    .replace(/\b(intel|amd|nvidia|apple|qualcomm|mediatek|samsung|google|geforce|core|processor|cpu|gpu|graphics|laptop|mobile)\b/g, " ")
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+/** 문서 본문에 등장하는 숫자 집합 (천 단위 콤마 · 공백 구분 모두 허용) */
+const numberCache = new WeakMap<Doc, Set<number>>();
+export function docNumbers(doc: Doc): Set<number> {
+  let set = numberCache.get(doc);
+  if (set) return set;
+  set = new Set<number>();
+  for (const m of doc.text.matchAll(/\d{1,3}(?:[,   ]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?/g)) {
+    const n = Number(m[0].replace(/[,   ]/g, ""));
+    if (Number.isFinite(n)) set.add(n);
+  }
+  numberCache.set(doc, set);
+  return set;
+}
+
+const tokensOf = (chip: string): string[] =>
+  chip
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((t) => t.length >= 2 && /\d/.test(t));
+
+/** 숫자가 문서에 적힌 위치들 (콤마·공백 천 단위 표기 포함) */
+function numberPositions(text: string, value: number): number[] {
+  const out: number[] = [];
+  for (const m of text.matchAll(/\d{1,3}(?:[,\u202f\u00a0 ]\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?/g)) {
+    if (Number(m[0].replace(/[,\u202f\u00a0 ]/g, "")) === value) out.push(m.index ?? 0);
+  }
+  return out;
+}
+
+/**
+ * Geekbench 6 로 표시된 점수가 실제로 GB6 점수인지 — 숫자 바로 앞(최대 600자)에서 가장 가까운 "Geekbench N" 표기가 6 이어야 한다.
+ * Geekbench 브라우저 v6 결과 페이지는 그 자체로 GB6 이다.
+ */
+export function isGb6Context(doc: Doc, value: number): boolean {
+  if (/browser\.geekbench\.com\/(v6\/|processors|macs|ios|android|opencl|vulkan|metal|search)/.test(doc.url) && !/\/v[45]\//.test(doc.url)) return true;
+  for (const pos of numberPositions(doc.text, value)) {
+    const before = doc.text.slice(Math.max(0, pos - 600), pos);
+    const ms = [...before.matchAll(/geekbench\s*v?(\d)|\bgb\s?(\d)\b/gi)];
+    const last = ms[ms.length - 1];
+    if (last && (last[1] ?? last[2]) === "6") return true;
+  }
+  return false;
+}
+
+/** 벤치마크 수치가 실제 문서에 적혀 있는지 확인하고, 확인된 문서 URL 을 돌려준다 */
+export function verifyBenchmark(value: number, chip: string, claimedUrl: string | undefined, docs: Doc[], gb6 = false): string | undefined {
+  // 가장 구체적인 모델 토큰 (예: "Intel Core i7-8550U" → "8550u", "GeForce MX150" → "mx150")
+  const key = tokensOf(chip).sort((a, b) => b.length - a.length)[0];
+  // 숫자가 있고(GB6 표기면 GB6 문맥이고) 그 문서가 이 칩의 모델 번호를 언급해야 한다 — 다른 칩 점수가 붙는 것을 막는다
+  const ok = (d: Doc) => {
+    if (!docNumbers(d).has(value) || (gb6 && !isGb6Context(d, value))) return false;
+    const low = `${d.title}\n${d.text}`.toLowerCase();
+    return !key || low.includes(key);
+  };
+  const claimed = claimedUrl ? docs.find((d) => d.url === claimedUrl) : undefined;
+  if (claimed && ok(claimed)) return claimed.url;
+  return docs.find(ok)?.url;
+}
+
+export function benchKeyOf(name: string, rawKey?: unknown): BenchKey {
+  if (rawKey === "gb6Single" || rawKey === "gb6Multi" || rawKey === "gb6Gpu") return rawKey;
+  const n = name.toLowerCase();
+  if (!/geekbench\s*6|gb6/.test(n)) return "other";
+  if (/single/.test(n)) return "gb6Single";
+  if (/multi/.test(n)) return "gb6Multi";
+  if (/opencl|vulkan|metal|compute|gpu/.test(n)) return "gb6Gpu";
+  return "other";
+}
+
+const BENCH_NAME: Record<Exclude<BenchKey, "other">, string> = {
+  gb6Single: "Geekbench 6 싱글코어",
+  gb6Multi: "Geekbench 6 멀티코어",
+  gb6Gpu: "Geekbench 6 GPU",
+};
+
+export interface RawBench {
+  chip?: unknown;
+  key?: unknown;
+  name?: unknown;
+  api?: unknown;
+  value?: unknown;
+  url?: unknown;
+}
+
+/** 칩별 검증된 벤치마크 목록 (chipKey → Benchmark[]) */
+export function collectBenchmarks(raw: unknown[], docs: Doc[]): Map<string, Benchmark[]> {
+  const out = new Map<string, Benchmark[]>();
+  for (const r of raw) {
+    if (!isObj(r)) continue;
+    const b = r as RawBench;
+    const chip = str(b.chip);
+    const name0 = str(b.name, 80);
+    const value = num(b.value, [1, 10_000_000]);
+    if (!chip || !name0 || !value) continue;
+    const key = benchKeyOf(name0, b.key);
+    const url = verifyBenchmark(value, chip, str(b.url, 500), docs, key !== "other");
+    if (!url) continue;
+    const api = key === "gb6Gpu" ? str(b.api, 20) : undefined;
+    const name = key === "other" ? name0 : api ? `${BENCH_NAME[key]} (${api})` : BENCH_NAME[key];
+    const k = chipKey(chip);
+    const list = out.get(k) ?? [];
+    // 같은 기준이 여럿이면 처음 확인된 값 하나만 둔다
+    if (!list.some((x) => x.key === key && (key !== "other" || x.name.toLowerCase() === name.toLowerCase()))) {
+      list.push({ key, name, value, url });
+    }
+    out.set(k, list);
+  }
+  return out;
+}
+
+function uniqueIds<T extends { id: string }>(items: T[]): T[] {
+  const seen = new Map<string, number>();
+  return items.map((it) => {
+    const c = seen.get(it.id) ?? 0;
+    seen.set(it.id, c + 1);
+    return c ? { ...it, id: `${it.id}-${c + 1}` } : it;
+  });
+}
+
+function dedupeBy<T>(items: T[], key: (t: T) => string): T[] {
+  const seen = new Set<string>();
+  return items.filter((t) => {
+    const k = key(t);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+}
+
+function physical(v: unknown): PhysMap {
+  const out: PhysMap = {};
+  if (!isObj(v)) return out;
+  for (const k of Object.keys(PHYS_RANGES) as PhysKey[]) {
+    const n = num(v[k], PHYS_RANGES[k]);
+    if (n !== undefined) out[k] = n;
+  }
+  return out;
+}
+
+function specGroups(v: unknown): SpecGroup[] {
+  return arr(v)
+    .filter(isObj)
+    .map((g) => ({
+      title: str(g.title, 40) ?? "",
+      rows: arr(g.rows)
+        .filter(isObj)
+        .map((r) => ({ label: str(r.label, 40) ?? "", value: str(r.value, 300) ?? "" }))
+        .filter((r) => r.label && r.value),
+    }))
+    .filter((g) => g.title && g.rows.length > 0)
+    .slice(0, 12);
+}
+
+/** 부품 이름에 맞는 벤치 — 정확히 같거나, 앞에 3글자 이상의 영문 접두어만 더 붙은 경우(예: 브랜드명)만 같은 칩으로 본다.
+ *  "uhd620" ↔ "hd620" 처럼 한두 글자 차이는 다른 칩이다. */
+export function findBench<T>(name: string, benches: Map<string, T[]>): T[] {
+  const k = chipKey(name);
+  const exact = benches.get(k);
+  if (exact) return exact;
+  for (const [bk, list] of benches) {
+    const [long, short] = bk.length > k.length ? [bk, k] : [k, bk];
+    if (short.length >= 4 && /\d/.test(short) && long.endsWith(short) && /^[a-z]{3,}$/.test(long.slice(0, long.length - short.length))) return list;
+  }
+  return [];
+}
+
+function attach(name: string, benches: Map<string, Benchmark[]>): Benchmark[] {
+  return findBench(name, benches);
+}
+
+function variant(raw: Raw, i: number, benches: Map<string, Benchmark[]>): Variant | null {
+  const label = str(raw.label, 60);
+  if (!label) return null;
+  const cpus: CpuOption[] = dedupeBy(
+    arr(raw.cpus)
+      .filter(isObj)
+      .map((c) => ({ name: str(c.name, 80) ?? "", detail: str(c.detail, 120) }))
+      .filter((c) => c.name),
+    (c) => chipKey(c.name),
+  ).map((c) => ({ id: slug(c.name), ...c, benchmarks: attach(c.name, benches).filter((b) => b.key !== "gb6Gpu") }));
+  const gpus: GpuOption[] = dedupeBy(
+    arr(raw.gpus)
+      .filter(isObj)
+      .map((g) => ({
+        name: str(g.name, 80) ?? "",
+        kind: (g.kind === "discrete" ? "discrete" : "integrated") as GpuOption["kind"],
+        detail: str(g.detail, 120),
+      }))
+      .filter((g) => g.name),
+    (g) => chipKey(g.name),
+  ).map((g) => ({ id: slug(g.name), ...g, benchmarks: attach(g.name, benches).filter((b) => b.key !== "gb6Single" && b.key !== "gb6Multi") }));
+  const displays: DisplayOption[] = arr(raw.displays)
+    .filter(isObj)
+    .map((d) => ({
+      id: "",
+      label: str(d.label, 120) ?? "",
+      sizeInch: num(d.sizeInch, PHYS_RANGES.displayInch),
+      resolution: str(d.resolution, 40),
+      refreshHz: num(d.refreshHz, PHYS_RANGES.refreshHz),
+      brightnessNits: num(d.brightnessNits, PHYS_RANGES.brightnessNits),
+    }))
+    .filter((d) => d.label)
+    .map((d) => ({ ...d, id: slug(d.label) }));
+  const cap = (v: unknown, range: [number, number]): CapacityOption[] =>
+    dedupeBy(
+      arr(v)
+        .filter(isObj)
+        .map((c) => ({ id: "", label: str(c.label, 60) ?? "", gb: num(c.gb, range) }))
+        .filter((c) => c.label),
+      (c) => c.label.toLowerCase(),
+    ).map((c) => ({ ...c, id: slug(c.label) }));
+  const batteries: BatteryOption[] = arr(raw.batteries)
+    .filter(isObj)
+    .map((b) => ({ id: "", label: str(b.label, 80) ?? "", wh: num(b.wh, PHYS_RANGES.batteryWh), mah: num(b.mah, PHYS_RANGES.batteryMah) }))
+    .filter((b) => b.label)
+    .map((b) => ({ ...b, id: slug(b.label) }));
+  const year = num(raw.year, [1970, 2100]);
+  return {
+    id: slug(label) || `v${i + 1}`,
+    label,
+    year: year ? Math.round(year) : undefined,
+    cpus: uniqueIds(cpus),
+    gpus: uniqueIds(gpus),
+    displays: uniqueIds(displays),
+    rams: uniqueIds(cap(raw.rams, PHYS_RANGES.ramGb)),
+    storages: uniqueIds(cap(raw.storages, PHYS_RANGES.storageGb)),
+    batteries: uniqueIds(batteries),
+    physical: physical(raw.physical),
+    specGroups: specGroups(raw.specGroups),
+  };
+}
+
+/** 정리 결과에서 벤치마크가 비어 있는 CPU·GPU 이름 */
+export function missingBenchChips(spec: DeviceSpec): Array<{ name: string; part: "cpu" | "gpu" }> {
+  const out = new Map<string, { name: string; part: "cpu" | "gpu" }>();
+  for (const v of spec.variants) {
+    for (const c of v.cpus) {
+      const keys = new Set(c.benchmarks.map((b) => b.key));
+      if (!keys.has("gb6Single") || !keys.has("gb6Multi")) out.set(`cpu:${chipKey(c.name)}`, { name: c.name, part: "cpu" });
+    }
+    for (const g of v.gpus) {
+      if (!g.benchmarks.some((b) => b.key === "gb6Gpu")) out.set(`gpu:${chipKey(g.name)}`, { name: g.name, part: "gpu" });
+    }
+  }
+  return [...out.values()];
+}
+
+/** 보강 검색으로 얻은 벤치를 비어 있는 부품에 합친다 */
+export function mergeBenchmarks(spec: DeviceSpec, extra: Map<string, Benchmark[]>): DeviceSpec {
+  const merge = (name: string, cur: Benchmark[]): Benchmark[] => {
+    const add = findBench(name, extra);
+    const out = [...cur];
+    for (const b of add) {
+      if (!out.some((x) => x.key === b.key && (b.key !== "other" || x.name.toLowerCase() === b.name.toLowerCase()))) out.push(b);
+    }
+    return out;
+  };
+  return {
+    ...spec,
+    variants: spec.variants.map((v) => ({
+      ...v,
+      cpus: v.cpus.map((c) => ({ ...c, benchmarks: merge(c.name, c.benchmarks).filter((b) => b.key !== "gb6Gpu") })),
+      gpus: v.gpus.map((g) => ({ ...g, benchmarks: merge(g.name, g.benchmarks).filter((b) => b.key !== "gb6Single" && b.key !== "gb6Multi") })),
+    })),
+  };
+}
+
+export function sourcesFrom(docs: Doc[], used: Set<string>): Source[] {
+  return dedupeBy(
+    docs.filter((d) => used.has(d.url)),
+    (d) => d.url,
+  ).map((d) => ({ title: d.title || new URL(d.url).hostname, url: d.url }));
+}
+
+/** Gemini 1차 정리 JSON → DeviceSpec. 근거 부족·미존재 판정이면 null */
+export function buildSpec(raw: unknown, docs: Doc[], query: string): DeviceSpec | null {
+  if (!isObj(raw) || raw.found !== true) return null;
+  const docUrls = new Set(docs.map((d) => d.url));
+  const evidence = arr(raw.evidenceUrls)
+    .map((u) => str(u, 500))
+    .filter((u): u is string => !!u && docUrls.has(u));
+  if (evidence.length === 0) return null;
+  const name = str(raw.name, 100);
+  if (!name) return null;
+  const benches = collectBenchmarks(arr(raw.benchmarks), docs);
+  const variants = arr(raw.variants)
+    .filter(isObj)
+    .map((v, i) => variant(v, i, benches))
+    .filter((v): v is Variant => !!v)
+    .slice(0, 12);
+  if (variants.length === 0) return null;
+  const used = new Set(evidence);
+  for (const v of variants) for (const p of [...v.cpus, ...v.gpus]) for (const b of p.benchmarks) used.add(b.url);
+  const category = CATEGORIES.includes(raw.category as Category) ? (raw.category as Category) : "other";
+  return {
+    query,
+    name,
+    brand: str(raw.brand, 40) ?? "",
+    category,
+    variants: uniqueIds(variants),
+    sources: sourcesFrom(docs, used),
+    fetchedAt: Date.now(),
+  };
+}
+
+export function addSources(spec: DeviceSpec, docs: Doc[]): DeviceSpec {
+  const used = new Set(spec.sources.map((s) => s.url));
+  for (const v of spec.variants) for (const p of [...v.cpus, ...v.gpus]) for (const b of p.benchmarks) used.add(b.url);
+  const all = dedupeBy([...spec.sources.map((s) => ({ url: s.url, title: s.title, text: "" })), ...docs], (d) => d.url);
+  return { ...spec, sources: sourcesFrom(all, used) };
+}

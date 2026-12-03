@@ -1,242 +1,177 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Device } from "@/lib/schema";
-import type { SearchResult, Stage } from "@/lib/spec-search";
-import SearchBox from "./SearchBox";
-import SpecSheet, { type SideState } from "./SpecSheet";
+import { useCallback, useEffect, useState } from "react";
+import { parseView, viewToSearch, type Selection, type Side, type ViewState } from "@/lib/derive";
+import { NOT_FOUND_MESSAGE } from "@/lib/types";
+import Loading, { type LoadingSide } from "./Loading";
+import { SearchBox } from "./ui";
+import { useSpec, type SpecState } from "./useSpec";
+import { CompareView, SingleView } from "./Views";
 
-export interface Initial {
-  a: string;
-  b: string;
-  sa: string;
-  sb: string;
-}
+const EXAMPLES = ["ThinkPad T480", "씽크패드 P16v", "맥미니 M5", "소니 a7C II", "갤럭시 S25 울트라"];
 
-export type FetchState =
-  | { phase: "loading"; stage: Stage | null; startedAt: number }
-  | { phase: "found"; device: Device; cached: boolean; stale?: boolean }
-  | { phase: "not_found"; message: string }
-  | { phase: "error"; message: string; suggestions?: string[] };
+const emptySel = (): Record<Side, Selection> => ({ a: {}, b: {} });
 
-const EXAMPLES = [
-  { cat: "노트북", q: "맥북프로 m2" },
-  { cat: "데스크톱", q: "맥미니 m5" },
-  { cat: "스마트폰", q: "갤럭시 S25" },
-  { cat: "카메라", q: "소니 a7c2" },
-  { cat: "그래픽카드", q: "RTX 5080" },
-];
+export default function DeltaApp({ initial }: { initial: ViewState }) {
+  const [view, setView] = useState<ViewState>(initial);
+  const [nonce, setNonce] = useState<Record<Side, number>>({ a: 0, b: 0 });
+  const sa = useSpec(view.a, nonce.a);
+  const sb = useSpec(view.b, nonce.b);
 
-export const STAGES: Stage[] = ["identify", "collect", "compose", "verify"];
-
-/**
- * NDJSON 스트림으로 실제 진행 단계를 받아온다.
- * 대기 상태는 effect 를 기다리지 않고 렌더 중에 요청 키로 파생한다 → Enter·클릭과 같은 커밋(1프레임)에서 이전 화면이 대기 화면으로 바뀐다.
- */
-function useDevice(query: string, nonce: number, refresh: boolean): FetchState | null {
-  const key = query ? `${query}\u0000${nonce}\u0000${refresh}` : "";
-  const [state, setState] = useState<{ key: string; s: FetchState } | null>(null);
-  // 요청 키마다 경과 타이머 기준 시각 (Date.now 는 키가 바뀔 때만 다시 읽는다)
-  // eslint-disable-next-line react-hooks/purity
-  const startedAt = useMemo(() => Date.now(), [key]);
-  useEffect(() => {
-    if (!key) return;
-    const ac = new AbortController();
-    const put = (s: FetchState) => setState({ key, s });
-    (async () => {
-      try {
-        const res = await fetch(`/api/v1/spec?stream=1&q=${encodeURIComponent(query)}${refresh ? "&refresh=1" : ""}`, { signal: ac.signal });
-        if (!res.body) throw new Error("no body");
-        const reader = res.body.getReader();
-        const dec = new TextDecoder();
-        let buf = "";
-        let result: SearchResult | null = null;
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          buf += dec.decode(value, { stream: true });
-          let nl: number;
-          while ((nl = buf.indexOf("\n")) >= 0) {
-            const lineStr = buf.slice(0, nl).trim();
-            buf = buf.slice(nl + 1);
-            if (!lineStr) continue;
-            const msg = JSON.parse(lineStr) as { type: "stage"; stage: Stage } | { type: "result"; result: SearchResult };
-            if (msg.type === "stage") put({ phase: "loading", stage: msg.stage, startedAt });
-            else result = msg.result;
-          }
-        }
-        if (!result) throw new Error("no result");
-        if (result.status === "found") put({ phase: "found", device: result.device, cached: result.cached, stale: result.stale });
-        else if (result.status === "not_found") put({ phase: "not_found", message: result.message });
-        else put({ phase: "error", message: result.message, suggestions: result.suggestions });
-      } catch (e) {
-        if (ac.signal.aborted) return;
-        void e;
-        put({ phase: "error", message: "네트워크 연결이 불안정합니다. 다시 시도해 주세요." });
-      }
-    })();
-    return () => ac.abort();
-    // query · refresh 는 key 에 포함된다
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key]);
-  if (!key) return null;
-  if (!state || state.key !== key) return { phase: "loading", stage: null, startedAt };
-  return state.s;
-}
-
-interface Slot {
-  query: string;
-  sel: string;
-  nonce: number;
-  refresh: boolean;
-}
-
-const slot = (query: string, sel = ""): Slot | null => (query ? { query, sel, nonce: 0, refresh: false } : null);
-
-function buildUrl(embed: boolean, a: Slot | null, b: Slot | null): string {
-  const base = embed ? "/embed" : "/";
-  const p = new URLSearchParams();
-  if (a && b) {
-    p.set("a", a.query);
-    p.set("b", b.query);
-    if (a.sel) p.set("sa", a.sel);
-    if (b.sel) p.set("sb", b.sel);
-  } else if (a) {
-    p.set("q", a.query);
-    if (a.sel) p.set("sa", a.sel);
-  }
-  const s = p.toString();
-  return s ? `${base}?${s}` : base;
-}
-
-export default function DeltaApp({ embed, initial }: { embed: boolean; initial: Initial }) {
-  const [a, setA] = useState<Slot | null>(() => slot(initial.a, initial.sa));
-  const [b, setB] = useState<Slot | null>(() => (initial.a ? slot(initial.b, initial.sb) : null));
-  const fa = useDevice(a?.query ?? "", a?.nonce ?? 0, a?.refresh ?? false);
-  const fb = useDevice(b?.query ?? "", b?.nonce ?? 0, b?.refresh ?? false);
-  const pushNext = useRef(false);
-
-  // URL 동기화 (기기 변경은 push, 사양 변경은 replace)
-  useEffect(() => {
-    const url = buildUrl(embed, a, b);
-    if (url === window.location.pathname + window.location.search) return;
-    if (pushNext.current) window.history.pushState(null, "", url);
+  const commit = useCallback((next: ViewState, push: boolean) => {
+    setView(next);
+    const url = `${window.location.pathname}${viewToSearch(next)}`;
+    if (push) window.history.pushState(null, "", url);
     else window.history.replaceState(null, "", url);
-    pushNext.current = false;
-  }, [a, b, embed]);
+  }, []);
 
   useEffect(() => {
-    const onPop = () => {
-      const p = new URLSearchParams(window.location.search);
-      const qa = p.get("q") || p.get("a") || "";
-      setA(slot(qa, p.get("sa") ?? ""));
-      setB(qa ? slot(p.get("b") ?? "", p.get("sb") ?? "") : null);
-    };
+    const onPop = () => setView(parseView(new URLSearchParams(window.location.search)));
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
-  const go = useCallback((q: string) => {
-    pushNext.current = true;
-    setA(slot(q));
-    setB(null);
-    window.scrollTo({ top: 0 });
-  }, []);
-
-  const loadings = [fa, fb].filter((f): f is Extract<FetchState, { phase: "loading" }> => f?.phase === "loading");
-  // 진행 바: 가장 늦은 쪽 단계 기준 (단계 수신 전에도 즉시 표시)
-  const progress = loadings.length ? Math.min(...loadings.map((f) => (f.stage ? STAGES.indexOf(f.stage) + 1 : 0.4))) / (STAGES.length + 0.6) : 0;
-
-  const sides: SideState[] = [];
-  if (a) sides.push({ query: a.query, sel: a.sel, fetch: fa ?? { phase: "loading", stage: null, startedAt: 0 } });
-  if (b) sides.push({ query: b.query, sel: b.sel, fetch: fb ?? { phase: "loading", stage: null, startedAt: 0 } });
-
-  const setSel = (i: number, sel: string) => (i === 0 ? setA((s) => (s ? { ...s, sel } : s)) : setB((s) => (s ? { ...s, sel } : s)));
-  const retry = (i: number, refresh: boolean) =>
-    (i === 0 ? setA : setB)((s) => (s ? { ...s, nonce: s.nonce + 1, refresh } : s));
-
-  return (
-    <>
-      {loadings.length > 0 && (
-        <div className="loadbar" role="progressbar" aria-label="검색 진행" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress * 100)}>
-          <span className="loadbar-fill" style={{ transform: `scaleX(${Math.max(0.08, progress)})` }} />
-        </div>
-      )}
-      {!embed && a && <GlobalNav onSearch={go} names={sides.map((s) => (s.fetch.phase === "found" ? s.fetch.device.name : s.query))} />}
-      {!a ? (
-        <Home onSearch={go} />
-      ) : (
-        <SpecSheet
-          embed={embed}
-          sides={sides}
-          onSelect={setSel}
-          onRetry={(i) => retry(i, false)}
-          onRefresh={(i) => retry(i, true)}
-          onReplace={(i, q) => {
-            pushNext.current = true;
-            (i === 0 ? setA : setB)(slot(q));
-          }}
-          onAddCompare={(q) => {
-            pushNext.current = true;
-            setB(slot(q));
-          }}
-          onRemoveCompare={(i) => {
-            pushNext.current = true;
-            if (i === 0) {
-              setA(b);
-              setB(null);
-            } else setB(null);
-          }}
-        />
-      )}
-    </>
-  );
-}
-
-function GlobalNav({ onSearch, names }: { onSearch: (q: string) => void; names: string[] }) {
-  const [scrolled, setScrolled] = useState(false);
   useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 180);
-    onScroll();
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, []);
-  return (
-    <header className="gnav">
-      <div className="gnav-in">
-        <a className="wordmark sm" href="/" aria-label="DELTA. 홈">
+    const name = (s: SpecState, q?: string) => (s.status === "done" && s.res.found ? s.res.spec.name : q);
+    const t = view.a && view.b ? `${name(sa, view.a)} vs ${name(sb, view.b)}` : view.a ? name(sa, view.a) : "";
+    document.title = t ? `${t} — DELTA.` : "DELTA. — 기기 스펙 · 실측 성능 비교";
+  }, [view, sa, sb]);
+
+  const search = (q: string) => {
+    setNonce({ a: 0, b: 0 });
+    commit({ a: q, sel: emptySel() }, true);
+    window.scrollTo({ top: 0 });
+  };
+  const home = () => commit({ sel: emptySel() }, true);
+  const refresh = (side: Side) => setNonce((n) => ({ ...n, [side]: n[side] + 1 }));
+
+  const header = (
+    <header className="topbar">
+      <div className="wrap">
+        <button className="wordmark" onClick={home} aria-label="DELTA. 처음으로">
           DELTA.
-        </a>
-        <p className={`gnav-names${scrolled ? " on" : ""}`} aria-hidden={!scrolled}>
-          {names.join("  vs  ")}
-        </p>
-        <div className="gnav-search">
-          <SearchBox size="sm" onSubmit={onSearch} placeholder="다른 기기 검색" />
-        </div>
+        </button>
+        {view.a ? <SearchBox key={view.a + (view.b ?? "")} onSubmit={search} placeholder="다른 기기 검색" label="헤더 검색" /> : null}
       </div>
     </header>
   );
-}
 
-function Home({ onSearch }: { onSearch: (q: string) => void }) {
-  return (
-    <main className="home">
-      <div className="home-in fade-in">
-        <p className="wordmark">DELTA.</p>
-        <h1 className="home-h1">모든 테크 기기, 공식 스펙과 실측 성능으로 한눈에.</h1>
-        <SearchBox size="lg" onSubmit={onSearch} autoFocus placeholder="예: 맥북프로 m2, RTX 5080" />
-        <ul className="chips" aria-label="검색 예시">
-          {EXAMPLES.map((e) => (
-            <li key={e.q}>
-              <button type="button" onClick={() => onSearch(e.q)}>
-                <span className="chip-cat">{e.cat}</span>
-                {e.q}
-              </button>
-            </li>
+  let body: React.ReactNode;
+  if (!view.a) {
+    body = (
+      <main className="wrap home fade-in">
+        <h1>
+          어떤 기기든,
+          <br />
+          스펙과 실측 성능을 한눈에.
+        </h1>
+        <p className="lead">기기 이름만 입력하면 웹에서 출고 사양과 벤치마크 점수를 찾아 정리하고, 다른 기기와 1:1로 비교합니다.</p>
+        <SearchBox onSubmit={search} big autoFocus label="홈 검색" />
+        <div className="chips">
+          {EXAMPLES.map((q) => (
+            <button key={q} className="chip" onClick={() => search(q)}>
+              {q}
+            </button>
           ))}
-        </ul>
-        <p className="home-note">제조사 공식 스펙 문서와 Geekbench 6 공개 측정값을 실시간으로 찾아 정리합니다.</p>
-      </div>
-    </main>
+        </div>
+      </main>
+    );
+  } else {
+    const sides: Array<{ side: Side; q: string; s: SpecState }> = [{ side: "a", q: view.a, s: sa }];
+    if (view.b) sides.push({ side: "b", q: view.b, s: sb });
+    const loading = sides.filter((x) => x.s.status === "loading" || x.s.status === "idle");
+    const errored = sides.find((x) => x.s.status === "error");
+    if (loading.length > 0) {
+      body = (
+        <Loading
+          key={sides.map((x) => `${x.q}#${nonce[x.side]}`).join("|")}
+          sides={sides.map((x): LoadingSide => ({ key: x.side, query: x.q, stage: x.s.status === "loading" ? x.s.stage : x.s.status === "done" ? 6 : 1 }))}
+        />
+      );
+    } else if (errored) {
+      body = (
+        <main className="wrap empty fade-in">
+          <h2>잠시 검색이 원활하지 않습니다</h2>
+          <p>
+            &lsquo;{errored.q}&rsquo; 검색 중 문제가 생겼습니다. 잠시 후 다시 시도해 주세요.
+          </p>
+          <button className="btn solid" onClick={() => refresh(errored.side)}>
+            다시 시도
+          </button>
+        </main>
+      );
+    } else {
+      const res = { a: sa.status === "done" ? sa.res : null, b: sb.status === "done" ? sb.res : null };
+      const missing = sides.find((x) => !res[x.side]?.found);
+      if (missing) {
+        const other = missing.side === "a" ? "b" : "a";
+        body = (
+          <main className="wrap empty fade-in">
+            <h2>{NOT_FOUND_MESSAGE}</h2>
+            <p>
+              &lsquo;{missing.q}&rsquo;에 해당하는 실제 기기를 웹에서 찾지 못했습니다. 정확한 모델명으로 다시 검색해 보세요.
+            </p>
+            <SearchBox
+              key={missing.q}
+              initial={missing.q}
+              big
+              autoFocus
+              cta="재검색"
+              label="재검색"
+              onSubmit={(q) => {
+                setNonce((n) => ({ ...n, [missing.side]: 0 }));
+                commit({ ...view, [missing.side]: q, sel: { ...view.sel, [missing.side]: {} } }, true);
+              }}
+            />
+            {view.b ? (
+              <div className="actions">
+                <button className="btn" onClick={() => commit({ a: view[other], sel: { a: view.sel[other], b: {} } }, true)}>
+                  {view[other]}만 보기
+                </button>
+              </div>
+            ) : null}
+          </main>
+        );
+      } else if (view.b && res.a?.found && res.b?.found) {
+        body = (
+          <CompareView
+            specs={{ a: res.a.spec, b: res.b.spec }}
+            sel={view.sel}
+            onSel={(side, s) => commit({ ...view, sel: { ...view.sel, [side]: s } }, false)}
+            onReplace={(side, q) => {
+              setNonce((n) => ({ ...n, [side]: 0 }));
+              commit({ ...view, [side]: q, sel: { ...view.sel, [side]: {} } }, true);
+            }}
+            onRemove={(side) => {
+              const keep = side === "a" ? "b" : "a";
+              setNonce({ a: nonce[keep], b: 0 });
+              commit({ a: view[keep], sel: { a: view.sel[keep], b: {} } }, true);
+            }}
+            onRefresh={refresh}
+          />
+        );
+      } else if (res.a?.found) {
+        body = (
+          <SingleView
+            spec={res.a.spec}
+            sel={view.sel.a}
+            onSel={(s) => commit({ ...view, sel: { ...view.sel, a: s } }, false)}
+            onAdd={(q) => {
+              setNonce((n) => ({ ...n, b: 0 }));
+              commit({ a: view.a, b: q, sel: { a: view.sel.a, b: {} } }, true);
+            }}
+            onRefresh={() => refresh("a")}
+          />
+        );
+      }
+    }
+  }
+
+  return (
+    <>
+      {header}
+      {body}
+      <footer className="wrap foot">DELTA. · 사양과 점수는 웹 검색으로 찾은 공개 문서에서 정리하며, 각 수치의 출처를 함께 표시합니다.</footer>
+    </>
   );
 }
