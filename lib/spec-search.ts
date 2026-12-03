@@ -7,7 +7,7 @@
 //   모든 Gemini 호출은 /v1beta/models 로 확인된 모델만 쓰고, 키가 여러 개면 429 즉시 다음 키로 넘긴다.
 //   + Geekbench 6 공개 데이터로 실측 점수 결합.
 // 오류(네트워크·쿼터·파싱)는 error 로, 그라운딩 검색이 '없음'이라고 답한 경우에만 not_found 로 돌려준다.
-import { chipKey, lookupCompute, lookupCpu } from "./geekbench";
+import { chipKey, lookupCompute, lookupCpu, tokens as chipTokens } from "./geekbench";
 import { isSafeHttpUrl, normalizeDevice, type Device, type SourceLink } from "./schema";
 
 // ---------------------------------------------------------------------------
@@ -475,7 +475,7 @@ export async function runChain(keys: string[], models: string[], prompt: string,
 }
 
 // ---------------------------------------------------------------------------
-// 무료 공개 근거 수집 (한/영 Wikipedia · Wikidata · DuckDuckGo)
+// 무료 공개 근거 수집 (Wikidata · 한/영 Wikipedia · Apple 공식 사양서)
 // ---------------------------------------------------------------------------
 
 async function getJson<T>(url: string): Promise<T | null> {
@@ -505,6 +505,10 @@ const KO_EN: Array<[RegExp, string]> = [
   [/갤럭시\s*워치/g, "Galaxy Watch"],
   [/갤럭시/g, "Samsung Galaxy"],
   [/씽크\s*패드|싱크\s*패드/g, "ThinkPad"],
+  [/라이젠/g, "Ryzen"],
+  [/지포스/g, "GeForce"],
+  [/라데온/g, "Radeon"],
+  [/인텔/g, "Intel"],
   [/LG\s*그램|엘지\s*그램|그램/gi, "LG gram"],
   [/소니/g, "Sony"],
   [/캐논/g, "Canon"],
@@ -576,34 +580,75 @@ export function specLinks(html: string): SourceLink[] {
   return out;
 }
 
-async function wikiText(lang: "en" | "ko", q: string, limit = 2): Promise<{ text: string; sources: SourceLink[]; links: SourceLink[] }> {
+const WIKI_UA = "DELTA-spec/1.0 (+https://delta-versus.rlawlstjr346.workers.dev)";
+/** 일반 웹 문서용 — 표준 "compatible" 봇 표기로 자신을 밝힌다 (이전 배포와 같은 형식) */
+const PAGE_UA = "Mozilla/5.0 (compatible; DELTA-spec/1.0; +https://delta-versus.rlawlstjr346.workers.dev)";
+
+/** MediaWiki list=search 전문 검색 → 문서 제목 */
+async function wikiSearch(lang: "en" | "ko", q: string, limit = 2): Promise<string[]> {
+  if (!q.trim()) return [];
+  const s = await getJson<{ query?: { search?: Array<{ title: string }> } }>(`https://${lang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=${limit}&format=json`);
+  return (s?.query?.search ?? []).map((x) => x.title);
+}
+
+/** action=parse 렌더 HTML → 표 행을 "셀 | 셀" 로 살린 텍스트 (요약 explaintext 는 스펙 표를 지운다) */
+async function wikiPages(lang: "en" | "ko", titles: string[], focus: string[], max = 5000): Promise<{ text: string; sources: SourceLink[]; links: SourceLink[] }> {
   const api = `https://${lang}.wikipedia.org/w/api.php`;
-  const s = await getJson<{ query?: { search?: Array<{ title: string }> } }>(`${api}?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=${limit}&format=json`);
-  const titles = (s?.query?.search ?? []).map((x) => x.title);
-  if (titles.length === 0) return { text: "", sources: [], links: [] };
-  // 요약 텍스트(explaintext)는 스펙 표를 지우므로, 렌더된 HTML 을 받아 표 행을 "셀 | 셀" 텍스트로 살린다
-  const focus = modelTokens(q);
   const pages = (
     await Promise.all(
       titles.map(async (title) => {
-        const d = await getJson<{ parse?: { title?: string; text?: string } }>(`${api}?action=parse&page=${encodeURIComponent(title)}&prop=text&format=json&formatversion=2&disabletoc=1`);
+        const d = await getJson<{ parse?: { title?: string; text?: string } }>(`${api}?action=parse&page=${encodeURIComponent(title)}&prop=text&format=json&formatversion=2&disabletoc=1&redirects=1`);
         const html = d?.parse?.text;
-        return html ? { title, extract: htmlToText(html), links: specLinks(html) } : null;
+        return html ? { title: d?.parse?.title ?? title, extract: htmlToText(html), links: specLinks(html) } : null;
       }),
     )
-  ).filter((p): p is { title: string; extract: string; links: SourceLink[] } => !!p && p.extract.length > 0);
+  )
+    .filter((p): p is { title: string; extract: string; links: SourceLink[] } => !!p && p.extract.length > 0)
+    // 넘겨주기(redirect)로 같은 문서가 두 번 오면 하나만
+    .filter((p, i, all) => all.findIndex((q) => q.title === p.title) === i);
   return {
     links: pages.flatMap((p) => p.links),
-    text: pages.map((p) => `[Wikipedia ${lang}: ${p.title}]\n${excerpt(p.extract, focus, 6000)}`).join("\n\n"),
+    text: pages.map((p) => `[Wikipedia ${lang}: ${p.title}]\n${excerpt(p.extract, focus, max)}`).join("\n\n"),
     sources: pages.map((p) => ({ title: `${lang}.wikipedia.org`, url: `https://${lang}.wikipedia.org/wiki/${encodeURIComponent(p.title.replace(/ /g, "_"))}` })),
   };
 }
 
-async function wikidataText(q: string): Promise<string> {
-  const d = await getJson<{ search?: Array<{ label?: string; description?: string }> }>(
-    `https://www.wikidata.org/w/api.php?action=wbsearchentities&search=${encodeURIComponent(q)}&language=ko&uselang=ko&format=json&limit=3`,
-  );
-  return (d?.search ?? []).map((x) => `[Wikidata] ${x.label ?? ""} — ${x.description ?? ""}`).join("\n");
+interface WikidataHit {
+  text: string;
+  label: string;
+  en: string[];
+  ko: string[];
+}
+
+/**
+ * Wikidata 별칭 정규화: 영문 질의 → (없으면 제품군명) 전문 검색 → 엔티티의 영문 정식 명칭과 en/ko 위키 문서 제목.
+ * 예: "iPad mini a17 Pro" → "iPad mini (7th generation)" · enwiki "IPad Mini (A17 Pro)" · kowiki "아이패드 미니 (A17 프로)"
+ */
+async function wikidataResolve(enq: string, family: string, focus: string[]): Promise<WikidataHit> {
+  const empty: WikidataHit = { text: "", label: "", en: [], ko: [] };
+  const search = async (q: string) =>
+    ((await getJson<{ query?: { search?: Array<{ title: string }> } }>(`https://www.wikidata.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=2&format=json`))?.query?.search ?? []).map((x) => x.title).filter((t) => /^Q\d+$/.test(t));
+  let ids = await search(enq);
+  if (ids.length === 0 && family && family !== enq.toLowerCase()) ids = await search(family);
+  if (ids.length === 0) return empty;
+  type Ent = { labels?: Record<string, { value: string }>; descriptions?: Record<string, { value: string }>; sitelinks?: Record<string, { title: string }> };
+  const d = await getJson<{ entities?: Record<string, Ent> }>(`https://www.wikidata.org/w/api.php?action=wbgetentities&ids=${ids.join("|")}&props=labels|descriptions|sitelinks&languages=en|ko&sitefilter=enwiki|kowiki&format=json`);
+  // 질의의 모델 토큰이나 제품군 단어를 실제로 가진 엔티티만 (엉뚱한 동음이의 항목 차단)
+  const famWords = family.split(" ").filter(Boolean);
+  const ents = ids
+    .map((id) => d?.entities?.[id])
+    .filter((e): e is Ent => !!e)
+    .filter((e) => {
+      const hay = `${e.labels?.en?.value ?? ""} ${e.sitelinks?.enwiki?.title ?? ""}`.toLowerCase();
+      return focus.some((t) => hasToken(hay, t)) || (famWords.length > 0 && famWords.every((w) => hay.includes(w)));
+    });
+  if (ents.length === 0) return empty;
+  return {
+    text: ents.map((e) => `[Wikidata] ${e.labels?.en?.value ?? ""}${e.labels?.ko ? ` (${e.labels.ko.value})` : ""} — ${e.descriptions?.en?.value ?? e.descriptions?.ko?.value ?? ""}`).join("\n"),
+    label: ents[0].labels?.en?.value ?? "",
+    en: ents.map((e) => e.sitelinks?.enwiki?.title).filter((t): t is string => !!t),
+    ko: ents.map((e) => e.sitelinks?.kowiki?.title).filter((t): t is string => !!t),
+  };
 }
 
 function decodeEntities(s: string): string {
@@ -611,51 +656,133 @@ function decodeEntities(s: string): string {
     .replace(/<[^>]+>/g, "")
     .replace(/&#x27;|&#39;/g, "'")
     .replace(/&quot;/g, '"')
+    .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCharCode(parseInt(n, 16)))
     .replace(/&amp;/g, "&")
     .replace(/&nbsp;/g, " ");
 }
 
-async function ddgText(q: string): Promise<{ text: string; sources: SourceLink[] }> {
+/** @param head 공식 사양서처럼 앞부분부터 칩·메모리·저장공간이 이어지는 문서는 발췌 대신 앞에서부터 max 자 */
+async function pageText(url: string, focus: string[], max = 4500, head = false, exact = false): Promise<string> {
   try {
-    const r = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(`${q} specifications`)}`, {
-      headers: { "User-Agent": "Mozilla/5.0", Accept: "text/html" },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!r.ok) return { text: "", sources: [] };
-    const html = await r.text();
-    const links = [...html.matchAll(/class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g)].slice(0, 10);
-    const snippets = [...html.matchAll(/class="result__snippet"[^>]*>([\s\S]*?)<\/a>/g)].map((m) => decodeEntities(m[1]));
-    const sources: SourceLink[] = [];
-    const lines = links.map((m, i) => {
-      let url = m[1];
-      const ud = url.match(/uddg=([^&]+)/);
-      if (ud) url = decodeURIComponent(ud[1]);
-      if (url.startsWith("//")) url = `https:${url}`;
-      if (isSafeHttpUrl(url)) sources.push({ title: hostOf(url), url });
-      return `[${hostOf(url)}] ${decodeEntities(m[2])} — ${snippets[i] ?? ""}`;
-    });
-    return { text: lines.join("\n"), sources };
-  } catch {
-    return { text: "", sources: [] };
-  }
-}
-
-/** 본문 발췌를 시도할 스펙 출처 (정적 HTML 로 수치를 제공하는 곳만) */
-const SPEC_HOSTS = /(^|\.)(apple\.com|samsung\.com|lenovo\.com|lg\.com|sony\.com|sony\.co\.kr|nvidia\.com|gsmarena\.com|notebookcheck\.net|nanoreview\.net|cameradecision\.com|techpowerup\.com|rtings\.com|everymac\.com|dpreview\.com|soundguys\.com)$/;
-
-async function pageText(url: string, focus: string[], max = 4500): Promise<string> {
-  try {
-    const r = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0 (compatible; DELTA-spec/1.0)", Accept: "text/html" }, signal: AbortSignal.timeout(6000), redirect: "follow" });
+    // exact: 다른 문서로 넘겨주는(단종 제품 → 제품군 소개) 응답은 버린다
+    const r = await fetch(url, { headers: { "User-Agent": PAGE_UA, Accept: "text/html" }, signal: AbortSignal.timeout(6000), redirect: exact ? "manual" : "follow" });
     if (!r.ok || !(r.headers.get("content-type") ?? "").includes("html")) return "";
     const html = (await r.text()).slice(0, 1_500_000);
     const text = decodeEntities(html.replace(/<(script|style|noscript|svg|nav|footer|header)[\s\S]*?<\/\1>/gi, " ").replace(/<\/(p|div|li|tr|h\d|dt|dd|td|th)>/gi, "\n"))
-      .replace(/[ \t]+/g, " ")
+      .replace(/[‐-―]/g, "-")
+      .replace(/[ \t\u00a0]+/g, " ")
       .replace(/\n\s*\n+/g, "\n")
       .trim();
-    return text.length > 400 ? excerpt(text, focus, max) : "";
+    return text.length > 400 ? (head ? text.slice(0, max) : excerpt(text, focus, max)) : "";
   } catch {
     return "";
   }
+}
+
+// ---------------------------------------------------------------------------
+// Apple 공식 사양: support.apple.com/docs/{mac|ipad|…} 제품 색인 → 제품 문서 → "Tech Specs" 페이지
+// ---------------------------------------------------------------------------
+
+const APPLE_INDEX: Array<[RegExp, string]> = [
+  [/\b(mac|macbook|imac)\b/, "mac"],
+  [/\bipad\b/, "ipad"],
+  [/\biphone\b/, "iphone"],
+  [/\bairpods\b/, "airpods"],
+  [/\bapple watch\b/, "watch"],
+];
+const appleIndexCache = new Map<string, { at: number; items: Array<{ name: string; url: string }> }>();
+
+async function appleIndex(cat: string): Promise<Array<{ name: string; url: string }>> {
+  const c = appleIndexCache.get(cat);
+  if (c && Date.now() - c.at < MODELS_TTL * 6) return c.items;
+  try {
+    const r = await fetch(`https://support.apple.com/en-us/docs/${cat}`, { headers: { "User-Agent": PAGE_UA, Accept: "text/html" }, signal: AbortSignal.timeout(8000) });
+    if (!r.ok) {
+      console.warn(`[spec-search] apple index ${cat} ${r.status}`);
+      appleIndexCache.set(cat, { at: Date.now() - MODELS_TTL * 6 + 10 * 60 * 1000, items: [] });
+      return [];
+    }
+    const html = await r.text();
+    const seen = new Set<string>();
+    const items = [...html.matchAll(/href="(https:\/\/support\.apple\.com\/en-us\/docs\/[a-z]+\/\d+)"[\s\S]{0,600}?data-ss-analytics-link-text="([^"]+)"/g)]
+      .map((m) => ({ url: m[1], name: decodeEntities(m[2]) }))
+      .filter((x) => !seen.has(x.url) && !!seen.add(x.url));
+    if (items.length) appleIndexCache.set(cat, { at: Date.now(), items });
+    else console.warn(`[spec-search] apple index ${cat}: 0 items in ${html.length} chars`);
+    return items;
+  } catch (e) {
+    console.warn(`[spec-search] apple index ${cat} failed: ${String(e).slice(0, 120)}`);
+    return [];
+  }
+}
+
+/** 제품 문서 페이지의 "Tech Specs" 링크 */
+async function appleSpecUrl(docUrl: string): Promise<string | null> {
+  try {
+    const r = await fetch(docUrl, { headers: { "User-Agent": PAGE_UA, Accept: "text/html" }, signal: AbortSignal.timeout(6000) });
+    if (!r.ok) {
+      console.warn(`[spec-search] apple doc ${docUrl.split("/").pop()} ${r.status}`);
+      return null;
+    }
+    const m = /href="(https:\/\/support\.apple\.com\/en-us\/\d+)"[^>]*>\s*(?:<[^>]+>\s*)*Tech Specs/i.exec(await r.text());
+    return m ? m[1] : null;
+  } catch (e) {
+    console.warn(`[spec-search] apple doc failed: ${String(e).slice(0, 120)}`);
+    return null;
+  }
+}
+
+/**
+ * Apple 제품 색인에서 질의와 맞는 모델의 공식 사양 문서를 찾는다.
+ * 1) 제품명에 제품군 단어 + 질의 칩 토큰이 모두 있는 항목 (예: "Mac mini (M6 or M5 Pro)")
+ * 2) 없으면 제품군 최신 항목 중 다른 세대 칩을 이름에 내건 항목을 뺀 3건 → 본문에 질의 토큰이 있는 사양서만 채택
+ */
+export async function appleSpecPages(enq: string, family: string[], focus: string[]): Promise<Array<{ s: SourceLink; text: string }>> {
+  const lower = enq.toLowerCase();
+  const cat = APPLE_INDEX.find(([re]) => re.test(lower))?.[1];
+  if (!cat || family.length === 0) return [];
+  // 같은 모델 사양이 겹치지 않게: 지원 문서(구형 포함)가 있으면 그것만, 없으면(Workers 에서 403 등) 제품 사양 페이지
+  const [support, product] = await Promise.all([appleSupportSpecs(lower, cat, family, focus), appleProductSpecs(lower, family, focus)]);
+  return support.length ? support : product;
+}
+
+/** www.apple.com/<제품>/specs/ — 현재 판매 모델의 공식 사양 (단종 제품은 다른 문서로 넘겨주므로 버린다) */
+async function appleProductSpecs(lower: string, family: string[], focus: string[]): Promise<Array<{ s: SourceLink; text: string }>> {
+  const chipWords = new Set(lower.split(/\s+/).filter((w, i, ws) => modelTokens(w).length > 0 || (i > 0 && modelTokens(ws[i - 1]).length > 0 && /^(pro|max|ultra|plus)$/.test(w)) || /-inch$/.test(w)));
+  const full = lower.split(/\s+/).filter((w) => !chipWords.has(w) && /^[a-z0-9]+$/.test(w));
+  const slugs = [...new Set([family.join("-"), full.join("-")].filter((x) => x.length >= 4))];
+  const pages = await Promise.all(slugs.map(async (slug) => ({ s: { title: `${slug} - Technical Specifications (apple.com)`, url: `https://www.apple.com/${slug}/specs/` }, text: await pageText(`https://www.apple.com/${slug}/specs/`, focus, 9000, true, true) })));
+  const words = full.filter((w) => w.length >= 2);
+  return pages.filter((p) => p.text && (focus.length ? focus.some((t) => hasToken(p.text.toLowerCase(), t)) : words.every((w) => p.text.toLowerCase().includes(w))));
+}
+
+/** support.apple.com 제품 색인 → 제품 문서 → Tech Specs (구형 모델 포함) */
+async function appleSupportSpecs(lower: string, cat: string, family: string[], focus: string[]): Promise<Array<{ s: SourceLink; text: string }>> {
+  const items = (await appleIndex(cat)).filter((x) => family.every((w) => x.name.toLowerCase().includes(w)));
+  const nameHas = (n: string, t: string) => hasToken(n.toLowerCase(), t);
+  const sizes = lower.match(/\b\d{2}(?=\s*(?:-inch|형|인치)|\b)/g)?.filter((n) => Number(n) >= 11 && Number(n) <= 32) ?? [];
+  const sizeOk = (n: string) => sizes.length === 0 || sizes.some((s) => n.includes(`${s}-inch`)) || !/\d{2}-inch/.test(n);
+  // 칩 토큰이 이름에 없는 질의(예: "iPhone 16 Pro")는 영문 단어·숫자가 모두 들어 있고 군더더기가 가장 적은 항목
+  const words = lower.match(/[a-z0-9]+/g) ?? [];
+  let picks = focus.length ? items.filter((x) => focus.every((t) => nameHas(x.name, t)) && sizeOk(x.name)) : items.filter((x) => words.every((w) => new RegExp(`(^|[^a-z0-9])${w}([^a-z0-9]|$)`).test(x.name.toLowerCase()))).sort((a, b) => a.name.length - b.name.length);
+  if (picks.length === 0 && focus.length) {
+    const conflict = (n: string) =>
+      focus.some((t) => {
+        const m = /^([a-z]+)(\d+)$/.exec(t);
+        return !!m && modelTokens(n).some((x) => x !== t && new RegExp(`^${m[1]}\\d+$`).test(x));
+      });
+    picks = items.filter((x) => !conflict(x.name) && sizeOk(x.name)).slice(0, 3);
+  }
+  const found = await Promise.all(picks.slice(0, 3).map(async (p) => ({ name: p.name, url: await appleSpecUrl(p.url) })));
+  const specs = [...new Map(found.filter((f): f is { name: string; url: string } => !!f.url).map((f) => [f.url, f])).values()];
+  const siblings = focus.flatMap((t) => {
+    const m = /^([a-z]+)(\d+)$/.exec(t);
+    return m ? [t, `${m[1]}${Number(m[2]) + 1}`, `${m[1]}${Number(m[2]) - 1}`] : [t];
+  });
+  const pages = await Promise.all(specs.map(async (f) => ({ s: { title: `${f.name} - Tech Specs`, url: f.url }, text: await pageText(f.url, siblings, 9000, true) })));
+  console.info(`[spec-search] apple ${cat}: ${items.length} family items → picks [${picks.slice(0, 3).map((p) => p.name).join(" | ")}] → specs ${specs.map((f) => f.url.split("/").pop()).join(",") || 0} → text ${pages.map((p) => p.text.length).join(",")}`);
+  return pages.filter((p) => p.text && (focus.length === 0 || focus.some((t) => hasToken(p.text.toLowerCase(), t))));
 }
 
 export interface Evidence {
@@ -665,40 +792,57 @@ export interface Evidence {
   official?: string;
 }
 
+/** 제품군 이름 단어 (모델 토큰과 그 바로 뒤의 칩 등급어 제외, 예: "Mac Studio m4 Max" → mac, studio) */
+export function familyWords(enq: string): string[] {
+  const ws = enq.toLowerCase().split(/\s+/);
+  return ws.filter((w, i) => w.length >= 3 && !modelTokens(w).length && !/^\d+$/.test(w) && !/-inch$/.test(w) && !(i > 0 && modelTokens(ws[i - 1]).length && /^(pro|max|ultra|plus|mini)$/.test(w)));
+}
+
+/**
+ * 1단 무료 공개 근거 (Workers 에서 응답하는 공개 API 만):
+ *  Wikidata 별칭 정규화 → en/ko MediaWiki list=search + action=parse 스펙표 → Apple 기기는 support.apple.com 공식 사양서 직접 결합
+ */
 export async function collectEvidence(query: string): Promise<Evidence> {
   const enq = englishQuery(query);
-  // 제품군 이름(모델 토큰 제외, 예: "Mac mini") — 칩 문서가 아닌 라인업 문서와 그 공식 사양 링크를 확보한다
-  const family = enq.toLowerCase().split(" ").filter((w) => w.length >= 3 && !modelTokens(w).length && !/^\d+$/.test(w));
+  const family = familyWords(enq);
   const familyQ = family.join(" ");
-  const [en, enFam, ko, wd, ddg] = await Promise.all([
-    wikiText("en", enq),
-    familyQ && familyQ !== enq.toLowerCase() ? wikiText("en", familyQ, 1) : Promise.resolve({ text: "", sources: [], links: [] }),
-    wikiText("ko", query),
-    wikidataText(query),
-    ddgText(enq),
-  ]);
   const focus = modelTokens(enq);
-  // 제조사 공식 사양 문서: 위키 각주의 기술 사양 링크 중 질의 칩 토큰이 제목에 있는 것 + 최신 문서 3건 → 본문에 질의 토큰이 실제로 있는 것만 채택
-  // 같은 제품군 문서만 (예: "Mac mini" 질의에 Mac Studio 사양서가 섞이지 않게)
-  const sameFamily = [...enFam.links, ...en.links].filter((l) => family.length > 0 && family.every((w) => l.title.toLowerCase().includes(w)));
-  const specCands = [...new Map([...sameFamily.filter((l) => focus.some((t) => hasToken(l.title.toLowerCase(), t))), ...sameFamily.slice(-3)].map((l) => [l.url, l])).values()].slice(0, 4);
-  // 공식 통합 라인업(예: M6 + M5 Pro)도 담기도록 같은 계열 앞뒤 세대 칩 토큰까지 발췌 대상에 넣는다
-  const siblings = focus.flatMap((t) => {
-    const m = /^([a-z]+)(\d+)$/.exec(t);
-    return m ? [t, `${m[1]}${Number(m[2]) + 1}`, `${m[1]}${Number(m[2]) - 1}`] : [t];
-  });
-  const official = (await Promise.all(specCands.map(async (s) => ({ s, text: await pageText(s.url, siblings, 8000) })))).filter(
-    (p) => p.text && (focus.length === 0 || focus.some((t) => hasToken(p.text.toLowerCase(), t))),
-  );
-  // 검색 상위의 신뢰 스펙 페이지 2곳 본문 발췌 (스니펫만으로는 수치가 거의 없다)
-  const picks = ddg.sources.filter((s) => SPEC_HOSTS.test(hostOf(s.url)) && !/\.pdf($|\?)/i.test(s.url) && !official.some((o) => o.s.url === s.url)).slice(0, 2);
-  const pages = await Promise.all(picks.map(async (s) => ({ s, text: await pageText(s.url, focus) })));
-  const fetched = [...official, ...pages.filter((p) => p.text)];
-  console.info(`[spec-search] evidence "${query}" → official:${official.length} en:${en.text.length} ko:${ko.text.length} wd:${wd.length} ddg:${ddg.sources.length} pages:${fetched.map((p) => `${hostOf(p.s.url)}=${p.text.length}`).join(",") || 0}`);
+  const [wd, apple, enHits, famHits, koHits] = await Promise.all([
+    wikidataResolve(enq, familyQ, focus),
+    appleSpecPages(enq, family, focus),
+    wikiSearch("en", enq),
+    familyQ && familyQ !== enq.toLowerCase() ? wikiSearch("en", familyQ, 1) : Promise.resolve([] as string[]),
+    wikiSearch("ko", query),
+  ]);
+  const labelHits = wd.label && wd.label.toLowerCase() !== enq.toLowerCase() && !wd.en.length ? await wikiSearch("en", wd.label, 1) : [];
+  const uniq = (xs: string[]) => [...new Map(xs.map((x) => [x.toLowerCase(), x])).values()];
+  // 전문 검색 결과는 질의 모델 토큰이나 제품군 단어를 모두 가진 문서만 (예: "맥미니 m5" 에 Mac Studio · MS-DOS 문서 차단), 토큰 일치 문서 우선
+  const hasFocus = (t: string) => focus.some((f) => hasToken(t.toLowerCase(), f));
+  const relevant = (t: string, words: string[]) => hasFocus(t) || (words.length > 0 && words.every((w) => t.toLowerCase().replace(/\s+/g, "").includes(w)));
+  const byFocus = (xs: string[]) => [...xs.filter(hasFocus), ...xs.filter((x) => !hasFocus(x))];
+  const koFamily = query.toLowerCase().split(/\s+/).filter((w) => !modelTokens(w).length && !/^\d+$/.test(w) && /[가-힣]/.test(w));
+  const enTitles = uniq([...wd.en, ...labelHits.filter(hasFocus), ...byFocus([...enHits, ...famHits].filter((t) => relevant(t, family.map((w) => w.replace(/\s+/g, "")))))]).slice(0, 3);
+  const koTitles = uniq([...wd.ko, ...byFocus(koHits.filter((t) => relevant(t, koFamily)))]).slice(0, 2);
+  const [en, ko] = await Promise.all([wikiPages("en", enTitles, focus), wikiPages("ko", koTitles, focus, 4000)]);
+
+  // Apple 색인에서 못 찾은 경우: 위키 각주의 같은 제품군 공식 사양 링크로 보완
+  let official = apple;
+  if (official.length === 0) {
+    const sameFamily = en.links.filter((l) => family.length > 0 && family.every((w) => l.title.toLowerCase().includes(w)));
+    const specCands = [...new Map([...sameFamily.filter((l) => focus.some((t) => hasToken(l.title.toLowerCase(), t))), ...sameFamily.slice(-3)].map((l) => [l.url, l])).values()].slice(0, 4);
+    const siblings = focus.flatMap((t) => {
+      const m = /^([a-z]+)(\d+)$/.exec(t);
+      return m ? [t, `${m[1]}${Number(m[2]) + 1}`, `${m[1]}${Number(m[2]) - 1}`] : [t];
+    });
+    official = (await Promise.all(specCands.map(async (s) => ({ s, text: await pageText(s.url, siblings, 9000, true) })))).filter(
+      (p) => p.text && (focus.length === 0 || focus.some((t) => hasToken(p.text.toLowerCase(), t))),
+    );
+  }
+  console.info(`[spec-search] evidence "${query}" → wd:${wd.label || "-"} official:${official.map((p) => p.s.url.replace(/^https:\/\/(www\.)?/, "")).join(",") || 0} en:[${enTitles.join("|")}]=${en.text.length} ko:[${koTitles.join("|")}]=${ko.text.length}`);
   return {
-    text: [wd, ...fetched.map((p) => `[${hostOf(p.s.url)} page]\n${p.text}`), enFam.text, ko.text, en.text, ddg.text].filter(Boolean).join("\n\n").slice(0, 24000),
-    sources: [...fetched.map((p) => p.s), ...ddg.sources, ...enFam.sources, ...ko.sources, ...en.sources],
-    official: fetched.filter((p) => /(^|\.)apple\.com$/.test(hostOf(p.s.url)) && /spec/i.test(`${p.s.title} ${p.s.url} ${p.text.slice(0, 200)}`)).map((p) => p.text).join("\n"),
+    text: [wd.text, ...official.map((p) => `[${hostOf(p.s.url)} official spec page: ${p.s.title}]\n${p.text}`), en.text, ko.text].filter(Boolean).join("\n\n").slice(0, 24000),
+    sources: [...official.map((p) => p.s), ...en.sources, ...ko.sources],
+    official: official.map((p) => p.text).join("\n"),
   };
 }
 
@@ -752,7 +896,33 @@ export function nameContradictsQuery(name: string, query: string): boolean {
 /**
  * @param official 제조사 공식 사양 문서 본문 — 한 문서는 한 모델을 설명하므로, 질의 칩과 함께 그 문서에 적힌 다른 칩은 같은 모델의 실제 구성이다
  */
-export function pruneToQuery(device: Device, query: string, official?: string): Device {
+/**
+ * 같은 칩·코어 구성이 메모리/저장공간 조합별로 여러 등급으로 쪼개져 오면(예: 공식 사양표의 "Model 1~3" 열) 하나로 합친다.
+ * 등급 = 칩 구성 하나. 메모리·저장공간 선택지는 합집합.
+ */
+export function mergeSameChipTiers(device: Device): Device {
+  const variants = device.variants.map((v) => {
+    const out: typeof v.tiers = [];
+    for (const t of v.tiers) {
+      const chip = (x: typeof t) => chipTokens(x.processor).filter((w) => w !== "apple" && w !== "chip").join(" ");
+      // 한쪽 코어 수가 비어 있으면 같은 구성으로 본다 (GPU 만 다른 구성 — 예: M2 8코어/10코어 GPU — 은 따로 둔다)
+      const eq = (a?: number, b?: number) => a === undefined || b === undefined || a === b;
+      const same = t.processor ? out.find((o) => o.processor && chip(o) === chip(t) && eq(o.metrics.cpuCores, t.metrics.cpuCores) && eq(o.metrics.gpuCores, t.metrics.gpuCores)) : undefined;
+      if (!same) {
+        out.push({ ...t, ramGb: [...t.ramGb], storageGb: [...t.storageGb], metrics: { ...t.metrics } });
+        continue;
+      }
+      same.ramGb = [...new Set([...same.ramGb, ...t.ramGb])].sort((a, b) => a - b);
+      same.storageGb = [...new Set([...same.storageGb, ...t.storageGb])].sort((a, b) => a - b);
+      for (const [k, val] of Object.entries(t.metrics)) if (same.metrics[k as keyof typeof same.metrics] === undefined) (same.metrics as Record<string, unknown>)[k] = val;
+    }
+    return { ...v, tiers: out };
+  });
+  return { ...device, variants };
+}
+
+export function pruneToQuery(input: Device, query: string, official?: string): Device {
+  const device = mergeSameChipTiers(input);
   const q = modelTokens(englishQuery(query)).map((t) => t.match(/^([a-z]+)(\d+)$/)).filter((m): m is RegExpMatchArray => !!m);
   if (q.length === 0) return device;
   const conflicts = (text: string) => {
@@ -781,16 +951,101 @@ export function pruneToQuery(device: Device, query: string, official?: string): 
   return { ...device, variants };
 }
 
-export function evidencePrompt(query: string, today: string, evidence: string): string {
+/**
+ * 공식 사양서에 질의 칩과 함께 "칩 단락"(예: "Apple M6 chip")으로 적힌 같은 계열 칩 중 결과 등급에 빠진 것.
+ * 예: 맥미니 m5 → 사양서 "Apple M6 chip / Apple M5 Pro chip" 인데 결과에 M5 Pro 만 있으면 ["m6"]
+ */
+export function missingSiblingChips(device: Device, query: string, official: string): string[] {
+  const hay = official.toLowerCase().replace(/[\u2010-\u2015]/g, "-");
+  const q = modelTokens(englishQuery(query))
+    .map((t) => /^([a-z]+)(\d+)$/.exec(t))
+    .filter((m): m is RegExpExecArray => !!m);
+  if (q.length === 0 || !q.every(([full]) => hasToken(hay, full))) return [];
+  const tiers = device.variants.flatMap((v) => v.tiers);
+  const out = new Set<string>();
+  for (const c of officialConfigs(official)) {
+    const base = c.tokens[0];
+    if (!q.some(([, prefix]) => new RegExp(`^${prefix}\\d+$`).test(base))) continue;
+    // 같은 칩 이름(등급어 포함)·같은 CPU 코어 수의 등급이 있어야 덮인 것으로 본다
+    const covered = tiers.some((t) => {
+      const tt = chipTokens(t.processor || t.label);
+      const tier = ["pro", "max", "ultra"].filter((g) => tt.includes(g));
+      return c.tokens.every((x) => tt.includes(x)) && tier.length === c.tokens.length - 1 && (c.cpu === null || t.metrics.cpuCores === c.cpu);
+    });
+    if (!covered) out.add(base);
+  }
+  return [...out];
+}
+
+/**
+ * 공식 사양서의 칩 구성: "Apple M6 chip / 12-core CPU …", "Configurable to: M5 Pro with 18-core CPU and 20-core GPU"
+ * → [{ tokens: ["m6"], cpu: 12 }, { tokens: ["m5","pro"], cpu: 15 }, { tokens: ["m5","pro"], cpu: 18 }]
+ */
+export function officialConfigs(official: string): Array<{ tokens: string[]; cpu: number | null }> {
+  const text = official.replace(/[\u2010-\u2015]/g, "-").replace(/[ \t\u00a0]+/g, " ");
+  const out = new Map<string, { tokens: string[]; cpu: number | null }>();
+  const add = (name: string, cpu: string | undefined) => {
+    const tokens = name.toLowerCase().split(/\s+/);
+    const c = cpu ? Number(cpu) : null;
+    out.set(`${tokens.join(" ")}|${c}`, { tokens, cpu: c });
+  };
+  for (const m of text.matchAll(/Apple ([A-Z]\d+(?: (?:Pro|Max|Ultra))?) chip\s*\n?\s*(?:(\d+)-core CPU)?/g)) add(m[1], m[2]);
+  for (const m of text.matchAll(/\b([A-Z]\d+(?: (?:Pro|Max|Ultra))?) with (\d+)-core CPU/g)) add(m[1], m[2]);
+  // 코어 수가 붙은 항목이 있으면 같은 칩의 코어 미상 항목은 뺀다
+  for (const [k, v] of out) if (v.cpu === null && [...out.values()].some((o) => o.cpu !== null && o.tokens.join(" ") === v.tokens.join(" "))) out.delete(k);
+  return [...out.values()];
+}
+
+export function lineupPrompt(device: Device, chips: string[], official: string): string {
+  const names = chips.map((c) => c.toUpperCase()).join(", ");
+  return `The official tech-specs page below describes ONE product, "${device.name}", which is sold with more than one chip. List ONLY the configurations built on the ${names} chip family (every chip option of that family offered in this product, including its "Configurable to" upgrades) as tiers.
+One tier per chip configuration (never split by memory or storage). For each tier: "label" short Korean label with chip name and core counts, "processor" the chip name as Geekbench lists it (e.g. "Apple ${names.split(", ")[0]}"), "gpu" the GPU description, "ramGb" and "storageGb" as comma-separated GB numbers inside a string (1TB = 1024) listing the base amount and every "Configurable to" amount sold with that chip, "metrics" {"cpuCores", "gpuCores"} as plain numbers.
+Copy numbers only from the text. Reply with ONE JSON object only: {"tiers": [{"label": "", "processor": "", "gpu": "", "ramGb": "16,24", "storageGb": "256,512", "metrics": {"cpuCores": null, "gpuCores": null}}]}
+
+OFFICIAL TECH SPECS:
+${official.slice(0, 12000)}`;
+}
+
+/** 빠진 칩 등급을 공식 사양서에서 한 번 더 뽑아 첫 번째(질의) 모델에 덧붙인다. 사양서에 없는 칩 등급은 버린다. */
+export function mergeSiblingTiers(device: Device, raw: unknown, chips: string[], official: string): Device {
+  const tiersRaw = (raw as { tiers?: unknown })?.tiers;
+  if (!Array.isArray(tiersRaw) || device.variants.length === 0) return device;
+  const tmp = normalizeDevice({ raw: { name: device.name, domain: device.domain, variants: [{ label: "x", tiers: tiersRaw }] }, provenance: "sourced", sources: [] });
+  const hay = official.toLowerCase();
+  const fresh = (tmp?.variants[0]?.tiers ?? []).filter((t) => {
+    const toks = modelTokens(`${t.label} ${t.processor}`);
+    return t.processor && chips.some((c) => toks.includes(c)) && toks.filter((x) => /^[a-z]+\d+$/.test(x)).every((x) => hasToken(hay, x));
+  });
+  if (fresh.length === 0) return device;
+  const [first, ...rest] = device.variants;
+  const used = new Set(first.tiers.map((t) => t.id));
+  let n = 0;
+  const nextId = () => {
+    while (used.has(`t${n}`)) n++;
+    used.add(`t${n}`);
+    return `t${n}`;
+  };
+  const added = fresh.map((t) => ({ ...t, id: nextId(), bench: undefined }));
+  return { ...device, variants: [{ ...first, tiers: [...first.tiers, ...added].slice(0, 10) }, ...rest] };
+}
+
+/** 공식 사양서의 칩 단락 제목 (예: "Apple M6 chip" · "Apple M5 Pro chip" → ["Apple M6", "Apple M5 Pro"]) */
+export function officialChips(official: string): string[] {
+  return [...new Set([...official.matchAll(/^\s*(Apple\s+[A-Z]\d+(?:\s+(?:Pro|Max|Ultra|Bionic))?)\s+chip\s*$/gm)].map((m) => m[1].replace(/\s+/g, " ")))];
+}
+
+export function evidencePrompt(query: string, today: string, evidence: string, official = ""): string {
   const en = englishQuery(query);
   const chip = modelTokens(en).find((t) => /^[a-z]+\d+$/.test(t));
-  const family = en.split(" ").filter((w) => w.length >= 3 && !modelTokens(w).length && !/^\d+$/.test(w)).join(" ");
+  const family = familyWords(en).join(" ");
   // "제품군 + 칩" 질의(예: 맥미니 m5)는 그 칩 옵션을 파는 모델 전체 구성을 원한다는 뜻을 명시한다
   const intent =
     chip && family
       ? `\nThe user means the ${family} model that is sold with a ${chip.toUpperCase()}-family chip option (e.g. ${chip.toUpperCase()}, ${chip.toUpperCase()} Pro). Describe that model and list ALL of its chip configurations as tiers, including other chips sold in the same model (such as a base chip of a newer generation).`
       : "";
-  return `${buildPrompt(query, today)}${intent}
+  const chips = officialChips(official);
+  const lineup = chips.length >= 2 ? `\nThe official tech-specs page in the reference text lists these chip options for this model: ${chips.join(", ")}. Output one tier for EACH chip configuration (each chip, plus each "Configurable to" chip upgrade with more cores), with that chip's own core counts. Do not split a chip into several tiers by memory or storage: ramGb / storageGb list the base amount AND every "Configurable to" amount sold with that chip.` : "";
+  return `${buildPrompt(query, today)}${intent}${lineup}
 
 You cannot browse. Use ONLY the reference text below as your search results. Copy numbers only when they appear in it; otherwise null. Leave "sources" empty.
 If the user did not name a generation or year, describe the most recent generation that appears in the reference text.
@@ -814,7 +1069,7 @@ async function backupSearch(env: SpecEnv, query: string, today: string, evidence
     out = await env.AI.run("@cf/meta/llama-3.3-70b-instruct-fp8-fast", {
       messages: [
         { role: "system", content: "You output a single JSON object and nothing else." },
-        { role: "user", content: evidencePrompt(query, today, evidence.text.slice(0, 14000)) },
+        { role: "user", content: evidencePrompt(query, today, evidence.text.slice(0, 14000), evidence.official) },
       ],
       max_tokens: 3500,
       temperature: 0.1,
@@ -986,7 +1241,7 @@ export async function searchDevice(env: SpecEnv, rawQuery: string, opts: SearchO
     if (stale) return { status: "found", device: stale, cached: true, stale: true };
     // 질의 그대로 → 모델 토큰을 뺀 제품군("Mac mini") 순으로, 처음 결과가 나온 단계만 쓴다 (무관한 기기 섞임 방지)
     const en = englishQuery(query);
-    const family = en.split(" ").filter((t) => !modelTokens(t).length && !/^\d+$/.test(t)).join(" ");
+    const family = familyWords(en).join(" ");
     let suggestions: string[] = [];
     for (const term of [...new Set([query, en, family].filter((t) => t.trim().length >= 3))]) {
       suggestions = await suggestFromCache(env.DB, term, 4);
@@ -1009,12 +1264,25 @@ export async function searchDevice(env: SpecEnv, rawQuery: string, opts: SearchO
   let lastError: UpstreamError = new UpstreamError("config", "no key");
   if (keys.length && evidence.text.length >= MIN_EVIDENCE_CHARS) {
     try {
-      const r = await runChain(keys, PARSE_MODELS, evidencePrompt(query, today, evidence.text), "json");
+      const r = await runChain(keys, PARSE_MODELS, evidencePrompt(query, today, evidence.text, evidence.official), "json");
       if ((r.json as { found?: unknown })?.found !== false) {
         const parsed = normalizeDevice({ raw: r.json, provenance: "sourced", sources: evidence.sources });
         if (parsed) console.info(`[spec-search] parsed "${parsed.name}": ${parsed.variants.map((v) => `${v.label}[${v.tiers.map((t) => t.processor || t.label).join("/")}]`).join(" ; ")} · official:${evidence.official?.length ?? 0}`);
-        const device = parsed && pruneToQuery(parsed, query, evidence.official);
-        if (device && !nameContradictsQuery(device.name, query) && verifyAgainstEvidence(device, evidence.text)) return finish(device);
+        let device = parsed && pruneToQuery(parsed, query, evidence.official);
+        if (device && !nameContradictsQuery(device.name, query) && verifyAgainstEvidence(device, evidence.text)) {
+          // 공식 통합 라인업에서 모델이 빠뜨린 칩 구성(예: Mac mini 의 M6)을 사양서만으로 한 번 더 추출 — 실패해도 본 결과는 유지
+          const missing = evidence.official ? missingSiblingChips(device, query, evidence.official) : [];
+          if (missing.length) {
+            try {
+              const extra = await runChain(keys, PARSE_MODELS, lineupPrompt(device, missing, evidence.official!), "json");
+              device = pruneToQuery(mergeSiblingTiers(device, extra.json, missing, evidence.official!), query, evidence.official);
+              console.info(`[spec-search] lineup +${missing.join(",")} → ${device.variants[0].tiers.map((t) => t.processor || t.label).join("/")}`);
+            } catch (e) {
+              console.warn(`[spec-search] lineup ${missing.join(",")} skipped: ${String(e).slice(0, 160)}`);
+            }
+          }
+          return finish(device);
+        }
       }
       console.info(`[spec-search] evidence insufficient for "${query}" → grounded`);
     } catch (e) {

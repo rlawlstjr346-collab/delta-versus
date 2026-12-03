@@ -43,8 +43,21 @@ const GPU_ROWS = Object.entries(TABLE.gpu);
 const NOISE = new Set(["apple", "intel", "amd", "nvidia", "geforce", "radeon", "graphics", "processor", "cpu", "gpu", "chip", "with", "the", "core", "cores", "integrated", "generation", "gen", "soc", "qualcomm", "samsung", "google", "mediatek", "snapdragon", "for", "galaxy"]);
 const GUARDS = ["pro", "max", "ultra", "plus", "ti", "super", "xt", "xtx", "hx", "hs", "x3d", "laptop", "mobile", "elite", "lite", "mini"];
 
-export function tokens(name: string): string[] {
+/** 표기 차이 정규화: 전각 → 반각, 유니코드 하이픈 → "-", "16코어" · "16C CPU" → "16-core" */
+export function normalizeChipName(name: string): string {
   return name
+    .replace(/[™®©]/g, "")
+    .normalize("NFKC")
+    .replace(/[\u2010-\u2015\u2212]/g, "-")
+    .replace(/(\d+)\s*-?\s*코어/g, "$1-core")
+    .replace(/(\d+)\s*c\s+(cpu|gpu)\b/gi, "$1-core $2")
+    // "M5 Pro with 18-core CPU and 20-core GPU" → "M5 Pro 18-core" (구성 설명절은 칩 이름이 아니다)
+    .replace(/\s+with\s+(\d+)-core\s+cpu\b.*$/i, " $1-core")
+    .replace(/\s+with\s+.*$/i, "");
+}
+
+export function tokens(name: string): string[] {
+  return normalizeChipName(name)
     .toLowerCase()
     .replace(/\([^)]*\)/g, " ")
     .replace(/@.*$/, " ")
@@ -68,13 +81,13 @@ export function strictMatch(candidate: string, target: string): boolean {
 
 /** 이름의 "14-Core" / "20-Core GPU" 코어 수 (없으면 null) */
 export function coreTier(name: string): number | null {
-  const m = /(\d+)\s*-?\s*core/i.exec(name);
+  const m = /(\d+)\s*-?\s*core/i.exec(normalizeChipName(name));
   return m ? Number(m[1]) : null;
 }
 
 /**
  * 같은 칩 계열 후보 중 코어 tier 가 맞는 행을 고른다.
- * - 코어 수가 주어지면: 같은 코어 수 행 → 코어 표기 없는 대표 행 순. 다른 코어 수 행은 쓰지 않는다 (다른 tier 점수를 붙이지 않음).
+ * - 코어 수가 주어지면: 같은 코어 수 행 → 코어 수 미상 대표 행 순. 다른 코어 수로 측정된 행은 쓰지 않는다 (다른 tier 점수를 붙이지 않음).
  * - 코어 수가 없으면: 대표 행 → 측정 표본이 가장 많은 행.
  */
 function pick<T extends { n: number }>(rows: Array<[string, T]>, target: string, cores: number | null | undefined, rowCores: (name: string, row: T) => number | null, galaxy = false): [string, T] | null {
@@ -89,7 +102,7 @@ function pick<T extends { n: number }>(rows: Array<[string, T]>, target: string,
   if (cores) {
     const exact = m.filter(([name, row]) => rowCores(name, row) === cores).sort(bySamples);
     if (exact.length) return exact[0];
-    return generic.sort(bySamples)[0] ?? null;
+    return generic.filter(([name, row]) => rowCores(name, row) === null).sort(bySamples)[0] ?? null;
   }
   return (generic.length ? generic : m).sort(bySamples)[0];
 }

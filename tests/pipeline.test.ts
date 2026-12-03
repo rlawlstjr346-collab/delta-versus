@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import chips from "@/lib/geekbench-chips.json";
-import { lookupCompute, lookupCpu, strictMatch } from "@/lib/geekbench";
+import { lookupCompute, lookupCpu, normalizeChipName, strictMatch } from "@/lib/geekbench";
 import { normalizeDevice } from "@/lib/schema";
-import { __resetGeminiState, extractJson, englishQuery, enrichWithGeekbench, htmlToText, numberInEvidence, specLinks, loadCooldowns, isCacheable, parse429, quotaMessage, nameContradictsQuery, parseKeys, pruneToQuery, searchDevice, verifyAgainstEvidence, type D1Like } from "@/lib/spec-search";
+import { __resetGeminiState, extractJson, englishQuery, familyWords, missingSiblingChips, mergeSiblingTiers, officialChips, enrichWithGeekbench, htmlToText, numberInEvidence, specLinks, loadCooldowns, isCacheable, parse429, quotaMessage, nameContradictsQuery, parseKeys, pruneToQuery, searchDevice, verifyAgainstEvidence, type D1Like } from "@/lib/spec-search";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -296,7 +296,7 @@ describe("맥미니 m5 공식 통합 라인업", () => {
         brand: "Apple",
         domain: "computer",
         variants: [{ label: "Mac mini (2026)", tiers: [
-          { label: "M6", processor: "Apple M6", ramGb: "16,24", metrics: { cpuCores: 10, gpuCores: 12 } },
+          { label: "M6", processor: "Apple M6", ramGb: "16,24", metrics: { cpuCores: 12, gpuCores: 12 } },
           { label: "M5 Pro 15코어", processor: "Apple M5 Pro", ramGb: "24,48", metrics: { cpuCores: 15, gpuCores: 16 } },
           { label: "M5 Pro 18코어", processor: "Apple M5 Pro", ramGb: "48,64", metrics: { cpuCores: 18, gpuCores: 20 } },
         ] }],
@@ -353,5 +353,99 @@ describe("표에 없는 신규 칩", () => {
     expect(d.variants[0].tiers[0].metrics.gb6Single).toBeUndefined();
     expect(numberInEvidence(3120, "score 31200")).toBe(false);
     expect(numberInEvidence(3120, "score 3,120 pts")).toBe(true);
+  });
+});
+
+describe("칩 이름 표기 정규화", () => {
+  it("코어·하이픈·전각·상표 표기 차이로 실측 점수를 놓치지 않는다", () => {
+    expect(normalizeChipName("M4 Max 16코어")).toBe("M4 Max 16-core");
+    expect(lookupCpu("M4 Max 16코어", 16)!.matched).toBe("Apple M4 Max 16-Core");
+    expect(lookupCpu("Ｍ４ Ｍａｘ", 16)!.matched).toBe("Apple M4 Max 16-Core");
+    expect(lookupCpu("M4 Max 16C CPU", 16)!.matched).toBe("Apple M4 Max 16-Core");
+    expect(lookupCpu("AMD Ryzen™ 7 9800X3D", 8)!.matched).toBe("AMD Ryzen 7 9800X3D");
+    expect(lookupCompute("M4 Max 40\u2011core GPU", 40)!.matched).toBe("Apple M4 Max 40-Core GPU");
+    expect(lookupCompute("Apple M4 Max 32코어 GPU", 32)!.matched).toBe("Apple M4 Max 32-Core GPU");
+    expect(lookupCpu("M5 Pro with 18-core CPU and 20-core GPU", 18)!.matched).toBe("Apple M5 Pro 18-Core");
+    expect(lookupCompute("M5 Pro with 18-core CPU and 20-core GPU", 20)!.matched).toBe("Apple M5 Pro 20-Core GPU");
+    expect(lookupCpu("Apple M4 Max chip with 14-core CPU", 14)!.matched).toBe("Apple M4 Max 14-Core");
+  });
+  it("다른 코어 수로 측정된 행은 붙이지 않는다 (미계측 tier 는 null)", () => {
+    expect(lookupCpu("Apple M6", 10)).toBeNull();
+    expect(lookupCpu("Apple M6", 12)!.single).toBe(chips.cpu["Apple M6"].single);
+  });
+});
+
+describe("공식 통합 라인업 보강", () => {
+  const official = "Chip\nApple M6 chip\n12-core CPU\n12-core GPU\nApple M5 Pro chip\n15-core CPU\n16-core GPU\nConfigurable to:\nM5 Pro with 18-core CPU and 20-core GPU\nMemory\nApple M6 chip\n16GB unified memory";
+  const onlyPro = () =>
+    normalizeDevice({
+      raw: { name: "Mac mini (M6 or M5 Pro)", brand: "Apple", domain: "computer", variants: [{ label: "2026", tiers: [{ label: "M5 Pro 15코어", processor: "Apple M5 Pro", metrics: { cpuCores: 15 } }] }] },
+      provenance: "sourced",
+      sources: [],
+    })!;
+  it("공식 사양서 칩 단락을 읽는다", () => {
+    expect(officialChips(official)).toEqual(["Apple M6", "Apple M5 Pro"]);
+  });
+  it("결과에 빠진 같은 계열 칩(M6)을 찾는다", () => {
+    // M6 와 "Configurable to: M5 Pro with 18-core CPU" 둘 다 빠져 있다
+    expect(missingSiblingChips(onlyPro(), "맥미니 m5", official)).toEqual(["m6", "m5"]);
+    const full = normalizeDevice({
+      raw: { name: "Mac mini", brand: "Apple", domain: "computer", variants: [{ label: "2026", tiers: [
+        { label: "M5 Pro 15", processor: "Apple M5 Pro", metrics: { cpuCores: 15 } },
+        { label: "M5 Pro 18", processor: "Apple M5 Pro", metrics: { cpuCores: 18 } },
+        { label: "M6", processor: "Apple M6", metrics: { cpuCores: 12 } },
+      ] }] },
+      provenance: "sourced",
+      sources: [],
+    })!;
+    expect(missingSiblingChips(full, "맥미니 m5", official)).toEqual([]);
+    expect(missingSiblingChips(onlyPro(), "맥미니 m5", "Apple M5 Pro chip only")).toEqual([]);
+  });
+  it("사양서에 있는 칩 등급만 덧붙이고 질의 칩이 기본 선택으로 남는다", () => {
+    const raw = { tiers: [{ label: "M6", processor: "Apple M6", ramGb: "16,24,32", metrics: { cpuCores: 12, gpuCores: 12 } }, { label: "M7", processor: "Apple M7", metrics: { cpuCores: 14 } }] };
+    const d = pruneToQuery(mergeSiblingTiers(onlyPro(), raw, ["m6", "m7"], official), "맥미니 m5", official);
+    const tiers = d.variants[0].tiers;
+    expect(tiers.map((t) => t.processor)).toEqual(["Apple M5 Pro", "Apple M6"]);
+    expect(new Set(tiers.map((t) => t.id)).size).toBe(2);
+    expect(tiers[1].ramGb).toEqual([16, 24, 32]);
+  });
+  it("맥미니 m6 질의는 M6 가 기본 선택", () => {
+    const d = pruneToQuery(mergeSiblingTiers(onlyPro(), { tiers: [{ label: "M6", processor: "Apple M6", metrics: { cpuCores: 12 } }] }, ["m6"], official), "맥미니 m6", official);
+    expect(d.variants[0].tiers[0].processor).toBe("Apple M6");
+    expect(d.variants[0].tiers.length).toBe(2);
+  });
+  it("제품군 단어에서 칩 등급어를 뺀다", () => {
+    expect(familyWords("Mac Studio m4 Max")).toEqual(["mac", "studio"]);
+    expect(familyWords("iPad mini a17 Pro")).toEqual(["ipad", "mini"]);
+    expect(familyWords("MacBook Pro m2")).toEqual(["macbook", "pro"]);
+  });
+});
+
+describe("같은 칩 등급 병합", () => {
+  it("공식 사양표 열(Model 1~3)로 쪼개진 같은 칩 구성을 하나로 합친다", async () => {
+    const { mergeSameChipTiers } = await import("@/lib/spec-search");
+    const d = normalizeDevice({
+      raw: { name: "Mac mini", brand: "Apple", domain: "computer", variants: [{ label: "2026", tiers: [
+        { label: "M6", processor: "Apple M6", ramGb: "16", storageGb: "256", metrics: { cpuCores: 12, gpuCores: 12 } },
+        { label: "M6 24GB", processor: "Apple M6 chip", ramGb: "24,32", storageGb: "512", metrics: { cpuCores: 12, gpuCores: 12 } },
+        { label: "M5 Pro", processor: "Apple M5 Pro", ramGb: "24", metrics: { cpuCores: 15, gpuCores: 16 } },
+        { label: "M5 Pro 18", processor: "Apple M5 Pro", ramGb: "48", metrics: { cpuCores: 18, gpuCores: 20 } },
+      ] }] },
+      provenance: "sourced",
+      sources: [],
+    })!;
+    const tiers = mergeSameChipTiers(d).variants[0].tiers;
+    expect(tiers.map((t) => `${t.processor}/${t.metrics.cpuCores}`)).toEqual(["Apple M6/12", "Apple M5 Pro/15", "Apple M5 Pro/18"]);
+    expect(tiers[0].ramGb).toEqual([16, 24, 32]);
+    expect(tiers[0].storageGb).toEqual([256, 512]);
+  });
+});
+
+describe("Apple 사양서 HTML 엔티티", () => {
+  it("16진 엔티티(&#x2011;)·nbsp 를 풀어 구성 업그레이드를 읽는다", async () => {
+    const { officialConfigs } = await import("@/lib/spec-search");
+    const text = htmlToText('<li>Apple M5 Pro chip</li><li>15&#x2011;core CPU</li><li role="listitem">M5 Pro with 18&#x2011;core CPU and 20&#x2011;core GPU</li>');
+    expect(text).toContain("18‑core CPU");
+    expect(officialConfigs(text).map((c) => `${c.tokens.join(" ")}/${c.cpu}`)).toEqual(["m5 pro/15", "m5 pro/18"]);
   });
 });
