@@ -253,23 +253,3 @@ export function SearchBox({
     </form>
   );
 }
-
-export const CATEGORY_LABEL: Record<string, string> = {
-  laptop: "노트북",
-  desktop: "데스크톱",
-  phone: "스마트폰",
-  tablet: "태블릿",
-  camera: "카메라",
-  audio: "음향기기",
-  wearable: "웨어러블",
-  console: "게임기",
-  other: "기기",
-};
-
-export function host(url: string): string {
-  try {
-    return new URL(url).hostname.replace(/^www\./, "");
-  } catch {
-    return url;
-  }
-}

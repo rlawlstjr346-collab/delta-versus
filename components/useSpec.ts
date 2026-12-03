@@ -13,14 +13,6 @@ export type SpecState =
 const memo = new Map<string, SpecResponse>();
 const keyOf = (q: string) => q.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
 
-export function cachedSpec(q: string): SpecResponse | undefined {
-  return memo.get(keyOf(q));
-}
-
-export function patchCachedSpec(q: string, spec: DeviceSpec): void {
-  memo.set(keyOf(q), { found: true, spec, cached: true });
-}
-
 /**
  * q 가 바뀌는 그 렌더에서 곧바로 loading 상태를 돌려준다(0ms 전환).
  * nonce 가 바뀌면 refresh=1 로 다시 검색한다.

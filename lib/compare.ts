@@ -4,7 +4,6 @@
 import { physOrder, pickAxes, type GraphMode, type Metric, type Resolved } from "./derive";
 import type { Category, PhysKey } from "./types";
 
-const COMPUTE: Category[] = ["laptop", "desktop", "phone", "tablet", "console"];
 const MOBILE: Category[] = ["phone", "tablet", "wearable"];
 
 export const isR23 = (id: string) => /cinebench r23/i.test(id);

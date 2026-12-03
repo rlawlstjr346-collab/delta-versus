@@ -218,26 +218,6 @@ export function applyKreamPreselect(spec: DeviceSpec, parsed: ParsedKreamQuery, 
   return next;
 }
 
-/** DELTA. Category → KREAM 테크 브레드크럼 카테고리명 */
-export function kreamBreadcrumbCategory(spec: DeviceSpec): string {
-  const n = spec.name.toLowerCase();
-  if (/rtx\s*\d{4}|radeon\s*rx|geforce/i.test(n) && spec.category !== "laptop") return "그래픽카드";
-  if (/headphone|airpods|wh-1000|quietcomfort|earbud|buds/i.test(n)) return "헤드폰/이어폰";
-  if (/speaker|beosound|charge\s*\d|luna|stanmore|acton/i.test(n)) return "스피커";
-  const map: Record<Category, string> = {
-    laptop: "노트북",
-    desktop: "데스크탑 컴퓨터",
-    phone: "스마트폰",
-    tablet: "태블릿",
-    camera: "카메라",
-    audio: "헤드폰/이어폰",
-    wearable: "스마트워치",
-    console: "게임기",
-    other: "테크",
-  };
-  return map[spec.category] ?? "테크";
-}
-
 /** 선택한 옵션 조합(칩·RAM·저장공간)을 반영한 실제 KREAM 매물 검색 딥링크 생성 */
 export function buildKreamSearchUrl(spec: DeviceSpec, r: Resolved): string {
   const parts: string[] = [spec.name];
