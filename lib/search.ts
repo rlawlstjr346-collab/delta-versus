@@ -9,6 +9,7 @@ import { attachBenchmarksToSpec } from "./bench";
 import { readCache, writeCache } from "./cache";
 import type { AppEnv } from "./env";
 import { geminiJson } from "./gemini";
+import { parseKreamQuery } from "./kream";
 import { resolveLineage, type SourceCategory } from "./lineage";
 import { addSources, buildSpec, cleanNoise, type Doc } from "./normalize";
 import { NOT_FOUND_MESSAGE, STAGES, type SpecResponse } from "./types";
@@ -217,20 +218,22 @@ async function collectGoldenDocs(apiKey: string, model: string, category: Source
 
   if (category === "lenovo_laptop") {
     const hasSpecificGen = /\b(gen\s*\d+|20\d\d|[txpwl]\d{3})\b/i.test(model);
+    const hasVendor = /\b(intel|amd|ryzen|core|snapdragon)\b/i.test(model);
+    const platHint = hasVendor ? "" : "Intel AMD ";
     const [psrefLatest, psrefBase, hwDocs] = await Promise.all([
       !hasSpecificGen
-        ? tavilySearch(apiKey, `${model} Gen 13 Gen 12 Gen 3 Gen 2 2025 2026 Aura Edition Platform Specifications PDF`, terms, {
+        ? tavilySearch(apiKey, `${model} ${platHint}Gen 13 Gen 12 Gen 5 Gen 3 Gen 2 2025 2026 Platform Specifications PDF`, terms, {
             includeDomains: ["psref.lenovo.com"],
             maxResults: 4,
             chars: 22_000,
           })
         : Promise.resolve([] as Doc[]),
-      tavilySearch(apiKey, `${model} Platform Specifications Spec PDF`, terms, {
+      tavilySearch(apiKey, `${model} ${platHint}Platform Specifications Spec PDF`, terms, {
         includeDomains: ["psref.lenovo.com"],
         maxResults: 4,
         chars: 20_000,
       }),
-      tavilySearch(apiKey, `${model} ${hasSpecificGen ? "" : "2025 2026 "}review specifications display nits weight battery ports`, terms, {
+      tavilySearch(apiKey, `${model} ${platHint}${hasSpecificGen ? "" : "2025 2026 "}review specifications display nits weight battery ports`, terms, {
         includeDomains: ["notebookcheck.net", "laptopmedia.com"],
         maxResults: 4,
         chars: 14_000,
@@ -248,13 +251,14 @@ async function collectGoldenDocs(apiKey: string, model: string, category: Source
     ]);
     collected.push(...extPdfs, ...extHw.filter((x): x is Doc => !!x));
   } else if (category === "windows_laptop") {
+    const platHint = /\b(intel|amd|ryzen|core|snapdragon)\b/i.test(model) ? "" : "Intel AMD ";
     const [hwDocs, pdfDocs] = await Promise.all([
-      tavilySearch(apiKey, `${model} review full specifications processor graphics display nits battery weight ports`, terms, {
+      tavilySearch(apiKey, `${model} ${platHint}review full specifications processor graphics display nits battery weight ports`, terms, {
         includeDomains: ["notebookcheck.net", "laptopmedia.com"],
         maxResults: 5,
         chars: 14_000,
       }),
-      tavilySearch(apiKey, `${model} official datasheet specifications pdf processor display brightness weight`, terms, {
+      tavilySearch(apiKey, `${model} ${platHint}official datasheet specifications pdf processor display brightness weight`, terms, {
         maxResults: 4,
         chars: 14_000,
       }),
@@ -363,13 +367,20 @@ async function collectGoldenDocs(apiKey: string, model: string, category: Source
     const dsUrls = dsDocs.filter((d) => /displayspecifications\.com\/en\/model\//i.test(d.url) && d.text.length < 8000).slice(0, 2).map((d) => d.url);
     if (dsUrls.length) collected.push(...(await tavilyExtract(apiKey, dsUrls, terms, 20_000)));
   } else {
+    const isDiscreteGpu = /\b(rtx\s*\d{3,4}|gtx\s*\d{3,4}|radeon\s*rx|geforce)\b/i.test(model);
     const [genDocs, refDocs] = await Promise.all([
-      tavilySearch(apiKey, `${model} official full specifications weight dimensions battery features`, terms, {
-        maxResults: 5,
-        chars: 14_000,
-      }),
-      tavilySearch(apiKey, `${model} specs review`, terms, {
-        includeDomains: ["notebookcheck.net", "gsmarena.com", "danawa.com", "techpowerup.com"],
+      tavilySearch(
+        apiKey,
+        isDiscreteGpu
+          ? `${model} official specifications CUDA cores VRAM GDDR7 TDP boost clock dimensions`
+          : `${model} official full specifications weight dimensions battery features`,
+        terms,
+        { maxResults: 5, chars: 14_000 },
+      ),
+      tavilySearch(apiKey, `${model} ${isDiscreteGpu ? "GPU benchmarks specs" : "specs review"}`, terms, {
+        includeDomains: isDiscreteGpu
+          ? ["nvidia.com", "amd.com", "notebookcheck.net", "videocardz.net"]
+          : ["notebookcheck.net", "gsmarena.com", "danawa.com", "techpowerup.com"],
         maxResults: 4,
         chars: 14_000,
       }),
@@ -462,13 +473,17 @@ export type StageFn = (stage: number, label: string) => void;
 
 export async function resolveSpec(env: AppEnv, query: string, opts: { refresh?: boolean; onStage?: StageFn } = {}): Promise<SpecResponse> {
   const stage = (i: number) => opts.onStage?.(i, STAGES[i - 1]);
-  const q = query.replace(/\s+/g, " ").trim().slice(0, 120);
-  if (!q) return { found: false, message: NOT_FOUND_MESSAGE };
+  const rawQ = query.replace(/\s+/g, " ").trim().slice(0, 140);
+  if (!rawQ) return { found: false, message: NOT_FOUND_MESSAGE };
+
+  // KREAM 상품명(리퍼 등급·색상·용량 포함) 입력 시 정규 기기명으로 캐시 공유 및 검색 정확도 향상
+  const parsed = parseKreamQuery(rawQ);
+  const q = parsed.cleanQuery || rawQ;
 
   stage(1);
   if (!opts.refresh) {
     const hit = await readCache(env.DB, q);
-    if (hit) return { found: true, spec: hit, cached: true };
+    if (hit) return { found: true, spec: { ...hit, query: rawQ }, cached: true };
   }
   if (!env.TAVILY_API_KEY) throw new Error("TAVILY_API_KEY 없음");
 
@@ -497,5 +512,5 @@ export async function resolveSpec(env: AppEnv, query: string, opts: { refresh?: 
 
   stage(5);
   await writeCache(env.DB, q, spec);
-  return { found: true, spec, cached: false };
+  return { found: true, spec: { ...spec, query: rawQ }, cached: false };
 }

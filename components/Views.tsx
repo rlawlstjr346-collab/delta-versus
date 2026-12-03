@@ -14,11 +14,14 @@ import {
   type Resolved,
   type Selection,
 } from "@/lib/derive";
+import { applyKreamPreselect, buildKreamSearchUrl, kreamBreadcrumbCategory, parseKreamQuery, recommendedRivals } from "@/lib/kream";
 import { addSources, classifySourceKind, mergeBenchmarks } from "@/lib/normalize";
-import type { Benchmark, DeviceSpec, Source, SourceKind } from "@/lib/types";
+import type { Benchmark, CpuOption, DeviceSpec, GpuOption, Source, SourceKind } from "@/lib/types";
 import Graph3D from "./Graph3D";
 import Parts, { configRows } from "./Parts";
 import { CATEGORY_LABEL, host, SearchBox, Seg, Term } from "./ui";
+
+export type DisplayMode = "kream" | "sheet";
 
 export const COLORS = { a: "#1D1D1F", b: "#0071E3" } as const;
 
@@ -30,6 +33,9 @@ const SOURCE_BADGE: Record<SourceKind, { label: string; cls: string }> = {
   web: { label: "웹 문서", cls: "src-tag web" },
 };
 
+const REFURB_DISCLAIMER =
+  "출고 사양 및 표준 벤치마크 기준이며, KREAM 중고·리퍼비시(95점·S/A등급) 기기는 개체별 배터리 효율에 따라 실사용 시간이 다를 수 있습니다.";
+
 function yearSpan(spec: DeviceSpec): string {
   const ys = spec.variants.map((v) => v.year).filter((y): y is number => !!y);
   if (ys.length === 0) return "";
@@ -39,6 +45,22 @@ function yearSpan(spec: DeviceSpec): string {
 
 function Meta({ spec }: { spec: DeviceSpec }) {
   return <div className="meta">{[spec.brand, CATEGORY_LABEL[spec.category], yearSpan(spec)].filter(Boolean).join(" · ")}</div>;
+}
+
+function ModeBar({ mode, onChange }: { mode: DisplayMode; onChange: (m: DisplayMode) => void }) {
+  return (
+    <div className="mode-bar">
+      <Seg<DisplayMode>
+        label="보기 모드"
+        value={mode}
+        onChange={onChange}
+        items={[
+          { id: "kream", label: "KREAM 상세페이지 적용 뷰" },
+          { id: "sheet", label: "단독 스펙 시트 뷰" },
+        ]}
+      />
+    </div>
+  );
 }
 
 /** 2계층 상위 시리즈 검색 시 타이틀 상단에 노출되는 하위 상세 모델 원클릭 전환 바 */
@@ -125,6 +147,27 @@ function BenchRefreshBtn({
   );
 }
 
+/** D1 3,836종 DB에서 선택한 칩을 현재 세대 옵션에 즉시 주입하고 선택한다 */
+function injectChipIntoSpec(
+  spec: DeviceSpec,
+  variantId: string,
+  part: "cpu" | "gpu",
+  option: CpuOption | GpuOption,
+  source?: Source,
+): DeviceSpec {
+  const variants = spec.variants.map((v) => {
+    if (v.id !== variantId) return v;
+    if (part === "cpu") {
+      const exists = v.cpus.some((c) => c.id === option.id);
+      return exists ? v : { ...v, cpus: [...v.cpus, option as CpuOption] };
+    }
+    const exists = v.gpus.some((g) => g.id === option.id);
+    return exists ? v : { ...v, gpus: [...v.gpus, option as GpuOption] };
+  });
+  const next: DeviceSpec = { ...spec, variants };
+  return source ? addSources(next, [{ url: source.url, title: source.title, text: "" }]) : next;
+}
+
 function Num({ m }: { m: Metric }) {
   const txt = formatValue(m.value, m.unit);
   const unit = m.unit === "점" ? "점" : "";
@@ -178,7 +221,7 @@ export function GraphPanel({ entries }: { entries: Array<{ key: "a" | "b"; label
   );
 }
 
-// ── 벤치마크 막대 (단독: 같은 세대의 다른 부품 옵션과 나란히) ──
+// ── 벤치마크 막대 ──
 
 interface BarSet {
   id: string;
@@ -285,11 +328,20 @@ function SpecTable({ r }: { r: Resolved }) {
   );
 }
 
-// ── 단독 뷰 ──
+function summaryConfigLine(r: Resolved): string {
+  const parts = [r.cpu?.name, r.ram?.label, r.storage?.label].filter(Boolean);
+  if (parts.length > 0) return parts.join(" · ");
+  if (r.phys.sensorMp) return `${r.phys.sensorMp}MP${r.phys.burstFps ? ` · ${r.phys.burstFps}fps` : ""}${r.phys.weightG ? ` · ${r.phys.weightG}g` : ""}`;
+  return r.variant.label;
+}
+
+// ── 단독 뷰 (KREAM 상세페이지 적용 뷰 ↔ 단독 스펙 시트 뷰) ──
 
 export function SingleView({
   spec,
   sel,
+  viewMode,
+  onViewMode,
   onSel,
   onAdd,
   onRefresh,
@@ -298,6 +350,8 @@ export function SingleView({
 }: {
   spec: DeviceSpec;
   sel: Selection;
+  viewMode: DisplayMode;
+  onViewMode: (m: DisplayMode) => void;
   onSel: (s: Selection) => void;
   onAdd: (q: string) => void;
   onRefresh: () => void;
@@ -305,31 +359,127 @@ export function SingleView({
   onPatchSpec: (next: DeviceSpec) => void;
 }) {
   const [adding, setAdding] = useState(false);
-  const r = resolve(spec, sel);
+  const parsed = parseKreamQuery(spec.query);
+  const effSel = applyKreamPreselect(spec, parsed, sel);
+  const r = resolve(spec, effSel);
   const metrics = metricsOf(spec, r);
+  const kreamUrl = buildKreamSearchUrl(spec, r);
+  const rivals = recommendedRivals(spec);
+  const kreamCat = kreamBreadcrumbCategory(spec);
+
+  const handleInjectChip = (part: "cpu" | "gpu", option: CpuOption | GpuOption, source?: Source) => {
+    onPatchSpec(injectChipIntoSpec(spec, r.variant.id, part, option, source));
+    onSel({ ...effSel, v: r.variant.id, [part]: option.id });
+  };
+
   return (
     <main className="wrap fade-in">
-      <header className="dev-head">
-        <SiblingBar spec={spec} onSelect={onSwitchModel} />
-        <Meta spec={spec} />
-        <h1>{spec.name}</h1>
-        <div className="actions">
-          <button className="btn solid" onClick={() => setAdding((x) => !x)} aria-expanded={adding}>
-            + 비교 기기 추가
-          </button>
-          <button className="btn" onClick={onRefresh}>
-            다시 검색
-          </button>
-        </div>
-        {adding ? (
-          <div className="add-form">
-            <SearchBox onSubmit={onAdd} cta="비교" autoFocus label="비교할 기기" placeholder="비교할 기기 이름" />
+      <ModeBar mode={viewMode} onChange={onViewMode} />
+
+      {viewMode === "kream" ? (
+        <header className="kream-pdp-head">
+          <div className="kream-crumb">
+            <span>SHOP</span>
+            <span aria-hidden>›</span>
+            <span>테크</span>
+            <span aria-hidden>›</span>
+            <span>{kreamCat}</span>
           </div>
-        ) : null}
-      </header>
-      <section className="section" style={{ paddingTop: 0 }}>
-        <Parts spec={spec} sel={sel} r={r} onChange={onSel} />
+          <SiblingBar spec={spec} onSelect={onSwitchModel} />
+          <div className="kream-title-row">
+            <div className="kream-brand-line">
+              <span className="kream-brand">{spec.brand || "TECH"}</span>
+              {parsed.grade ? <span className="grade-badge">{parsed.grade}</span> : null}
+              {yearSpan(spec) ? <span className="meta">{yearSpan(spec)}</span> : null}
+            </div>
+            <h1>{parsed.isKreamTitle ? parsed.raw : spec.name}</h1>
+            {parsed.isKreamTitle && parsed.raw.toLowerCase() !== spec.name.toLowerCase() ? (
+              <div className="kream-subname">{spec.name}</div>
+            ) : null}
+          </div>
+
+          <div className="kream-meta-bar">
+            <div className="km-cell">
+              <span className="km-k">확정 사양</span>
+              <span className="km-v">{summaryConfigLine(r)}</span>
+            </div>
+            <div className="km-cell">
+              <span className="km-k">출시 연도</span>
+              <span className="km-v num">{yearSpan(spec) || r.variant.label}</span>
+            </div>
+            <div className="km-cell">
+              <span className="km-k">등록 단위 연동</span>
+              <span className="km-v">KREAM ONE SIZE 매물 → 옵션 통합 시뮬레이션</span>
+            </div>
+            <div className="km-cell km-cta">
+              <a className="btn solid sm" href={kreamUrl} target="_blank" rel="noopener noreferrer">
+                KREAM에서 이 매물 시세 보기 ↗
+              </a>
+            </div>
+          </div>
+
+          <div className="actions">
+            <button className="btn solid" onClick={() => setAdding((x) => !x)} aria-expanded={adding}>
+              + 다른 기기와 1:1 비교
+            </button>
+            <button className="btn" onClick={onRefresh}>
+              사양 다시 검색
+            </button>
+          </div>
+          {adding ? (
+            <div className="add-form">
+              <SearchBox onSubmit={onAdd} cta="비교" autoFocus label="비교할 기기" placeholder="비교할 기기 또는 KREAM 상품명" />
+            </div>
+          ) : null}
+
+          <nav className="kream-pdp-tabs" aria-label="KREAM 상세페이지 탭 프레임">
+            <a href="#pdp-top" onClick={(e) => { e.preventDefault(); window.scrollTo({ top: 0, behavior: "smooth" }); }}>
+              상품
+            </a>
+            <a href={kreamUrl} target="_blank" rel="noopener noreferrer">
+              체결 시세 ↗
+            </a>
+            <span className="on" aria-current="page">
+              상세 스펙 · 체급 (DELTA.)
+            </span>
+            {rivals.length > 0 ? <a href="#kream-rivals">1:1 비교 추천</a> : null}
+          </nav>
+        </header>
+      ) : (
+        <header className="dev-head">
+          <SiblingBar spec={spec} onSelect={onSwitchModel} />
+          <div className="kream-brand-line">
+            <Meta spec={spec} />
+            {parsed.grade ? <span className="grade-badge">{parsed.grade}</span> : null}
+          </div>
+          <h1>{spec.name}</h1>
+          <div className="actions">
+            <button className="btn solid" onClick={() => setAdding((x) => !x)} aria-expanded={adding}>
+              + 비교 기기 추가
+            </button>
+            <button className="btn" onClick={onRefresh}>
+              다시 검색
+            </button>
+          </div>
+          {adding ? (
+            <div className="add-form">
+              <SearchBox onSubmit={onAdd} cta="비교" autoFocus label="비교할 기기" placeholder="비교할 기기 이름" />
+            </div>
+          ) : null}
+        </header>
+      )}
+
+      <section className="section" style={{ paddingTop: viewMode === "kream" ? 24 : 0 }}>
+        <Parts
+          spec={spec}
+          sel={effSel}
+          r={r}
+          onChange={onSel}
+          onInjectChip={handleInjectChip}
+          kreamSearchUrl={viewMode === "kream" ? kreamUrl : undefined}
+        />
       </section>
+
       {metrics.length > 0 ? (
         <section className="section">
           <h2>핵심 수치</h2>
@@ -348,10 +498,12 @@ export function SingleView({
           </div>
         </section>
       ) : null}
+
       <section className="section">
         <h2>체급 그래프</h2>
         <GraphPanel entries={[{ key: "a", label: spec.name, metrics }]} />
       </section>
+
       {r.variant.cpus.length + r.variant.gpus.length > 0 ? (
         <section className="section">
           <div className="sec-title">
@@ -361,13 +513,34 @@ export function SingleView({
           <Bars r={r} />
         </section>
       ) : null}
+
       <section className="section">
         <h2>상세 제원</h2>
         <SpecTable r={r} />
       </section>
+
+      {rivals.length > 0 ? (
+        <section className="section" id="kream-rivals">
+          <h2>1:1 비교 추천</h2>
+          <p className="meta" style={{ marginTop: -8, marginBottom: 14 }}>
+            전작 리퍼비시·동급 인기 기기를 누르면 현재 페이지에서 바로 대칭 1:1 수치 비교로 전환됩니다.
+          </p>
+          <div className="rival-chips">
+            {rivals.map((rv) => (
+              <button key={rv.query} type="button" className="rival-chip" onClick={() => onAdd(rv.query)}>
+                {rv.grade ? <span className="grade-badge sm">{rv.grade}</span> : null}
+                <span>{rv.label}</span>
+                <span className="meta">비교 →</span>
+              </button>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
       <section className="section">
         <h2>출처</h2>
         <SourcesList sources={spec.sources} />
+        <p className="disclaimer">{REFURB_DISCLAIMER}</p>
       </section>
     </main>
   );
@@ -388,7 +561,6 @@ function CompareSheet({ a, b }: { a: Metric[]; b: Metric[] }) {
           const m = row[side];
           if (!m) return <div className="v na">정보 없음</div>;
           const cls = row.winner === null ? "tie" : row.winner === "tie" ? "tie" : row.winner === side ? "win" : "lose";
-          // 낮을수록 좋은 지표는 막대를 뒤집지 않고 실제 값 비율 그대로 보여준다
           return (
             <>
               <div className={`v ${cls}`}>
@@ -453,6 +625,8 @@ function CompareSpecTable({ ra, rb }: { ra: Resolved; rb: Resolved }) {
 export function CompareView({
   specs,
   sel,
+  viewMode,
+  onViewMode,
   onSel,
   onReplace,
   onRemove,
@@ -461,6 +635,8 @@ export function CompareView({
 }: {
   specs: { a: DeviceSpec; b: DeviceSpec };
   sel: { a: Selection; b: Selection };
+  viewMode: DisplayMode;
+  onViewMode: (m: DisplayMode) => void;
   onSel: (side: "a" | "b", s: Selection) => void;
   onReplace: (side: "a" | "b", q: string) => void;
   onRemove: (side: "a" | "b") => void;
@@ -468,30 +644,56 @@ export function CompareView({
   onPatchSpec: (side: "a" | "b", next: DeviceSpec) => void;
 }) {
   const [editing, setEditing] = useState<"a" | "b" | null>(null);
-  const ra = resolve(specs.a, sel.a);
-  const rb = resolve(specs.b, sel.b);
+  const pa = parseKreamQuery(specs.a.query);
+  const pb = parseKreamQuery(specs.b.query);
+  const effA = applyKreamPreselect(specs.a, pa, sel.a);
+  const effB = applyKreamPreselect(specs.b, pb, sel.b);
+  const ra = resolve(specs.a, effA);
+  const rb = resolve(specs.b, effB);
   const ma = metricsOf(specs.a, ra);
   const mb = metricsOf(specs.b, rb);
+
   return (
     <main className="fade-in">
       <div className="cmp-head">
         <div className="wrap cols">
-          {(["a", "b"] as const).map((s) => (
-            <div className="nm" key={s}>
-              <i style={{ background: COLORS[s] }} aria-hidden />
-              <span>{specs[s].name}</span>
-            </div>
-          ))}
+          {(["a", "b"] as const).map((s) => {
+            const p = s === "a" ? pa : pb;
+            return (
+              <div className="nm" key={s}>
+                <i style={{ background: COLORS[s] }} aria-hidden />
+                <span>{specs[s].name}</span>
+                {p.grade ? <span className="grade-badge sm">{p.grade}</span> : null}
+              </div>
+            );
+          })}
         </div>
       </div>
+
       <div className="wrap">
-        <section className="section cols">
+        <ModeBar mode={viewMode} onChange={onViewMode} />
+        <section className="section cols" style={{ paddingTop: 12 }}>
           {(["a", "b"] as const).map((s) => {
             const r = s === "a" ? ra : rb;
+            const p = s === "a" ? pa : pb;
+            const eff = s === "a" ? effA : effB;
+            const kUrl = buildKreamSearchUrl(specs[s], r);
             return (
               <div className="col" key={s}>
+                {viewMode === "kream" ? (
+                  <div className="kream-crumb">
+                    <span>SHOP</span>
+                    <span aria-hidden>›</span>
+                    <span>테크</span>
+                    <span aria-hidden>›</span>
+                    <span>{kreamBreadcrumbCategory(specs[s])}</span>
+                  </div>
+                ) : null}
                 <SiblingBar spec={specs[s]} onSelect={(m) => onReplace(s, m)} />
-                <Meta spec={specs[s]} />
+                <div className="kream-brand-line">
+                  <Meta spec={specs[s]} />
+                  {p.grade ? <span className="grade-badge">{p.grade}</span> : null}
+                </div>
                 <h1>{specs[s].name}</h1>
                 <div className="actions">
                   <button className="btn" onClick={() => setEditing(editing === s ? null : s)} aria-expanded={editing === s}>
@@ -507,29 +709,42 @@ export function CompareView({
                 </div>
                 {editing === s ? (
                   <div className="add-form">
-                    <SearchBox onSubmit={(q) => { setEditing(null); onReplace(s, q); }} cta="바꾸기" autoFocus label={`기기 ${s.toUpperCase()} 바꾸기`} placeholder="다른 기기 이름" />
+                    <SearchBox onSubmit={(q) => { setEditing(null); onReplace(s, q); }} cta="바꾸기" autoFocus label={`기기 ${s.toUpperCase()} 바꾸기`} placeholder="다른 기기 또는 KREAM 상품명" />
                   </div>
                 ) : null}
                 <div style={{ marginTop: 20 }}>
-                  <Parts spec={specs[s]} sel={sel[s]} r={r} onChange={(x) => onSel(s, x)} />
+                  <Parts
+                    spec={specs[s]}
+                    sel={eff}
+                    r={r}
+                    onChange={(x) => onSel(s, x)}
+                    onInjectChip={(part, opt, src) => {
+                      onPatchSpec(s, injectChipIntoSpec(specs[s], r.variant.id, part, opt, src));
+                      onSel(s, { ...eff, v: r.variant.id, [part]: opt.id });
+                    }}
+                    kreamSearchUrl={viewMode === "kream" ? kUrl : undefined}
+                  />
                 </div>
               </div>
             );
           })}
         </section>
+
         <section className="section">
           <h2>체급 그래프</h2>
           <GraphPanel
             entries={[
-              { key: "a", label: specs.a.name, metrics: ma },
-              { key: "b", label: specs.b.name, metrics: mb },
+              { key: "a", label: pa.grade ? `${specs.a.name} (${pa.grade.split(" ")[0]})` : specs.a.name, metrics: ma },
+              { key: "b", label: pb.grade ? `${specs.b.name} (${pb.grade.split(" ")[0]})` : specs.b.name, metrics: mb },
             ]}
           />
         </section>
+
         <section className="section">
           <h2>수치 비교</h2>
           <CompareSheet a={ma} b={mb} />
         </section>
+
         <section className="section">
           <h2>상세 제원</h2>
           <div className="spec-row c3" style={{ fontWeight: 700 }}>
@@ -539,9 +754,11 @@ export function CompareView({
           </div>
           <CompareSpecTable ra={ra} rb={rb} />
         </section>
+
         <section className="section">
           <h2>출처</h2>
           <SourcesList sources={[...specs.a.sources, ...specs.b.sources.filter((s) => !specs.a.sources.some((x) => x.url === s.url))]} />
+          <p className="disclaimer">{REFURB_DISCLAIMER}</p>
         </section>
       </div>
     </main>

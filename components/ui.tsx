@@ -7,10 +7,19 @@ export function Tabs<T extends string>({ items, value, onChange, label }: { item
   const ref = useRef<HTMLDivElement>(null);
   const [cap, setCap] = useState<{ x: number; w: number } | null>(null);
   useLayoutEffect(() => {
-    const el = ref.current?.querySelector<HTMLButtonElement>(`button[data-id="${CSS.escape(value)}"]`);
-    if (!el) return;
-    setCap({ x: el.offsetLeft, w: el.offsetWidth });
-    el.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    const root = ref.current;
+    if (!root) return;
+    const measure = () => {
+      const el = root.querySelector<HTMLButtonElement>(`button[data-id="${CSS.escape(value)}"]`);
+      if (!el) return;
+      setCap({ x: el.offsetLeft, w: el.offsetWidth });
+    };
+    measure();
+    const el = root.querySelector<HTMLButtonElement>(`button[data-id="${CSS.escape(value)}"]`);
+    el?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    ro?.observe(root);
+    return () => ro?.disconnect();
   }, [value, items.length]);
   return (
     <div className="tabs" role="tablist" aria-label={label} ref={ref}>
@@ -29,8 +38,16 @@ export function Seg<T extends string>({ items, value, onChange, label }: { items
   const ref = useRef<HTMLDivElement>(null);
   const [cap, setCap] = useState<{ x: number; w: number } | null>(null);
   useLayoutEffect(() => {
-    const el = ref.current?.querySelector<HTMLButtonElement>(`button[data-id="${CSS.escape(value)}"]`);
-    if (el) setCap({ x: el.offsetLeft - 3, w: el.offsetWidth });
+    const root = ref.current;
+    if (!root) return;
+    const measure = () => {
+      const el = root.querySelector<HTMLButtonElement>(`button[data-id="${CSS.escape(value)}"]`);
+      if (el) setCap({ x: el.offsetLeft - 3, w: el.offsetWidth });
+    };
+    measure();
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null;
+    ro?.observe(root);
+    return () => ro?.disconnect();
   }, [value]);
   return (
     <div className="seg" role="group" aria-label={label} ref={ref}>

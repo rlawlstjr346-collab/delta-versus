@@ -60,15 +60,85 @@ a { color: inherit; }
 .search.big input { height: clamp(56px, 1.6vw + 44px, 88px); font-size: var(--fs-2); padding-left: clamp(20px, 1.4vw, 32px); }
 .search.big button { height: calc(clamp(56px, 1.6vw + 44px, 88px) - 12px); margin: 6px; padding: 0 clamp(18px, 1.4vw, 32px); }
 
-/* ── 홈 ── */
-.home { min-height: calc(100dvh - 120px); display: flex; flex-direction: column; justify-content: center; padding-block: clamp(48px, 8vh, 160px); }
-.home h1 { font-size: var(--fs-4); line-height: 1.12; letter-spacing: -0.035em; margin: 0 0 clamp(12px, 1vw, 24px); font-weight: 750; }
-.home p.lead { color: var(--ink-2); font-size: var(--fs-2); margin: 0 0 clamp(28px, 3vw, 56px); max-width: 40em; }
-.home .search { max-width: 760px; }
-.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 20px; }
-.chip { border: 1px solid var(--line-2); background: #fff; border-radius: 999px; padding: 6px 14px; font-size: var(--fs-0); cursor: pointer; transition: border-color 160ms var(--ease), transform 160ms var(--ease); }
-.chip:hover { border-color: var(--ink); }
-.chip:active { transform: scale(0.97); }
+/* ── 홈 (KREAM 테크 10대 카테고리 + 1:1 매치업) ── */
+.home-kream { padding-top: clamp(28px, 4vh, 64px); }
+.hero-band { padding-bottom: clamp(28px, 3vw, 56px); border-bottom: 1px solid var(--line); }
+.hero-band h1 { font-size: var(--fs-4); line-height: 1.12; letter-spacing: -0.035em; margin: 10px 0 clamp(12px, 1vw, 20px); font-weight: 750; }
+.hero-band p.lead { color: var(--ink-2); font-size: var(--fs-1); margin: 0 0 clamp(20px, 2.2vw, 36px); max-width: 44em; }
+.hero-band .search { max-width: 820px; }
+
+.cat-tabs { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding-bottom: 12px; margin-bottom: 4px; border-bottom: 1px solid var(--line); }
+.cat-tabs::-webkit-scrollbar { display: none; }
+.cat-tabs button { flex: none; border: 1px solid var(--line-2); background: #fff; color: var(--ink-2); border-radius: 999px; padding: 6px 14px; font-size: var(--fs-0); font-weight: 600; cursor: pointer; white-space: nowrap; transition: background-color 160ms var(--ease), color 160ms var(--ease), border-color 160ms var(--ease); }
+.cat-tabs button:hover { border-color: var(--ink); color: var(--ink); }
+.cat-tabs button.on { background: var(--ink); border-color: var(--ink); color: #fff; }
+
+.cat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); column-gap: clamp(16px, 2.5vw, 40px); }
+.cat-item { text-align: left; background: transparent; border: 0; border-bottom: 1px solid var(--line); padding: 14px 0; cursor: pointer; display: flex; flex-direction: column; gap: 4px; transition: opacity 160ms var(--ease), transform 160ms var(--ease); }
+.cat-item:hover .cat-ko { color: var(--win); }
+.cat-item:active { transform: translateY(1px); }
+.cat-item-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cat-brand { font-size: var(--fs-0); font-weight: 700; color: var(--ink); letter-spacing: -0.01em; }
+.cat-ko { font-size: var(--fs-1); font-weight: 600; color: var(--ink); line-height: 1.35; transition: color 160ms var(--ease); }
+.cat-en { font-size: clamp(11px, 0.2vw + 9.5px, 14px); color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.new-tag { font-size: 11px; font-weight: 600; color: var(--ink-2); }
+
+.match-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); column-gap: clamp(16px, 2.5vw, 40px); }
+.match-item { text-align: left; background: transparent; border: 0; border-bottom: 1px solid var(--line); padding: 16px 0; cursor: pointer; display: flex; flex-direction: column; gap: 6px; transition: opacity 160ms var(--ease); }
+.match-item:hover .match-vs { color: var(--win); }
+.match-tag { font-size: 12px; font-weight: 700; color: var(--win); letter-spacing: -0.01em; }
+.match-vs { font-size: var(--fs-1); font-weight: 700; color: var(--ink); display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; transition: color 160ms var(--ease); }
+.match-vs .vs { font-size: var(--fs-0); font-weight: 500; color: var(--ink-2); }
+
+/* ── KREAM 상세페이지 적용 뷰 프레임 ── */
+.mode-bar { display: flex; justify-content: flex-end; padding-top: clamp(14px, 1.5vw, 24px); }
+.kream-pdp-head { padding: 14px 0 0; }
+.kream-crumb { display: flex; align-items: center; gap: 6px; font-size: var(--fs-0); color: var(--ink-2); margin-bottom: 10px; flex-wrap: wrap; }
+.kream-brand-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.kream-brand { font-size: var(--fs-0); font-weight: 800; letter-spacing: -0.01em; color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+.kream-title-row h1 { font-size: var(--fs-3); line-height: 1.18; letter-spacing: -0.03em; margin: 0; font-weight: 750; }
+.kream-subname { font-size: var(--fs-0); color: var(--ink-2); margin-top: 4px; }
+
+.grade-badge { display: inline-flex; align-items: center; border: 1px solid #1d1d1f; color: #1d1d1f; background: #fff; border-radius: 999px; padding: 2px 9px; font-size: 12px; font-weight: 700; line-height: 1.4; white-space: nowrap; }
+.grade-badge.sm { padding: 1px 7px; font-size: 11px; }
+
+.kream-meta-bar { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 20px; margin-top: 18px; padding: 14px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); align-items: center; }
+.km-cell { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.km-k { font-size: 12px; color: var(--ink-2); }
+.km-v { font-size: var(--fs-0); font-weight: 600; color: var(--ink); line-height: 1.35; }
+.km-cta { align-items: flex-end; }
+.km-cta a { text-decoration: none; white-space: nowrap; }
+
+.kream-pdp-tabs { display: flex; gap: clamp(16px, 2.5vw, 32px); overflow-x: auto; scrollbar-width: none; margin-top: 22px; border-bottom: 1px solid var(--line); }
+.kream-pdp-tabs::-webkit-scrollbar { display: none; }
+.kream-pdp-tabs > a, .kream-pdp-tabs > span { flex: none; padding: 12px 2px; font-size: var(--fs-0); font-weight: 600; color: var(--ink-2); text-decoration: none; white-space: nowrap; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.kream-pdp-tabs > a:hover { color: var(--ink); }
+.kream-pdp-tabs > span.on { color: var(--ink); font-weight: 700; border-bottom-color: var(--ink); }
+
+/* ── 부품 도구줄 + D1 칩 대입 슬롯 ── */
+.parts-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 14px; }
+.kream-link { text-decoration: none; color: var(--win); border-color: var(--win); }
+.kream-link:hover { background: var(--win); color: #fff; }
+
+.chip-slot { margin-top: 12px; padding: 14px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.chip-slot-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.chip-part-toggle { display: inline-flex; border: 1px solid var(--line-2); border-radius: 999px; padding: 2px; background: var(--surface); }
+.chip-part-toggle button { border: 0; background: transparent; border-radius: 999px; padding: 4px 12px; font-size: 12px; font-weight: 700; color: var(--ink-2); cursor: pointer; }
+.chip-part-toggle button.on { background: var(--ink); color: #fff; }
+.chip-slot-bar input { flex: 1; min-width: 200px; border: 1px solid var(--line-2); border-radius: 999px; padding: 7px 14px; font-size: var(--fs-0); background: #fff; }
+.chip-results { list-style: none; margin: 10px 0 0; padding: 0; }
+.chip-results li { border-top: 1px solid var(--line); }
+.chip-results button { width: 100%; border: 0; background: transparent; padding: 9px 2px; display: flex; justify-content: space-between; align-items: center; gap: 12px; text-align: left; cursor: pointer; font-size: var(--fs-0); }
+.chip-results button:hover .cn { color: var(--win); }
+.chip-results .cn { font-weight: 600; color: var(--ink); }
+.chip-results .cs { color: var(--ink-2); white-space: nowrap; }
+
+/* ── 1:1 추천 비교 칩 & 리퍼 안내문 ── */
+.rival-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.rival-chip { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--line-2); background: #fff; border-radius: 999px; padding: 8px 14px; font-size: var(--fs-0); font-weight: 600; cursor: pointer; transition: border-color 160ms var(--ease), transform 160ms var(--ease); }
+.rival-chip:hover { border-color: var(--ink); }
+.rival-chip:active { transform: scale(0.98); }
+.disclaimer { margin: 18px 0 0; padding-top: 12px; border-top: 1px solid var(--line); font-size: clamp(11px, 0.2vw + 9.5px, 14px); color: var(--ink-2); line-height: 1.55; }
 
 /* ── 로딩 ── */
 .loading { padding-block: clamp(40px, 8vh, 140px); }
@@ -239,6 +309,11 @@ a { color: inherit; }
 .fade-in { animation: fadeIn 320ms var(--ease) both; }
 @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 
+@media (max-width: 820px) {
+  .kream-meta-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .km-cta { align-items: flex-start; grid-column: 1 / -1; }
+}
+
 @media (max-width: 640px) {
   .bar-row { grid-template-columns: minmax(0, 1fr) 5.5em; }
   .bar-row .track { grid-column: 1 / -1; grid-row: 2; }
@@ -246,6 +321,8 @@ a { color: inherit; }
   .spec-row.c3 .k { grid-column: 1 / -1; }
   .spec-row:not(.c3) { grid-template-columns: minmax(0, 7em) minmax(0, 1fr); }
   .topbar .wordmark { font-size: 18px; }
+  .mode-bar { justify-content: flex-start; }
+  .kream-meta-bar { grid-template-columns: 1fr; }
 }
 
 @media (prefers-reduced-motion: reduce) {
