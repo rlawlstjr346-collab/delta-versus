@@ -61,19 +61,23 @@ export function Seg<T extends string>({ items, value, onChange, label }: { items
   );
 }
 
-export function PartSelect({ label, options, value, onChange }: { label: string; options: Array<{ id: string; label: string }>; value?: string; onChange: (id: string) => void }) {
+export function PartSelect({ label, options, value, onChange, aside }: { label: string; options: Array<{ id: string; label: string }>; value?: string; onChange: (id: string) => void; aside?: React.ReactNode }) {
   if (options.length === 0) return null;
   const id = `ps-${label}-${Math.abs(hash(options.map((o) => o.id).join()))}`;
   if (options.length === 1)
     return (
       <div className="part">
-        <span className="lbl">{label}</span>
+        <span className="lbl">
+          {label} {aside}
+        </span>
         <span className="fixed">{options[0].label}</span>
       </div>
     );
   return (
     <div className="part">
-      <label htmlFor={id}>{label}</label>
+      <span className="lbl">
+        <label htmlFor={id}>{label}</label> {aside}
+      </span>
       <div className="select">
         <select id={id} value={value ?? options[0].id} onChange={(e) => onChange(e.target.value)}>
           {options.map((o) => (

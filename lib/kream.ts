@@ -148,9 +148,10 @@ export function parseKreamQuery(input: string): ParsedKreamQuery {
     .replace(/\[[^\]]*(?:등급|Grade|쿠폰|사은품|무료배송|빠른배송)[^\]]*\]/gi, " ")
     .replace(/\((?:국내\s*정식\s*발매[^)]*|Korean\s*Ver\.?|SIEK[^)]*|소니\s*코리아[^)]*|\d+colors?)\)/gi, " ")
     .replace(/(?:리퍼비시|refurbished|미개통|자급제|풀박스|납품취소|미개봉|새상품|스탠다드\s*글래스|Standard\s*Glass|나노\s*텍스처|와이파이|Wi-?Fi|셀룰러|Cellular|GPS|4포트|70W\s*USB-?C|96W\s*USB-?C|노이즈\s*캔슬링\s*헤드폰|무선\s*블루투스\s*스피커|블루투스\s*스피커|포터블\s*블루투스\s*스피커|미러리스\s*바디|바디|Body)/gi, " ")
-    .replace(/(?:RAM|램|메모리)\s*\d{1,3}\s*(?:GB|G|기가)/gi, " ")
-    .replace(/\d{1,3}\s*(?:GB|G|기가)\s*(?:RAM|램|메모리)/gi, " ")
-    .replace(/(?:SSD\s*)?\d+(?:\.\d+)?\s*(?:TB|테라|GB|G|기가)\s*(?:SSD)?/gi, " ")
+    // 용량 단위는 독립 토큰일 때만 지운다 — "T14 Gen 5"의 "14 G"처럼 모델번호·다음 단어를 삼키지 않도록 앞뒤 경계를 둔다
+    .replace(/(?:RAM|램|메모리)\s*\d{1,3}\s*(?:GB|G|기가)(?![a-z])/gi, " ")
+    .replace(/(?<![a-z\d])\d{1,3}\s*(?:GB|G|기가)(?![a-z])\s*(?:RAM|램|메모리)/gi, " ")
+    .replace(/(?:SSD\s*)?(?<![a-z\d.])\d+(?:\.\d+)?\s*(?:TB|테라|GB|G|기가)(?![a-z])\s*(?:SSD)?/gi, " ")
     .replace(/\b(?:SSD)\b/gi, " ")
     .replace(/\b\d{1,2}\s*(?:코어|-?core|c)\b/gi, " ")
     .replace(/\b(?:GDDR7|GDDR6X?|FE)\b/gi, " ")

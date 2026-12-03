@@ -94,3 +94,15 @@ describe("KREAM declarative model registry & query parser", () => {
     expect(decodeURIComponent(url)).toContain("512GB");
   });
 });
+
+describe("parseKreamQuery — 모델번호 보존", () => {
+  it("T14 Gen 5 의 '14 G'를 용량으로 오인해 지우지 않는다", () => {
+    expect(parseKreamQuery("ThinkPad T14 Gen 5").cleanQuery).toBe("ThinkPad T14 Gen 5");
+    expect(parseKreamQuery("ThinkPad X1 Carbon Gen 13").cleanQuery).toBe("ThinkPad X1 Carbon Gen 13");
+  });
+  it("독립 용량 토큰은 계속 지운다", () => {
+    expect(parseKreamQuery("[S등급] 리퍼비시 2024 맥미니 M4 512GB SSD 16GB RAM 실버").cleanQuery).toBe("2024 맥미니 M4");
+    expect(parseKreamQuery("갤럭시 S25 울트라 512GB 블랙").cleanQuery).toBe("갤럭시 S25 울트라");
+    expect(parseKreamQuery("맥북 프로 14 M4 1TB 24기가 램").cleanQuery).toBe("맥북 프로 14 M4");
+  });
+});

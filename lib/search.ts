@@ -228,11 +228,14 @@ async function collectGoldenDocs(apiKey: string, model: string, category: Source
             chars: 22_000,
           })
         : Promise.resolve([] as Doc[]),
-      tavilySearch(apiKey, `${model} ${platHint}Platform Specifications Spec PDF`, terms, {
-        includeDomains: ["psref.lenovo.com"],
-        maxResults: 4,
-        chars: 20_000,
-      }),
+      // Intel · AMD 플랫폼 PSREF 를 따로 찾아 양쪽 CPU 옵션을 모두 확보한다
+      hasVendor
+        ? tavilySearch(apiKey, `${model} Platform Specifications Spec PDF`, terms, { includeDomains: ["psref.lenovo.com"], maxResults: 4, chars: 20_000 })
+        : Promise.all(
+            ["Intel", "AMD"].map((plat) =>
+              tavilySearch(apiKey, `${model} ${plat} Platform Specifications Spec PDF`, terms, { includeDomains: ["psref.lenovo.com"], maxResults: 3, chars: 18_000 }),
+            ),
+          ).then((x) => x.flat()),
       tavilySearch(apiKey, `${model} ${platHint}${hasSpecificGen ? "" : "2025 2026 "}review specifications display nits weight battery ports`, terms, {
         includeDomains: ["notebookcheck.net", "laptopmedia.com"],
         maxResults: 4,
@@ -251,8 +254,9 @@ async function collectGoldenDocs(apiKey: string, model: string, category: Source
     ]);
     collected.push(...extPdfs, ...extHw.filter((x): x is Doc => !!x));
   } else if (category === "windows_laptop") {
-    const platHint = /\b(intel|amd|ryzen|core|snapdragon)\b/i.test(model) ? "" : "Intel AMD ";
-    const [hwDocs, pdfDocs] = await Promise.all([
+    const hasVendor = /\b(intel|amd|ryzen|core|snapdragon)\b/i.test(model);
+    const platHint = hasVendor ? "" : "Intel AMD ";
+    const [hwDocs, pdfDocs, amdDocs] = await Promise.all([
       tavilySearch(apiKey, `${model} ${platHint}review full specifications processor graphics display nits battery weight ports`, terms, {
         includeDomains: ["notebookcheck.net", "laptopmedia.com"],
         maxResults: 5,
@@ -262,8 +266,16 @@ async function collectGoldenDocs(apiKey: string, model: string, category: Source
         maxResults: 4,
         chars: 14_000,
       }),
+      // Intel 리뷰에 묻히기 쉬운 AMD 플랫폼 CPU 옵션을 별도로 확보
+      hasVendor
+        ? Promise.resolve([] as Doc[])
+        : tavilySearch(apiKey, `${model} AMD Ryzen processor options specifications`, terms, {
+            includeDomains: ["notebookcheck.net", "laptopmedia.com"],
+            maxResults: 3,
+            chars: 10_000,
+          }),
     ]);
-    collected.push(...hwDocs, ...pdfDocs);
+    collected.push(...hwDocs, ...pdfDocs, ...amdDocs);
     const shortPdfs = pdfDocs.filter((d) => /\.pdf$/i.test(d.url) && d.text.length < 5000).slice(0, 2).map((d) => d.url);
     if (shortPdfs.length) collected.push(...(await tavilyExtract(apiKey, shortPdfs, terms, 18_000)));
   } else if (category === "apple_mac") {
@@ -423,7 +435,8 @@ function docsBlock(docs: Doc[]): string {
 const EXTRACT_RULES = `Use ONLY facts explicitly written in the documents. Never invent, estimate or recall specs from memory.
 Set "found": true ONLY if the documents explicitly describe this exact, actually released or officially announced product with published specs. If the model does not exist (e.g., an unreleased future model number like iPhone 99) or the documents only describe different models, return {"found": false}.
 NEVER produce a generic "... Series" sheet — focus strictly on the resolved concrete model.
-A different suffix is a different model (e.g., T480 ≠ T480s; P16v ≠ P16s ≠ P16; a7C II ≠ a7C R). Different generations / release years / platforms / chip tiers of the SAME model are separate variants.
+A different suffix is a different model (e.g., T480 ≠ T480s; P16v ≠ P16s ≠ P16; a7C II ≠ a7C R). Different generations / release years / chip tiers of the SAME model are separate variants.
+Windows laptops sold with BOTH Intel and AMD platforms in the same generation (e.g., ThinkPad T14 Gen 5 Intel / AMD): MERGE both platforms into ONE variant for that generation, listing every Intel AND every AMD CPU in cpus[] and each platform's integrated GPU in gpus[]. Never drop one platform.
 If the search names a product line plus a chip/generation (e.g., "Mac mini M5"), include every chip tier from the same and adjacent release years found in the documents as separate variants (e.g., "M5 Pro · 2026", "M6 · 2026"), keeping each chip's exact CPU/GPU core counts and RAM options strictly separated per variant, with the variant matching the search first.`;
 
 function extractPrompt(query: string, resolvedModel: string, docs: Doc[]): string {
@@ -449,20 +462,20 @@ Return JSON:
    "storages": [{"label": "every selectable storage option (예: 256GB SSD, 512GB SSD, 1TB SSD)", "gb": 256}],
    "batteries": [{"label": "list EACH battery option or dual-battery combination as its OWN separate array entry — never merge multiple capacities into one string (e.g. separate items for 24Wh+24Wh (48Wh), 24Wh+48Wh (72Wh), 24Wh+72Wh (96Wh))", "wh": 96, "mah": 5000}],
    "physical": {"weightG": 0, "thicknessMm": 0, "batteryWh": 0, "batteryMah": 0, "displayInch": 0, "brightnessNits": 0, "refreshHz": 0, "sensorMp": 0, "burstFps": 0, "videoK": 0, "driverMm": 0, "batteryHours": 0},
-   "specGroups": [{"title": "한국어 그룹명 (프로세서 · 그래픽 · 디스플레이 · 메모리·저장공간 · 포트·연결 · 배터리·전원 · 크기·무게 · 카메라 · 오디오 · 기타)", "rows": [{"label": "쉬운 한국어 항목명", "value": "값 (단위 포함, ®/™ 노이즈 제거)"}]}]
+   "specGroups": []
   }
  ],
  "benchmarks": [{"chip": "EXACTLY the same string as one cpus[].name or gpus[].name", "key": "gb6Single|gb6Multi|gb6Gpu|other", "name": "e.g. Geekbench 6 Single-Core, Geekbench 6 OpenCL, Cinebench R23 Multi-Core", "api": "OpenCL|Vulkan|Metal (gb6Gpu only)", "value": 1234, "url": "URL of the document where this exact number is written"}]
 }
 Critical completeness rules:
 - Extract EVERY factory CTO option present in the documents:
-  * Laptops/workstations: EVERY CPU option (e.g., all 7 CPUs on T480, all Lunar Lake/Arrow Lake CPUs on X1 Carbon Gen 13, all Core Ultra H CPUs on P16v Gen 2), ALWAYS include the integrated GPU (e.g. Intel Arc Graphics 140V, Intel UHD Graphics 620) PLUS every discrete GPU (MX150, RTX 500/1000/2000/3000 Ada), EVERY display panel with brightnessNits & refreshHz, EVERY battery option (including 24Wh+24Wh / 24Wh+48Wh / 24Wh+72Wh dual batteries), RAM, storage, weightG, and all ports in specGroups.
+  * Laptops/workstations: EVERY CPU option (e.g., all 7 CPUs on T480, all Lunar Lake/Arrow Lake CPUs on X1 Carbon Gen 13, all Core Ultra H CPUs on P16v Gen 2, and both Intel Core Ultra AND AMD Ryzen PRO CPUs on T14 Gen 5), ALWAYS include the integrated GPU (e.g. Intel Arc Graphics 140V, AMD Radeon 780M, Intel UHD Graphics 620) PLUS every discrete GPU (MX150, RTX 500/1000/2000/3000 Ada), EVERY display panel with brightnessNits & refreshHz, EVERY battery option (including 24Wh+24Wh / 24Wh+48Wh / 24Wh+72Wh dual batteries), RAM, storage and starting weightG.
   * Apple Silicon (Mac mini, MacBook): Separate each chip tier (e.g. M6 vs M5 Pro) into its own variant, with exact CPU core configs (e.g. Apple M5 Pro 15-core, Apple M5 Pro 18-core; Apple M6 12-core) in cpus[], exact GPU core configs (e.g. Apple M5 Pro 16-core GPU, Apple M5 Pro 20-core GPU; Apple M6 12-core GPU) in gpus[], and ONLY the RAM capacities available for that specific chip in rams[]!
   * Phones/tablets: Put SoC in cpus[] and its integrated GPU (e.g. Qualcomm Adreno 830) in gpus[], every RAM/storage combination in rams[]/storages[], peak brightnessNits, batteryMah, weightG.
-  * Cameras: Leave cpus[] and gpus[] empty; fill physical.sensorMp, physical.burstFps, physical.weightG, physical.videoK, and put battery model/CIPA shots, lens mount, stabilization, AF, ports in specGroups.
+  * Cameras: Leave cpus[] and gpus[] empty; fill physical.sensorMp, physical.burstFps, physical.weightG, physical.videoK.
 - Strip all (R), (TM), ®, ™ noise from every string.
 - physical: omit unknown fields (never write 0).
-- specGroups: aim for 20-35 concise rows covering every port, wireless, display, battery, weight, dimensions, camera, audio.
+- Priority order: (1) correct generation split, (2) the COMPLETE CPU/GPU option list per generation, (3) the core numbers weightG, batteryWh/batteryMah, brightnessNits. Do NOT spend output on long spec tables — leave specGroups as an empty array.
 - benchmarks: only numbers literally written in the documents (our Layer-1 D1 benchmark DB will automatically attach official Geekbench 6 / Cinebench / Time Spy scores for every chip afterwards).
 
 DOCUMENTS:

@@ -6,14 +6,13 @@ import { NOT_FOUND_MESSAGE } from "@/lib/types";
 import Loading, { type LoadingSide } from "./Loading";
 import { SearchBox } from "./ui";
 import { useSpec, type SpecState } from "./useSpec";
-import { CompareView, SingleView, type DisplayMode } from "./Views";
+import { CompareView, SingleView } from "./Views";
 
 const emptySel = (): Record<Side, Selection> => ({ a: {}, b: {} });
 
 export default function DeltaApp({ initial }: { initial: ViewState }) {
   const [view, setView] = useState<ViewState>(initial);
   const [nonce, setNonce] = useState<Record<Side, number>>({ a: 0, b: 0 });
-  const [viewMode, setViewMode] = useState<DisplayMode>("kream");
   const sa = useSpec(view.a, nonce.a);
   const sb = useSpec(view.b, nonce.b);
 
@@ -127,19 +126,12 @@ export default function DeltaApp({ initial }: { initial: ViewState }) {
           <CompareView
             specs={{ a: res.a.spec, b: res.b.spec }}
             sel={view.sel}
-            viewMode={viewMode}
-            onViewMode={setViewMode}
             onSel={(side, s) => commit({ ...view, sel: { ...view.sel, [side]: s } }, false)}
-            onReplace={(side, q) => {
-              setNonce((n) => ({ ...n, [side]: 0 }));
-              commit({ ...view, [side]: q, sel: { ...view.sel, [side]: {} } }, true);
-            }}
             onRemove={(side) => {
               const keep = side === "a" ? "b" : "a";
               setNonce({ a: nonce[keep], b: 0 });
               commit({ a: view[keep], sel: { a: view.sel[keep], b: {} } }, true);
             }}
-            onRefresh={refresh}
             onPatchSpec={(side, next) => (side === "a" ? sa.patchSpec(next) : sb.patchSpec(next))}
           />
         );
@@ -148,14 +140,11 @@ export default function DeltaApp({ initial }: { initial: ViewState }) {
           <SingleView
             spec={res.a.spec}
             sel={view.sel.a}
-            viewMode={viewMode}
-            onViewMode={setViewMode}
             onSel={(s) => commit({ ...view, sel: { ...view.sel, a: s } }, false)}
             onAdd={(q) => {
               setNonce((n) => ({ ...n, b: 0 }));
               commit({ a: view.a, b: q, sel: { a: view.sel.a, b: {} } }, true);
             }}
-            onRefresh={() => refresh("a")}
             onSwitchModel={search}
             onPatchSpec={(next) => sa.patchSpec(next)}
           />
