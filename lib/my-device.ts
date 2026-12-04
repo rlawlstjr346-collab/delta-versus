@@ -115,46 +115,116 @@ export function extractCpuModel(text: string): string | undefined {
     .replace(/\b(?:CPU|Processor)\b/gi, "")
     .replace(/\s+/g, " ")
     .trim();
-  return fallback.length >= 3 ? fallback : undefined;
+  // 모델번호(숫자 4자리 이상 포함 토큰)가 없으면 추정하지 않는다 — 예: "6코어 Intel Core i7"
+  return fallback.length >= 3 && /\b[a-z-]*\d{4,}[a-z]*\b/i.test(fallback) ? fallback : undefined;
 }
 
 export interface ParsedSystemInfo {
+  /** D1 검색용 CPU 모델명 (모델번호가 확인될 때만) */
   cpu?: string;
   ramGb?: number;
+  /** 정제된 GPU 이름 (외장 우선) */
   gpu?: string;
+  /** Apple Silicon 칩 (예: "M3 Pro") — CPU·GPU 를 칩 하나로 매칭한다 */
+  appleChip?: string;
+  /** 시스템 리포트의 총 코어 개수 */
+  cpuCores?: number;
+  /** 모델번호 없이 계열만 보이는 CPU (예: 인텔 Mac "6코어 Intel Core i7") — 검색창 시드로만 쓴다 */
+  cpuHint?: string;
 }
 
-const LABEL = String.raw`[ \t]*[:：\t][ \t]*|[ \t]{2,}`;
+const SEP = String.raw`\s*[:：]\s*|\t+\s*|\s+`;
+const CPU_LABELS = String.raw`processor name|프로세서 이름|프로세서|processor|chip|칩|model name|모델 이름|cpu`;
+const RAM_LABELS = String.raw`installed ram|설치된 ram|installed memory|설치된 메모리|memory|메모리|ram|mem`;
+const GPU_LABELS = String.raw`chipset model|칩셋 모델|graphics card|그래픽 카드|graphics|그래픽|gpu|display adapter|디스플레이 어댑터`;
+const CORE_LABELS = String.raw`total number of cores|총 코어 개수|코어 개수`;
 
-/** 「설정 › 시스템 › 정보」의 [복사] 텍스트(한/영) 또는 리눅스 시스템 정보 텍스트에서 CPU·RAM·GPU 추출 */
+const DISCRETE_RE = /nvidia|geforce|rtx|gtx|quadro|radeon\s*(?:rx|pro|r9|vii)|arc\s*a\d/i;
+
+/** 라벨로 시작하는 줄의 값들 (라벨 다음에 콜론·탭·공백 구분) */
+function valuesOf(lines: string[], labels: string): string[] {
+  const re = new RegExp(`^(?:${labels})(?:${SEP})(.+)$`, "i");
+  return lines.map((l) => l.match(re)?.[1]?.trim()).filter((v): v is string => !!v);
+}
+
+/** lspci 한 줄 → GPU 이름 (예: "... NVIDIA Corporation GA104 [GeForce RTX 3070] (rev a1)" → "NVIDIA GeForce RTX 3070") */
+export function lspciGpu(line: string): string | undefined {
+  const m = line.match(/(?:VGA compatible controller|3D controller|Display controller)\s*:\s*(.+)$/i);
+  if (!m) return undefined;
+  const t = m[1].replace(/\(rev [0-9a-f]+\)/i, "").trim();
+  const brackets = [...t.matchAll(/\[([^\]]+)\]/g)].map((x) => x[1]).filter((b) => !/^AMD\/ATI$/i.test(b));
+  const model = brackets[brackets.length - 1]?.split("/")[0].trim();
+  if (!model) return undefined;
+  if (/nvidia/i.test(t)) return /^nvidia/i.test(model) ? model : `NVIDIA ${model}`;
+  if (/intel/i.test(t)) return /^intel/i.test(model) ? model : `Intel ${model}`;
+  if (/advanced micro devices|amd|ati/i.test(t)) return /^(amd|radeon)/i.test(model) ? (/^amd/i.test(model) ? model : `AMD ${model}`) : undefined;
+  return model;
+}
+
+/** 사양 창의 GPU 표기 정리 — 용량·Max-Q·Mobile 꼬리표 제거 */
+function cleanGpuText(v: string): string | undefined {
+  const t = v
+    .replace(/\(\s*\d+(?:\.\d+)?\s*(?:GB|MB)\s*\)/gi, " ")
+    .replace(/\b\d+(?:\.\d+)?\s*(?:GB|MB)\b/gi, " ")
+    .replace(/\b(?:Max-Q|Mobile|Laptop GPU)\b/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!t || /^apple\s+m\d/i.test(t)) return undefined;
+  return cleanWebglRenderer(t) ?? undefined;
+}
+
+/** Windows 「장치 사양」 · macOS 「이 Mac에 관하여」/시스템 리포트 · Linux lscpu+lspci+free 복붙 텍스트(한/영)에서 CPU·RAM·GPU 추출 */
 export function parseSystemInfo(text: string): ParsedSystemInfo {
   const out: ParsedSystemInfo = {};
   const lines = text.replace(/\r/g, "").split("\n").map((l) => l.trim()).filter(Boolean);
-  const valueOf = (re: RegExp) => {
-    for (const l of lines) {
-      const m = l.match(new RegExp(`^(?:${re.source})(?:${LABEL})(.+)$`, "i"));
-      if (m) return m[1].trim();
-    }
-    return undefined;
-  };
-  const proc = valueOf(/프로세서|processor|cpu|model name|모델 이름|chip|칩/);
-  if (proc) out.cpu = extractCpuModel(proc);
-  else if (lines.length === 1) out.cpu = extractCpuModel(lines[0]);
 
-  const ram = valueOf(/설치된\s*RAM|installed\s*RAM|installed\s*memory|설치된\s*메모리|memory|메모리|RAM/);
-  const rm = ram?.match(/(\d+(?:[.,]\d+)?)\s*(GB|GiB|기가|TB)/i);
-  if (rm) {
-    const v = Number(rm[1].replace(",", "."));
-    const gb = /tb/i.test(rm[2]) ? v * 1024 : v;
-    if (gb >= 1 && gb <= 4096) out.ramGb = Math.round(gb);
+  // CPU · Apple 칩
+  const cpuVals = valuesOf(lines, CPU_LABELS);
+  if (cpuVals.length === 0 && lines.length === 1) cpuVals.push(lines[0]);
+  for (const v of cpuVals) {
+    const chip = appleChipOf(v.replace(/\(R\)|\(TM\)/gi, ""));
+    if (chip) {
+      out.appleChip = chip;
+      out.cpu = `Apple ${chip}`;
+      break;
+    }
+    const model = extractCpuModel(v);
+    if (model) {
+      out.cpu = model;
+      break;
+    }
+    const fam = v.match(/\b(Intel\s+Core\s+i[3579]|AMD\s+Ryzen\s+[3579])\b/i);
+    if (fam && !out.cpuHint) out.cpuHint = fam[1].replace(/\s+/g, " ");
   }
-  const gpu = valueOf(/GPU|그래픽 카드|그래픽|graphics|display adapter|디스플레이 어댑터/);
-  if (gpu) out.gpu = cleanWebglRenderer(gpu) ?? undefined;
+
+  // 코어 수 (시스템 리포트)
+  const cores = valuesOf(lines, CORE_LABELS).map((v) => Number(v.match(/\d+/)?.[0])).find((n) => n > 0);
+  if (cores) out.cpuCores = cores;
+
+  // RAM — 용량 단위가 있는 첫 값 (free -h 의 "31Gi" 포함)
+  for (const v of valuesOf(lines, RAM_LABELS)) {
+    const rm = v.match(/(\d+(?:[.,]\d+)?)\s*(TB|TiB|GB|GiB|Gi|G|기가)\b/i) ?? v.match(/(\d+(?:[.,]\d+)?)\s*(TB|TiB|GB|GiB|Gi|G|기가)/i);
+    if (!rm) continue;
+    const n = Number(rm[1].replace(",", "."));
+    const gb = /^t/i.test(rm[2]) ? n * 1024 : n;
+    if (gb >= 1 && gb <= 4096) {
+      out.ramGb = Math.round(gb);
+      break;
+    }
+  }
+
+  // GPU — 사양 창 라벨 줄 + lspci 줄, 외장 그래픽 우선
+  const gpus = [
+    ...valuesOf(lines, GPU_LABELS).flatMap((v) => v.split(/,\s*(?=[A-Z])/)).map(cleanGpuText),
+    ...lines.map(lspciGpu).map((g) => (g ? cleanGpuText(g) : undefined)),
+  ].filter((g): g is string => !!g);
+  if (!out.appleChip && gpus.length) out.gpu = gpus.find((g) => DISCRETE_RE.test(g)) ?? gpus[0];
   return out;
 }
 
-/** 입력이 복붙 사양 텍스트인지(여러 줄 또는 '프로세서/Processor' 라벨) */
-export const looksLikeSystemInfo = (text: string) => /\n/.test(text.trim()) || /(프로세서|processor|설치된\s*RAM|installed\s*RAM)/i.test(text);
+/** 입력이 복붙 사양 텍스트인지(여러 줄 또는 사양 라벨) */
+export const looksLikeSystemInfo = (text: string) =>
+  /\n/.test(text.trim()) || /(프로세서|processor|설치된\s*RAM|installed\s*RAM|model name|모델 이름|^\s*(?:칩|chip)\s)/i.test(text);
 
 // ── 대표 기준점 · 원터치 프리셋 (모두 D1 chip_benchmarks 실측 행 키) ──
 
@@ -204,10 +274,26 @@ const APPLE_KEYS: Record<string, [string, string]> = {
   "M4 Max": ["m4max", "m4max"],
 };
 
-export function applePreset(chip: string): ChipPreset | null {
-  const k = APPLE_KEYS[chip];
-  if (!k) return null;
-  return { id: `mac-${chip.toLowerCase().replace(/\s+/g, "-")}`, label: chip, name: `내 Mac (Apple ${chip})`, keys: [`cpu:${k[0]}`, `gpu:${k[1]}`] };
+/** 시스템 리포트 총 코어 수로 정확한 CPU 구성 키 (D1 에 있는 것만) */
+const APPLE_CORE_CPU: Record<string, Record<number, string>> = {
+  M1: { 8: "m18" },
+  "M1 Pro": { 8: "m1pro8", 10: "m1pro10" },
+  "M1 Max": { 10: "m1max10" },
+  M2: { 8: "m28" },
+  "M2 Pro": { 10: "m2pro10" },
+  "M3 Pro": { 11: "m3pro11", 12: "m3pro12" },
+  "M3 Max": { 14: "m3max14", 16: "m3max16" },
+  M4: { 8: "m48", 9: "m49", 10: "m410" },
+  "M4 Pro": { 12: "m4pro12", 14: "m4pro14" },
+  "M4 Max": { 14: "m4max14", 16: "m4max16" },
+};
+
+export function applePreset(chip: string, cores?: number): ChipPreset | null {
+  const base = APPLE_KEYS[chip];
+  if (!base) return null;
+  const exact = cores ? APPLE_CORE_CPU[chip]?.[cores] : undefined;
+  const k: [string, string] = exact ? [exact, base[1]] : base;
+  return { id: `mac-${chip.toLowerCase().replace(/\s+/g, "-")}${exact ? `-${cores}` : ""}`, label: chip, name: `내 Mac (Apple ${chip}${exact ? ` ${cores}코어` : ""})`, keys: [`cpu:${k[0]}`, `gpu:${k[1]}`] };
 }
 
 /** Safari 마스킹 시 원터치 알약 */
@@ -331,3 +417,14 @@ export function saveMyDevice(cls: MyClass, spec: DeviceSpec): void {
     // 저장 불가(사생활 보호 모드 등) 시에도 이번 비교는 진행한다
   }
 }
+
+// ── 사양 열기 · 명령어 ──
+
+export const WINDOWS_ABOUT_URL = "ms-settings:about";
+export const MAC_ABOUT_URL = "x-apple.systempreferences:com.apple.SystemProfiler.AboutExtension";
+
+/** 터미널에 결과를 그대로 보여주면서 Wayland/X11 클립보드에도 복사하는 원라이너 (클립보드 도구가 없으면 출력만) */
+export const LINUX_SPEC_COMMAND =
+  "{ lscpu | grep -iE 'Model name|모델 이름'; lspci 2>/dev/null | grep -iE 'vga|3d|display'; free -h | awk '/^Mem:/ {print \"RAM:\", $2}'; } | tee /dev/tty | (wl-copy 2>/dev/null || xclip -selection clipboard 2>/dev/null || xsel -b 2>/dev/null || cat >/dev/null)";
+
+export type DesktopOs = "windows" | "mac" | "linux";

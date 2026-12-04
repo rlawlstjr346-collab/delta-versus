@@ -6,7 +6,9 @@ import {
   MY_QUERY,
   PC_BASELINES,
   PHONE_PILLS,
+  LINUX_SPEC_COMMAND,
   appleChipOf,
+  applePreset,
   asMyDevice,
   bestChipMatch,
   buildMyDeviceSpec,
@@ -15,6 +17,7 @@ import {
   extractCpuModel,
   isModelPreset,
   looksLikeSystemInfo,
+  lspciGpu,
   myClassOf,
   parseSystemInfo,
   rankChips,
@@ -62,6 +65,53 @@ System type\t64-bit operating system, x64-based processor`;
     expect(extractCpuModel("AMD Ryzen AI 9 HX 370 w/ Radeon 890M")).toBe("AMD Ryzen AI 9 HX 370");
     expect(extractCpuModel("AMD Ryzen 7 PRO 7840U")).toBe("AMD Ryzen 7 PRO 7840U");
     expect(looksLikeSystemInfo("i5-12400F")).toBe(false);
+  });
+});
+
+describe("Windows 그래픽 카드 줄 · macOS · Linux 복붙 파서", () => {
+  it("Windows 장치 사양의 그래픽 카드 줄 (용량 꼬리표 제거)", () => {
+    const ko = "디바이스 이름\tPC\n프로세서\t13th Gen Intel(R) Core(TM) i7-13700H   2.40 GHz\n설치된 RAM\t32.0GB(31.7GB 사용 가능)\n그래픽 카드\tNVIDIA GeForce RTX 4060 Laptop GPU (8 GB)";
+    expect(parseSystemInfo(ko)).toEqual({ cpu: "Intel Core i7-13700H", ramGb: 32, gpu: "NVIDIA GeForce RTX 4060" });
+    expect(parseSystemInfo("Processor\tAMD Ryzen 5 7600 6-Core Processor 3.80 GHz\nInstalled RAM\t32.0 GB\nGraphics\tAMD Radeon RX 7800 XT (16 GB)")).toEqual({ cpu: "AMD Ryzen 5 7600", ramGb: 32, gpu: "AMD Radeon RX 7800 XT" });
+  });
+
+  it("macOS 「이 Mac에 관하여」 한글/영문 — 칩·메모리", () => {
+    expect(parseSystemInfo("칩\tApple M4\n메모리\t16GB\n일련 번호\tXYZ\nmacOS\tSequoia 15.1")).toEqual({ appleChip: "M4", cpu: "Apple M4", ramGb: 16 });
+    expect(parseSystemInfo("Chip Apple M3 Pro\nMemory 18 GB\nSerial number ABC")).toEqual({ appleChip: "M3 Pro", cpu: "Apple M3 Pro", ramGb: 18 });
+    expect(looksLikeSystemInfo("칩 Apple M4")).toBe(true);
+  });
+
+  it("macOS 시스템 리포트 — 칩·총 코어 개수로 정확한 구성 키", () => {
+    const en = "Hardware Overview:\n  Model Name: MacBook Pro\n  Chip: Apple M3 Pro\n  Total Number of Cores: 12 (6 performance and 6 efficiency)\n  Memory: 18 GB";
+    expect(parseSystemInfo(en)).toEqual({ appleChip: "M3 Pro", cpu: "Apple M3 Pro", cpuCores: 12, ramGb: 18 });
+    const ko = "하드웨어 개요:\n  모델 이름: MacBook Pro\n  칩: Apple M4 Pro\n  총 코어 개수: 14(10 성능 및 4 효율)\n  메모리: 24GB";
+    expect(parseSystemInfo(ko)).toEqual({ appleChip: "M4 Pro", cpu: "Apple M4 Pro", cpuCores: 14, ramGb: 24 });
+    expect(applePreset("M3 Pro", 12)?.keys).toEqual(["cpu:m3pro12", "gpu:m3pro14"]);
+    expect(applePreset("M4 Pro", 14)?.keys).toEqual(["cpu:m4pro14", "gpu:m4pro16"]);
+    expect(applePreset("M4 Pro", 99)?.keys).toEqual(["cpu:m4pro12", "gpu:m4pro16"]);
+  });
+
+  it("인텔 Mac — 모델번호가 없으면 칩을 추정하지 않고 검색 힌트만, 그래픽은 외장 우선", () => {
+    const t = "프로세서\t2.6 GHz 6코어 Intel Core i7\n그래픽\tAMD Radeon Pro 5300M 4 GB, Intel UHD Graphics 630 1536 MB\n메모리\t16GB 2667 MHz DDR4";
+    expect(parseSystemInfo(t)).toEqual({ cpuHint: "Intel Core i7", ramGb: 16, gpu: "AMD Radeon Pro 5300M" });
+    expect(extractCpuModel("2.6 GHz 6-Core Intel Core i7")).toBeUndefined();
+  });
+
+  it("Linux lscpu + lspci + free (한/영 · 하이브리드 그래픽 · AMD 슬래시 표기)", () => {
+    expect(parseSystemInfo("Model name:                           AMD Ryzen 7 5800X 8-Core Processor\n01:00.0 VGA compatible controller: NVIDIA Corporation GA104 [GeForce RTX 3070] (rev a1)\nRAM: 31Gi")).toEqual({ cpu: "AMD Ryzen 7 5800X", ramGb: 31, gpu: "NVIDIA GeForce RTX 3070" });
+    expect(
+      parseSystemInfo(
+        "모델 이름:                            12th Gen Intel(R) Core(TM) i7-12700H\n00:02.0 VGA compatible controller: Intel Corporation Alder Lake-P GT2 [Iris Xe Graphics] (rev 0c)\n01:00.0 3D controller: NVIDIA Corporation GA107M [GeForce RTX 3050 Mobile] (rev a1)\nRAM: 15Gi",
+      ),
+    ).toEqual({ cpu: "Intel Core i7-12700H", ramGb: 15, gpu: "NVIDIA GeForce RTX 3050" });
+    expect(lspciGpu("0b:00.0 VGA compatible controller: Advanced Micro Devices, Inc. [AMD/ATI] Navi 22 [Radeon RX 6700/6700 XT/6750 XT / 6800M/6850M XT] (rev c1)")).toBe("AMD Radeon RX 6700");
+    expect(lspciGpu("00:02.0 VGA compatible controller: Intel Corporation Alder Lake-P GT2 [Iris Xe Graphics] (rev 0c)")).toBe("Intel Iris Xe Graphics");
+    expect(lspciGpu("05:00.0 VGA compatible controller: Advanced Micro Devices, Inc. [AMD/ATI] Phoenix1 (rev c4)")).toBeUndefined();
+  });
+
+  it("Linux 원라이너는 화면 출력(tee)과 Wayland/X11 클립보드 복사를 함께 한다", () => {
+    expect(LINUX_SPEC_COMMAND).toContain("tee /dev/tty");
+    expect(LINUX_SPEC_COMMAND).toMatch(/wl-copy .*xclip -selection clipboard .*xsel -b/);
   });
 });
 

@@ -22,7 +22,7 @@ import type { CpuOption, DeviceSpec, GpuOption, Source } from "@/lib/types";
 import Graph3D from "./Graph3D";
 import MyDevicePanel from "./MyDevicePanel";
 import Parts from "./Parts";
-import RefurbPanel from "./RefurbPanel";
+import TechPanel from "./TechPanel";
 import { Seg, Term } from "./ui";
 
 export const COLORS = { a: "#222222", b: "#0071E3" } as const;
@@ -358,15 +358,33 @@ export function SingleView({
   onSwitchModel: (q: string) => void;
   onPatchSpec: (next: DeviceSpec) => void;
 }) {
-  const [panel, setPanel] = useState<"refurb" | "my" | null>(null);
+  const [panel, setPanel] = useState<"tech" | "my" | null>(null);
   const [hasMine, setHasMine] = useState(false);
   const { focusReq, ref, focus } = useFocus();
+  const popRef = useRef<HTMLDivElement>(null);
   const cls = myClassOf(spec.category);
 
   // 이 브라우저에 저장된 내 기기 여부 (SSR 이후 클라이언트에서만 확인)
   useEffect(() => {
     setHasMine(!!cls && !!loadMyDevice(cls));
   }, [cls]);
+
+  // 플로팅 글래스 팝오버 — 바깥 클릭 · Escape 로 닫는다
+  useEffect(() => {
+    if (!panel) return;
+    const onDown = (e: PointerEvent) => {
+      if (popRef.current && !popRef.current.contains(e.target as Node)) setPanel(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPanel(null);
+    };
+    document.addEventListener("pointerdown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [panel]);
 
   const parsed = parseKreamQuery(spec.query);
   const effSel = applyKreamPreselect(spec, parsed, sel);
@@ -385,12 +403,14 @@ export function SingleView({
             </div>
             <h1>{spec.name}</h1>
           </div>
-          <div className="sh-actions multi">
+          <div className="sh-actions multi" ref={popRef}>
             {cls ? (
               <span className="act-stack">
                 <button
-                  className="btn-primary"
+                  type="button"
+                  className="act-btn act-primary"
                   aria-expanded={panel === "my"}
+                  aria-haspopup="dialog"
                   onClick={() => (hasMine ? onAdd(MY_QUERY[cls]) : setPanel((x) => (x === "my" ? null : "my")))}
                 >
                   {cls === "pc" ? "내 컴퓨터와 비교" : "내 기기와 비교"}
@@ -402,14 +422,31 @@ export function SingleView({
                 ) : null}
               </span>
             ) : null}
-            <button className="btn-ghost" aria-expanded={panel === "refurb"} onClick={() => setPanel((x) => (x === "refurb" ? null : "refurb"))}>
-              리퍼 매물 비교
+            <button
+              type="button"
+              className="act-btn act-ghost"
+              aria-expanded={panel === "tech"}
+              aria-haspopup="dialog"
+              onClick={() => setPanel((x) => (x === "tech" ? null : "tech"))}
+            >
+              테크기기 비교
+              <svg className="chev" viewBox="0 0 10 10" aria-hidden>
+                <path d="M2 3.5 5 6.5 8 3.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
             </button>
             <KreamLink href={buildKreamSearchUrl(spec, r)} />
+            {panel === "tech" ? (
+              <div className="glass-pop" role="dialog" aria-label="테크기기 비교">
+                <TechPanel name={spec.name} category={spec.category} onPick={onAdd} />
+              </div>
+            ) : null}
+            {panel === "my" && cls ? (
+              <div className="glass-pop wide" role="dialog" aria-label={cls === "pc" ? "내 컴퓨터와 비교" : "내 기기와 비교"}>
+                <MyDevicePanel category={spec.category} group={cls} onCompare={(c) => onAdd(MY_QUERY[c])} />
+              </div>
+            ) : null}
           </div>
         </div>
-        {panel === "refurb" ? <RefurbPanel name={spec.name} category={spec.category} onPick={onAdd} /> : null}
-        {panel === "my" && cls ? <MyDevicePanel category={spec.category} group={cls} onCompare={(c) => onAdd(MY_QUERY[c])} /> : null}
         <Parts
           spec={spec}
           sel={effSel}
