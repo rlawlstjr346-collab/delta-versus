@@ -1,7 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { isMyQuery, loadMyDevice, myClassOfQuery } from "@/lib/my-device";
 import type { DeviceSpec, SpecResponse, StageEvent } from "@/lib/types";
+
+const MY_MISSING = "저장된 내 기기가 없습니다. 기기 상세 화면의 '내 컴퓨터와 비교' 또는 '내 기기와 비교'에서 먼저 선택해 주세요.";
 
 export type SpecState =
   | { status: "idle" }
@@ -25,7 +28,7 @@ export function useSpec(q: string | undefined, nonce = 0): SpecState & { patchSp
     (spec: DeviceSpec) => {
       if (!q) return;
       const res: SpecResponse = { found: true, spec, cached: false };
-      memo.set(keyOf(q), res);
+      if (!isMyQuery(q)) memo.set(keyOf(q), res);
       setState({ id, s: { status: "done", res } });
     },
     [id, q],
@@ -33,6 +36,12 @@ export function useSpec(q: string | undefined, nonce = 0): SpecState & { patchSp
 
   useEffect(() => {
     if (!q) return;
+    // 내 기기(my:pc · my:mobile)는 서버를 거치지 않고 이 브라우저에 저장된 합성 스펙을 쓴다
+    if (isMyQuery(q)) {
+      const spec = loadMyDevice(myClassOfQuery(q));
+      setState({ id, s: { status: "done", res: spec ? { found: true, spec, cached: true } : { found: false, message: MY_MISSING } } });
+      return;
+    }
     const refresh = nonce > 0;
     const hit = !refresh ? memo.get(keyOf(q)) : undefined;
     if (hit) {
@@ -76,7 +85,7 @@ export function useSpec(q: string | undefined, nonce = 0): SpecState & { patchSp
   if (!q) return { status: "idle", patchSpec };
   // 새 검색어로 바뀐 직후(이펙트 실행 전) 렌더에서도 바로 로딩 화면을 그린다
   if (state.id !== id) {
-    const hit = nonce === 0 ? memo.get(keyOf(q)) : undefined;
+    const hit = nonce === 0 && !isMyQuery(q) ? memo.get(keyOf(q)) : undefined;
     return hit ? { status: "done", res: hit, patchSpec } : { status: "loading", stage: 1, startedAt: performance.now(), patchSpec };
   }
   return { ...state.s, patchSpec };

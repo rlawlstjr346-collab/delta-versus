@@ -1,20 +1,18 @@
-import { resolveChipBenchmarks } from "@/lib/bench";
-import { readCache, writeCache } from "@/lib/cache";
+import { lookupD1Benchmarks } from "@/lib/bench";
 import { getEnv } from "@/lib/env";
-import { addSources, chipKey, mergeBenchmarks, sourcesFrom } from "@/lib/normalize";
+import { chipKey, sourcesFrom } from "@/lib/normalize";
 import type { Benchmark, Source } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
 interface BenchRequestBody {
   chips?: Array<{ name?: unknown; part?: unknown }>;
-  force?: unknown;
-  cacheQuery?: unknown;
 }
 
 /**
  * POST /api/v1/bench
- * 선택된 CPU·GPU 부품의 벤치마크를 1계층 D1 + 실시간 Tavily 보강으로 즉시 갱신하고 D1 chip_benchmarks 에 저장한다.
+ * 선택된 CPU·GPU 부품의 벤치마크를 D1 chip_benchmarks 내장 DB 에서만 조회한다.
+ * 외부 웹 수집(Tavily · Gemini)과 D1 쓰기는 하지 않는다 — 요청 본문의 force·cacheQuery 는 무시된다.
  */
 export async function POST(req: Request) {
   let body: BenchRequestBody;
@@ -37,12 +35,8 @@ export async function POST(req: Request) {
   }
 
   const env = await getEnv();
-  const forceWeb = body.force === true;
-
   try {
-    const { benches, docs } = await resolveChipBenchmarks(env, chips, { forceWeb, maxWebChips: 8 });
-
-    // 응답용 맵: chipKey → Benchmark[]
+    const { benches, docs } = await lookupD1Benchmarks(env.DB, chips);
     const benchmarks: Record<string, Benchmark[]> = {};
     const usedUrls = new Set<string>();
     for (const c of chips) {
@@ -52,16 +46,6 @@ export async function POST(req: Request) {
       for (const b of list) usedUrls.add(b.url);
     }
     const sources: Source[] = sourcesFrom(docs, usedUrls);
-
-    // 캐시된 기기가 있으면 갱신된 점수를 device_cache 에도 반영
-    if (typeof body.cacheQuery === "string" && body.cacheQuery.trim() && env.DB) {
-      const cached = await readCache(env.DB, body.cacheQuery.trim());
-      if (cached) {
-        const updated = addSources(mergeBenchmarks(cached, benches), docs);
-        await writeCache(env.DB, body.cacheQuery.trim(), updated);
-      }
-    }
-
     return Response.json({ benchmarks, sources });
   } catch (e) {
     return Response.json({ error: (e as Error).message }, { status: 502 });

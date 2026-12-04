@@ -206,3 +206,8 @@ export function shortNames(a: string, b: string): [string, string] {
   if (wa.length > 1 && wb.length > 1 && wa[0].toLowerCase() === wb[0].toLowerCase()) return [wa.slice(1).join(" "), wb.slice(1).join(" ")];
   return [a, b];
 }
+
+/** 1:1 비교 행 중 양쪽 모두 실제 측정값이 있는 지표만 — 한쪽이 비는 '정보 없음' 행은 숨긴다 */
+export function commonRows<T extends { a?: unknown; b?: unknown }>(rows: T[]): T[] {
+  return rows.filter((row) => row.a !== undefined && row.a !== null && row.b !== undefined && row.b !== null);
+}

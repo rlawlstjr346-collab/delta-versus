@@ -143,6 +143,36 @@ a { color: inherit; }
 .btn:disabled { opacity: 0.55; cursor: progress; }
 .add-form { margin-top: 14px; max-width: 560px; }
 
+/* ── 비교 진입 2버튼 · 리퍼 매물 / 내 기기 패널 ── */
+.btn-ghost { flex: none; display: inline-flex; align-items: center; justify-content: center; border: 1px solid #ebebeb; background: #fff; color: #222; border-radius: 10px; padding: 0 clamp(16px, 1vw, 26px); height: clamp(40px, 0.6vw + 34px, 56px); font-size: var(--fs-0); font-weight: 700; cursor: pointer; text-decoration: none; white-space: nowrap; transition: border-color 160ms var(--ease), transform 160ms var(--ease); }
+.btn-ghost:hover { border-color: #222; }
+.btn-ghost:active { transform: scale(0.97); }
+.btn-ghost[aria-expanded="true"], .btn-primary[aria-expanded="true"] { box-shadow: inset 0 0 0 2px var(--win); }
+.btn-ghost.sm { height: 36px; padding: 0 14px; border-radius: 999px; }
+.btn-primary:disabled { opacity: 0.4; cursor: not-allowed; }
+.act-stack { display: inline-flex; flex-direction: column; align-items: center; gap: 4px; }
+.cmp-panel { margin-top: clamp(14px, 1.2vw, 24px); padding: clamp(16px, 1.2vw, 24px) 0 4px; border-top: 1px solid var(--line); }
+.cmp-panel h3 { margin: 0 0 4px; font-size: var(--fs-1); font-weight: 700; letter-spacing: -0.01em; }
+.cmp-panel .panel-note { margin: 0 0 12px; color: var(--ink-2); font-size: var(--fs-0); }
+.cmp-panel .sub-h { margin: 16px 0 8px; font-size: var(--fs-0); font-weight: 700; color: var(--ink-2); }
+.pill-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.pill { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 1px; border: 1px solid var(--line); background: #fff; color: var(--ink); border-radius: 14px; padding: 8px 14px; font-size: var(--fs-0); font-weight: 600; text-align: left; cursor: pointer; transition: border-color 160ms var(--ease), transform 160ms var(--ease); }
+.pill:hover { border-color: var(--ink); }
+.pill:active { transform: scale(0.97); }
+.pill:disabled { opacity: 0.5; cursor: progress; }
+.pill small { font-size: clamp(10px, 0.18vw + 9px, 13px); font-weight: 500; color: var(--ink-2); }
+.pill.hero { background: var(--ink); border-color: var(--ink); color: #fff; padding: 10px 18px; }
+.pill.hero small { color: rgba(255, 255, 255, 0.78); }
+.quick-filter { width: 100%; max-width: 560px; margin-top: 12px; border: 1px solid var(--line-2); border-radius: 999px; padding: 9px 16px; font-size: var(--fs-0); background: #fff; }
+.my-input { font: inherit; color: inherit; width: 100%; min-height: 46px; resize: vertical; border: 1px solid var(--line-2); border-radius: 12px; padding: 10px 14px; font-size: var(--fs-0); line-height: 1.5; background: #fff; }
+.my-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.picked { list-style: none; margin: 12px 0 0; padding: 0; border-top: 1px solid var(--line); }
+.picked li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 2px; border-bottom: 1px solid var(--line); font-size: var(--fs-0); }
+.picked .pk { color: var(--ink-2); font-weight: 600; flex: none; width: 3.2em; }
+.picked .pn { flex: 1; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.picked .ps { color: var(--ink-2); white-space: nowrap; }
+.my-go { margin-top: 14px; }
+
 /* ── KREAM 리퍼비시 단일 시트 ── */
 .sheet { width: 100%; max-width: calc(var(--sheet) + 2 * var(--gutter)); margin: 0 auto; padding: 0 var(--gutter); }
 .sh-head { padding: clamp(24px, 2vw, 48px) 0 clamp(20px, 1.6vw, 36px); border-bottom: 1px solid var(--line); }
@@ -272,6 +302,11 @@ a { color: inherit; }
   .bar-line.cmp .track { grid-column: 1 / -1; grid-row: 2; }
   .bar-line .v { font-size: var(--fs-1); }
   .sh-actions { width: 100%; justify-content: space-between; }
+  .sh-actions.multi { flex-wrap: wrap; justify-content: flex-start; row-gap: 10px; }
+  .sh-actions.multi .btn-primary, .sh-actions.multi .btn-ghost { flex: 1 1 0; min-width: 0; padding: 0 12px; }
+  .sh-actions.multi .act-stack { flex: 1 1 0; min-width: 0; }
+  .sh-actions.multi .act-stack .btn-primary { flex: none; width: 100%; }
+  .sh-actions.multi .sub-link { flex-basis: 100%; text-align: right; }
   .topbar .wordmark { font-size: 18px; }
   .stage .hint { display: none; }
 }

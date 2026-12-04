@@ -333,3 +333,32 @@ export async function resolveRefurbSpec(
   if (rows.size > 0) await writeCache(db, ck, spec);
   return { found: true, spec: { ...spec, query: rawQ }, cached: false };
 }
+
+const PC_CATS = ["laptop", "desktop"];
+const MOBILE_CATS = ["phone"];
+const TABLET_CATS = ["tablet"];
+
+/**
+ * 리퍼 매물 비교 알약 — 지금 보는 기기와 같은 군(노트북·데스크톱 / 폰 / 태블릿 / 기타)의 경쟁·전작 매물.
+ * 같은 카테고리 → 같은 라인(이름 앞 두 단어) → 같은 브랜드 → 연식이 가까운 순.
+ */
+export function relatedRefurb(current: string, category: string, limit = 8): RefurbDevice[] {
+  const cur = findRefurbDevice(current);
+  const cat = cur?.category ?? category;
+  const group = [PC_CATS, MOBILE_CATS, TABLET_CATS].find((g) => g.includes(cat)) ?? REFURB_DEVICES.map((d) => d.category).filter((c) => ![...PC_CATS, ...MOBILE_CATS, ...TABLET_CATS].includes(c));
+  const line = (d: RefurbDevice) => d.name.split(" ").slice(0, 3).join(" ").replace(/\s+(?:\d+|M\d.*)$/, "");
+  const year = cur?.year ?? new Date().getFullYear();
+  return REFURB_DEVICES.filter((d) => d.id !== cur?.id && group.includes(d.category))
+    .map((d) => ({
+      d,
+      score:
+        (d.category === cat ? 1000 : 0) +
+        (cur && line(d) === line(cur) ? 400 : 0) +
+        (cur && d.brand === cur.brand ? 200 : 0) -
+        Math.abs(d.year - year) * 40 -
+        (d.year > year ? 10 : 0),
+    }))
+    .sort((a, b) => b.score - a.score || b.d.year - a.d.year)
+    .slice(0, limit)
+    .map((x) => x.d);
+}

@@ -14,13 +14,16 @@ import {
   type Resolved,
   type Selection,
 } from "@/lib/derive";
-import { barCeiling, barRatio, defaultGraphMode, deriveTags, multiplier, roleOf, sheetMetrics, shortNames, sourceChips } from "@/lib/compare";
+import { barCeiling, barRatio, commonRows, defaultGraphMode, deriveTags, multiplier, roleOf, sheetMetrics, shortNames, sourceChips } from "@/lib/compare";
 import { applyKreamPreselect, buildKreamSearchUrl, parseKreamQuery } from "@/lib/kream";
+import { MY_QUERY, loadMyDevice, myClassOf } from "@/lib/my-device";
 import { addSources } from "@/lib/normalize";
 import type { CpuOption, DeviceSpec, GpuOption, Source } from "@/lib/types";
 import Graph3D from "./Graph3D";
+import MyDevicePanel from "./MyDevicePanel";
 import Parts from "./Parts";
-import { SearchBox, Seg, Term } from "./ui";
+import RefurbPanel from "./RefurbPanel";
+import { Seg, Term } from "./ui";
 
 export const COLORS = { a: "#222222", b: "#0071E3" } as const;
 const WIN_BLUE = "#0071E3";
@@ -261,7 +264,7 @@ function BenchCompare({
   onFocus: (id: string, mode: GraphMode) => void;
 }) {
   const ids = new Set([...sheetMetrics(specs.a.category, ma), ...sheetMetrics(specs.b.category, mb)].map((m) => m.id));
-  const rows = compareMetrics(ma, mb).filter((row) => ids.has(row.id));
+  const rows = commonRows(compareMetrics(ma, mb).filter((row) => ids.has(row.id)));
   const modeOf = axisModes([ma, mb]);
   if (rows.length === 0) return <p className="meta">두 기기에서 함께 확인된 실측 수치가 없습니다.</p>;
   const names = shortNames(specs.a.name, specs.b.name);
@@ -355,8 +358,15 @@ export function SingleView({
   onSwitchModel: (q: string) => void;
   onPatchSpec: (next: DeviceSpec) => void;
 }) {
-  const [adding, setAdding] = useState(false);
+  const [panel, setPanel] = useState<"refurb" | "my" | null>(null);
+  const [hasMine, setHasMine] = useState(false);
   const { focusReq, ref, focus } = useFocus();
+  const cls = myClassOf(spec.category);
+
+  // 이 브라우저에 저장된 내 기기 여부 (SSR 이후 클라이언트에서만 확인)
+  useEffect(() => {
+    setHasMine(!!cls && !!loadMyDevice(cls));
+  }, [cls]);
 
   const parsed = parseKreamQuery(spec.query);
   const effSel = applyKreamPreselect(spec, parsed, sel);
@@ -375,18 +385,31 @@ export function SingleView({
             </div>
             <h1>{spec.name}</h1>
           </div>
-          <div className="sh-actions">
-            <button className="btn-primary" onClick={() => setAdding((x) => !x)} aria-expanded={adding}>
-              비교하기
+          <div className="sh-actions multi">
+            {cls ? (
+              <span className="act-stack">
+                <button
+                  className="btn-primary"
+                  aria-expanded={panel === "my"}
+                  onClick={() => (hasMine ? onAdd(MY_QUERY[cls]) : setPanel((x) => (x === "my" ? null : "my")))}
+                >
+                  {cls === "pc" ? "내 컴퓨터와 비교" : "내 기기와 비교"}
+                </button>
+                {hasMine ? (
+                  <button type="button" className="txt-btn" onClick={() => setPanel((x) => (x === "my" ? null : "my"))}>
+                    내 기기 변경
+                  </button>
+                ) : null}
+              </span>
+            ) : null}
+            <button className="btn-ghost" aria-expanded={panel === "refurb"} onClick={() => setPanel((x) => (x === "refurb" ? null : "refurb"))}>
+              리퍼 매물 비교
             </button>
             <KreamLink href={buildKreamSearchUrl(spec, r)} />
           </div>
         </div>
-        {adding ? (
-          <div className="add-form fade-in">
-            <SearchBox onSubmit={onAdd} cta="비교" autoFocus label="비교할 기기" placeholder="비교할 기기명 또는 KREAM 상품명" />
-          </div>
-        ) : null}
+        {panel === "refurb" ? <RefurbPanel name={spec.name} category={spec.category} onPick={onAdd} /> : null}
+        {panel === "my" && cls ? <MyDevicePanel category={spec.category} group={cls} onCompare={(c) => onAdd(MY_QUERY[c])} /> : null}
         <Parts
           spec={spec}
           sel={effSel}
