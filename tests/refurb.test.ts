@@ -58,6 +58,24 @@ describe("KREAM 리퍼비시 전용 스펙 DB", () => {
     expect(idOf("갤럭시 Z 플립6")).toBe("galaxy-z-flip6");
   });
 
+  it("맥북 프로 14 M4 Pro 정식 등록 — 기본형 M4 와 혼동 없이 매칭 · 실사양 · D1 키", () => {
+    expect(idOf("맥북 프로 14 M4 Pro")).toBe("macbook-pro-14-m4-pro");
+    expect(idOf("[S등급] 리퍼비시 맥북 프로 14 M4 Pro")).toBe("macbook-pro-14-m4-pro");
+    expect(idOf("Apple MacBook Pro 14 M4 Pro")).toBe("macbook-pro-14-m4-pro");
+    expect(idOf("[S등급] 리퍼비시 2024 맥북 프로 14 M4 Pro 512기가 SSD 24기가 램")).toBe("macbook-pro-14-m4-pro");
+    expect(idOf("맥북 프로 14 M4")).toBe("macbook-pro-14-m4");
+    const d = findRefurbDevice("맥북 프로 14 M4 Pro")!;
+    expect(d.cpus.map((c) => c.name)).toEqual(["Apple M4 Pro 12-core", "Apple M4 Pro 14-core"]);
+    expect(d.gpus.map((g) => g.name)).toEqual(["Apple M4 Pro 16-core GPU", "Apple M4 Pro 20-core GPU"]);
+    expect(d.ram.gb).toEqual([24, 48]);
+    expect(d.physical).toMatchObject({ weightG: 1600 });
+    expect(d.batteries).toEqual([{ label: "72.4Wh", wh: 72.4 }]);
+    expect(benchKeysOf(d).map((k) => `${k.part}:${k.key}`)).toEqual(["cpu:m4pro12", "cpu:m4pro14", "gpu:m4pro16", "gpu:m4pro20"]);
+    const base = buildRefurbSpec(findRefurbDevice("맥북 프로 14 M4")!);
+    expect(base.variants[0].cpus[0].detail).toMatch(/^기본형 M4/);
+    expect(suggestRefurb("맥북 프로 14 M4").map((x) => x.id).slice(0, 2).sort()).toEqual(["macbook-pro-14-m4", "macbook-pro-14-m4-pro"]);
+  });
+
   it("미등록·비리퍼 기기는 매칭하지 않는다", () => {
     for (const q of ["NVIDIA GeForce RTX 5090", "소니 a7c2", "아이폰 99", "ThinkPad T480", "맥북 프로 14 M9", "갤럭시 S26 울트라"]) {
       expect([q, idOf(q)]).toEqual([q, null]);

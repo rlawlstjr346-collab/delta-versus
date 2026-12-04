@@ -33,8 +33,9 @@ const AXIS_DIR: V3[] = [
   [0, 1, 0], // Y (수직 높이)
 ];
 
-const MIN_PITCH = 0.16;
-const MAX_PITCH = 0.86;
+// 0 = 바닥 높이 수평 정면(바닥 격자가 한 줄, 수직 Y축과 X·Z축이 90°), π/2 = 완전 수직 평면도(X축·Z축 90° 교차)
+const MIN_PITCH = 0;
+const MAX_PITCH = Math.PI / 2;
 const MIN_ZOOM = 0.7;
 const MAX_ZOOM = 2.2;
 
@@ -44,7 +45,7 @@ const clampZoom = (z: number) => Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z));
 // 원점을 좌측 후면에 두고 Y축 기둥이 왼쪽에 수직으로 서며 X·Z축이 우측·전방으로 뻗는 건축 투시 기본 구도
 const HOME: [number, number] = [-0.52, 0.38];
 
-// 축 i 가 가장 잘 보이도록 부드럽게 회전하는 카메라 각도 (pitch ∈ [0.16, 0.86])
+// 축 i 가 가장 잘 보이도록 부드럽게 회전하는 카메라 각도 (pitch ∈ [0, π/2])
 const FOCUS_CAM: Array<[number, number]> = [
   [-0.24, 0.34], // X 축 정면 강조
   [-Math.PI / 2 - 0.24, 0.34], // Z 축 정면 강조
@@ -376,9 +377,13 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
     // 화살촉 좌표 계산
     const adx = pe.x - po.x;
     const ady = pe.y - po.y;
-    const alen = Math.max(1, Math.hypot(adx, ady));
-    const ux = adx / alen;
-    const uy = ady / alen;
+    // 극단 각도에서 축이 화면상 한 점으로 접히면(예: pitch = π/2 의 수직 Y축) 0 나누기 없이 화살촉을 생략하고,
+    // 캡슐은 축 끝 바로 위(화면 위쪽)에 둔다
+    const rawLen = Math.hypot(adx, ady);
+    const collapsed = rawLen < 3;
+    const alen = Math.max(1, rawLen);
+    const ux = collapsed ? 0 : adx / alen;
+    const uy = collapsed ? -1 : ady / alen;
     const headLen = isFocused ? 11 : 9.5;
     const headW = isFocused ? 4.8 : 4.2;
     const arrowPath = `M ${pe.x.toFixed(1)} ${pe.y.toFixed(1)} L ${(pe.x - ux * headLen - uy * headW).toFixed(1)} ${(pe.y - uy * headLen + ux * headW).toFixed(1)} L ${(pe.x - ux * headLen + uy * headW).toFixed(1)} ${(pe.y - uy * headLen - ux * headW).toFixed(1)} Z`;
@@ -428,8 +433,8 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
 
     return (
       <g key={ax.id} opacity={dim ? 0.28 : 1} style={{ transition: "opacity 220ms" }}>
-        <line x1={po.x} y1={po.y} x2={pe.x - ux * 4} y2={pe.y - uy * 4} stroke={stroke} strokeWidth={sw} strokeLinecap="round" />
-        <path d={arrowPath} fill={stroke} />
+        <line x1={po.x} y1={po.y} x2={collapsed ? pe.x : pe.x - ux * 4} y2={collapsed ? pe.y : pe.y - uy * 4} stroke={stroke} strokeWidth={sw} strokeLinecap="round" />
+        {collapsed ? null : <path d={arrowPath} fill={stroke} />}
         <g
           className="axis-hit"
           role="button"
@@ -467,10 +472,17 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
   // 축 이름 캡슐에 가려지는 바닥 눈금 라벨만 숨긴다 (나머지 눈금은 축선과 같은 바닥 평면 y = -0.5 에 그대로 정렬)
   const axisCapBoxes = usedBoxes.slice(2, 2 + axes.length);
   const tickTw = textWidth("100%", tickFs);
-  const tickFree = (pt: { x: number; y: number }) => {
-    const tb: Box = { x: pt.x - tickTw / 2, y: pt.y - tickFs, w: tickTw, h: tickFs + 2 };
-    return !axisCapBoxes.some((b) => overlaps(b, tb, 2));
-  };
+  // 수평 정면(pitch ≈ 0)처럼 X·Z 바닥축이 한 줄로 겹치면 눈금 라벨끼리도 겹치므로, 먼저 놓인 라벨과 겹치는 라벨은 건너뛴다
+  const placedTicks: Box[] = [];
+  const tickVisible = new Set<string>();
+  for (const tk of floorTicks) {
+    for (const [axisKey, pt] of [["x", tk.xPos], ["z", tk.zPos]] as const) {
+      const tb: Box = { x: pt.x - tickTw / 2, y: pt.y - tickFs, w: tickTw, h: tickFs + 2 };
+      if (axisCapBoxes.some((b) => overlaps(b, tb, 2)) || placedTicks.some((b) => overlaps(b, tb, 1))) continue;
+      placedTicks.push(tb);
+      tickVisible.add(`${axisKey}${tk.label}`);
+    }
+  }
 
   // 기기 포인트 + 바닥 낙하점 + X·Z 보조 투영점 계산
   const projected = points
@@ -667,12 +679,12 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
         {/* 바닥 25/50/75/100% 눈금 라벨 */}
         {floorTicks.map((tk) => (
           <g key={tk.label} opacity={0.45} style={{ pointerEvents: "none" }}>
-            {tickFree(tk.xPos) ? (
+            {tickVisible.has(`x${tk.label}`) ? (
               <text x={tk.xPos.x} y={tk.xPos.y} textAnchor="middle" fontSize={tickFs} fill="#6E6E73" className="num">
                 {tk.label}
               </text>
             ) : null}
-            {tickFree(tk.zPos) ? (
+            {tickVisible.has(`z${tk.label}`) ? (
               <text x={tk.zPos.x} y={tk.zPos.y} textAnchor="middle" fontSize={tickFs} fill="#6E6E73" className="num">
                 {tk.label}
               </text>

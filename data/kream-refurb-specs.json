@@ -1,6 +1,6 @@
 {
   "$note": "DELTA. KREAM 리퍼비시 취급 기기 전용 사전 검증 스펙 DB — 제조사 공식 출고 사양 기준 고정값. bench 는 D1 chip_benchmarks.chip_key (앞쪽 키 우선). 수정 후 version 을 올리고 node scripts/seed-refurb.mjs 로 로컬·원격 D1 동기화.",
-  "version": "r1",
+  "version": "r2",
   "sources": {
     "apple": { "title": "Apple 기술 사양", "url": "https://support.apple.com/ko-kr/specs" },
     "lenovo": { "title": "Lenovo PSREF 공식 사양서", "url": "https://psref.lenovo.com/" },
@@ -76,13 +76,30 @@
     {
       "id": "macbook-pro-14-m4", "name": "Apple MacBook Pro 14 M4", "nameKo": "맥북 프로 14 M4", "brand": "Apple", "category": "laptop", "year": 2024, "src": "apple",
       "aliases": ["MacBook Pro 14 M4 2024"],
-      "cpus": [{ "name": "Apple M4 10-core", "detail": "10코어 (고성능 4 · 고효율 6)", "bench": ["m410"] }],
-      "gpus": [{ "name": "Apple M4 10-core GPU", "bench": ["m410"] }],
+      "cpus": [{ "name": "Apple M4 10-core", "detail": "기본형 M4 · 10코어 (고성능 4 · 고효율 6)", "bench": ["m410"] }],
+      "gpus": [{ "name": "Apple M4 10-core GPU", "detail": "기본형 M4", "bench": ["m410"] }],
       "displays": [{ "label": "14.2형 Liquid Retina XDR 3024x1964 120Hz", "sizeInch": 14.2, "resolution": "3024x1964", "refreshHz": 120, "brightnessNits": 1600 }],
       "ram": { "type": "통합 메모리", "gb": [16, 24, 32] },
       "storage": [512, 1024, 2048],
       "batteries": [{ "label": "72.4Wh", "wh": 72.4 }],
       "physical": { "weightG": 1550, "thicknessMm": 15.5 }
+    },
+    {
+      "id": "macbook-pro-14-m4-pro", "name": "Apple MacBook Pro 14 M4 Pro", "nameKo": "맥북 프로 14 M4 Pro", "brand": "Apple", "category": "laptop", "year": 2024, "src": "apple",
+      "aliases": ["MacBook Pro 14 M4 Pro 2024", "맥북 프로 14 M4 프로", "맥북프로 14인치 M4 Pro"],
+      "cpus": [
+        { "name": "Apple M4 Pro 12-core", "detail": "12코어 (고성능 8 · 고효율 4)", "bench": ["m4pro12"] },
+        { "name": "Apple M4 Pro 14-core", "detail": "14코어 (고성능 10 · 고효율 4)", "bench": ["m4pro14"] }
+      ],
+      "gpus": [
+        { "name": "Apple M4 Pro 16-core GPU", "bench": ["m4pro16"] },
+        { "name": "Apple M4 Pro 20-core GPU", "bench": ["m4pro20"] }
+      ],
+      "displays": [{ "label": "14.2형 Liquid Retina XDR 3024x1964 120Hz (SDR 1000 · HDR 1600nits)", "sizeInch": 14.2, "resolution": "3024x1964", "refreshHz": 120, "brightnessNits": 1600 }],
+      "ram": { "type": "통합 메모리", "gb": [24, 48] },
+      "storage": [512, 1024, 2048, 4096],
+      "batteries": [{ "label": "72.4Wh", "wh": 72.4 }],
+      "physical": { "weightG": 1600, "thicknessMm": 15.5 }
     },
     {
       "id": "macbook-pro-16-m1-pro", "name": "Apple MacBook Pro 16 M1 Pro", "nameKo": "맥북 프로 16 M1 Pro", "brand": "Apple", "category": "laptop", "year": 2021, "src": "apple",

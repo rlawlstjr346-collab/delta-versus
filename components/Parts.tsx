@@ -67,7 +67,20 @@ export default function Parts({
   }, [chipOpen, chipQ, chipPart]);
 
   const chipBtn = canInjectChip ? (
-    <button type="button" className="txt-btn" onClick={() => setChipOpen((x) => !x)} aria-expanded={chipOpen}>
+    <button
+      type="button"
+      className="txt-btn"
+      onClick={() => {
+        // 기본형 Apple Mx 칩이면 같은 세대 상위 칩(Mx Pro) 실측 구성을 바로 보여 준다 (지우고 다른 칩 검색 가능)
+        const base = !chipOpen && !chipQ ? r.cpu?.name.match(/^Apple (M\d+) \d+-core$/i) : null;
+        if (base) {
+          setChipPart("cpu");
+          setChipQ(`${base[1]} Pro`);
+        }
+        setChipOpen((x) => !x);
+      }}
+      aria-expanded={chipOpen}
+    >
       {chipOpen ? "닫기" : "칩 변경"}
     </button>
   ) : null;

@@ -226,7 +226,13 @@ describe("리퍼 매물 비교 알약", () => {
     const mini = relatedRefurb("Apple Mac mini M4", "desktop", 8);
     expect(mini.length).toBeGreaterThanOrEqual(6);
     expect(mini.map((d) => d.id)).not.toContain("mac-mini-m4");
-    expect(mini.slice(0, 2).map((d) => d.category)).toEqual(["desktop", "desktop"]);
+    // 기본형 M4 → 같은 세대 Pro 칩 맥북 프로 14 가 맨 앞, 그다음 같은 데스크톱군
+    expect(mini[0].id).toBe("macbook-pro-14-m4-pro");
+    expect(mini.slice(1, 3).map((d) => d.category)).toEqual(["desktop", "desktop"]);
+    expect(relatedRefurb("Apple MacBook Air 13 M3", "laptop", 8)[0].id).toBe("macbook-pro-14-m3-pro");
+    expect(relatedRefurb("Apple MacBook Pro 14 M4", "laptop", 8)[0].id).toBe("macbook-pro-14-m4-pro");
+    // Pro 칩 기기에는 상위 승급 규칙을 적용하지 않는다
+    expect(relatedRefurb("Apple MacBook Pro 14 M4 Pro", "laptop", 8).map((d) => d.id)).not.toContain("macbook-pro-14-m4-pro");
     expect(mini.every((d) => ["laptop", "desktop"].includes(d.category))).toBe(true);
     const s24 = relatedRefurb("Samsung Galaxy S24 Ultra", "phone", 8);
     expect(s24.every((d) => d.category === "phone")).toBe(true);

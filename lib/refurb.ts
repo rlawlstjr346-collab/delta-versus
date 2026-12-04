@@ -348,10 +348,18 @@ export function relatedRefurb(current: string, category: string, limit = 8): Ref
   const group = [PC_CATS, MOBILE_CATS, TABLET_CATS].find((g) => g.includes(cat)) ?? REFURB_DEVICES.map((d) => d.category).filter((c) => ![...PC_CATS, ...MOBILE_CATS, ...TABLET_CATS].includes(c));
   const line = (d: RefurbDevice) => d.name.split(" ").slice(0, 3).join(" ").replace(/\s+(?:\d+|M\d.*)$/, "");
   const year = cur?.year ?? new Date().getFullYear();
+  // 기본형 Apple Mx 칩 기기라면, 같은 세대 상위 칩(Mx Pro) 맥북 프로 14 를 맨 앞에 — 기본형 vs Pro 격차를 바로 비교
+  const chipOf = (d: RefurbDevice) => d.name.match(/\bM(\d+)(?:\s+(Pro|Max|Ultra))?\b/);
+  const curChip = cur && /^Apple\b/.test(cur.name) ? chipOf(cur) : null;
+  const isTierUp = (d: RefurbDevice) => {
+    const m = chipOf(d);
+    return !!curChip && !curChip[2] && !!m && m[1] === curChip[1] && m[2] === "Pro" && /^Apple MacBook Pro 14\b/.test(d.name);
+  };
   return REFURB_DEVICES.filter((d) => d.id !== cur?.id && group.includes(d.category))
     .map((d) => ({
       d,
       score:
+        (isTierUp(d) ? 5000 : 0) +
         (d.category === cat ? 1000 : 0) +
         (cur && line(d) === line(cur) ? 400 : 0) +
         (cur && d.brand === cur.brand ? 200 : 0) -
