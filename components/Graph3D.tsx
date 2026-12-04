@@ -271,10 +271,28 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
   // ── 무-Roll 직교 턴테이블 투영 (큐브가 스테이지 높이 ~75% 채움, 수직 기둥 dx===0 유지) ──
   const { w, h } = size;
   const c = cam.current;
-  const baseScale = Math.min(h * 0.51, w * (w < 520 ? 0.5 : 0.44));
+
+  // 폰트 · 캡슐 · HUD 안전 영역 (투영 맞춤 계산에 먼저 필요)
+  const fs = Math.max(11, Math.min(14, w / 68));
+  const capH = fs + 11;
+  const topSafe = w < 560 && vector ? 96 : 52;
+  const bottomSafe = 46;
+
+  // 투영 맞춤: 큐브의 화면 세로 폭은 yaw 와 무관하게 최대 cos(pitch) + √2·sin(pitch) (바닥 대각선이 시선 방향일 때),
+  // 가로 폭은 최대 √2. 축 끝(바닥 모서리)과 축 이름 캡슐이 상·하단 안전 영역 클램프에 걸려 축선을 덮지 않도록
+  // 캡슐 여유를 뺀 띠 안에 큐브 전체가 들어가는 배율로 제한하고, 띠의 정중앙에 큐브 중심을 둔다.
+  // (yaw 드래그 중 배율이 출렁이지 않고, pitch 변화에만 부드럽게 따라간다)
+  const topRoom = Math.round(capH * 0.6);
+  const bottomRoom = capH + 14;
+  const bandTop = topSafe + topRoom;
+  const bandH = Math.max(80, h - bottomSafe - bottomRoom - bandTop);
+  const spanV = Math.cos(c.pitch) + Math.SQRT2 * Math.sin(c.pitch);
+  const fitV = bandH / spanV;
+  const fitH = (w - 2 * (12 + 30)) / Math.SQRT2;
+  const baseScale = Math.max(60, Math.min(h * 0.51, w * (w < 520 ? 0.5 : 0.44), fitV, fitH));
   const scale = baseScale * c.zoom;
   const cx = w / 2;
-  const cy = h / 2 + h * 0.03;
+  const cy = bandTop + bandH / 2;
 
   const project = (p: V3) => {
     const [x1, y2, z2] = rotateTurntable(p, c.yaw, c.pitch);
@@ -333,24 +351,23 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
     zPos: project([-0.56, -0.5, -0.5 + t]),
   }));
 
-  // 폰트 및 점 크기
-  const fs = Math.max(11, Math.min(14, w / 68));
-  const capH = fs + 11;
+  // 점 크기
   const r = Math.max(6.5, Math.min(9.5, w / 95));
 
   // 충돌 회피용 배치 상자 목록 (상단 HUD · 하단 컨트롤 영역도 예약해 겹침 차단)
-  const topSafe = w < 560 && vector ? 96 : 52;
   const usedBoxes: Box[] = [
     { x: 0, y: 0, w: vector ? w : Math.min(w, 340), h: topSafe }, // 상단 HUD (모바일 비교 시 2줄)
     { x: Math.max(0, w - 260), y: Math.max(0, h - 46), w: 260, h: 46 }, // 우하단 줌 컨트롤
   ];
+
+  // 3대 기준축 끝점 (원점 → 바닥 모서리 / 수직 기둥 꼭짓점) — 축 이름 캡슐이 어떤 축선도 덮지 않도록 미리 투영
+  const axisTips = AXIS_DIR.map((d) => project([origin[0] + d[0], origin[1] + d[1], origin[2] + d[2]]));
 
   // 3대 기준축 + 화살촉 + 선명한 축 이름 캡슐
   const axisEls = axes.map((ax, i) => {
     const dir = AXIS_DIR[i];
     const end: V3 = [origin[0] + dir[0], origin[1] + dir[1], origin[2] + dir[2]];
     const pe = project(end);
-    const ext = project([origin[0] + dir[0] * 1.15, origin[1] + dir[1] * 1.15, origin[2] + dir[2] * 1.15]);
     const isFocused = focus === i;
     const dim = focus !== null && !isFocused;
     const stroke = isFocused ? "#0071E3" : "#1D1D1F";
@@ -366,12 +383,47 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
     const headW = isFocused ? 4.8 : 4.2;
     const arrowPath = `M ${pe.x.toFixed(1)} ${pe.y.toFixed(1)} L ${(pe.x - ux * headLen - uy * headW).toFixed(1)} ${(pe.y - uy * headLen + ux * headW).toFixed(1)} L ${(pe.x - ux * headLen + uy * headW).toFixed(1)} ${(pe.y - uy * headLen - ux * headW).toFixed(1)} Z`;
 
-    // 축 이름 캡슐 박스 배치
+    // 축 이름 캡슐 배치 — 화살촉 끝(= 바닥 모서리 / 큐브 꼭짓점)에서 축의 화면 방향으로 간격만큼 떨어진 곳에 둔다.
+    // 화면 가장자리 클램프로 캡슐이 축선·화살촉 위로 되밀리면, 축에 수직 방향으로 비켜 세워 축 끝이 항상 보이게 한다.
     const tw = textWidth(ax.label, fs);
     const pw = tw + 18;
     const ph = capH;
-    const bx = Math.max(8, Math.min(w - pw - 8, ext.x - pw / 2));
-    const by = Math.max(46, Math.min(h - ph - 42, ext.y - ph / 2));
+    // 캡슐 중심에서 축 방향 반직선이 캡슐 테두리를 빠져나가는 거리 → 화살촉 끝과 캡슐 테두리 사이를 정확히 gap 으로 맞춘다
+    const halfAlong = Math.min(Math.abs(ux) > 1e-3 ? pw / 2 / Math.abs(ux) : Infinity, Math.abs(uy) > 1e-3 ? ph / 2 / Math.abs(uy) : Infinity);
+    const gap = 7;
+    const ax0 = pe.x + ux * (gap + halfAlong);
+    const ay0 = pe.y + uy * (gap + halfAlong);
+    const capBox = (x: number, y: number): Box => ({
+      x: Math.max(8, Math.min(w - pw - 8, x - pw / 2)),
+      y: Math.max(topSafe, Math.min(h - ph - 42, y - ph / 2)),
+      w: pw,
+      h: ph,
+    });
+    // 자기 축의 끝 40%(화살촉 포함) + 나머지 축선 전체를 덮는지 검사
+    const coversAxis = (b: Box) => {
+      for (let j = 0; j < axes.length; j++) {
+        const tip = axisTips[j];
+        const t0 = j === i ? 0.6 : 0.08;
+        for (let k = 0; k <= 16; k++) {
+          const t = t0 + ((1 - t0) * k) / 16;
+          const qx = po.x + (tip.x - po.x) * t;
+          const qy = po.y + (tip.y - po.y) * t;
+          if (qx > b.x - 3 && qx < b.x + b.w + 3 && qy > b.y - 3 && qy < b.y + b.h + 3) return true;
+        }
+      }
+      return false;
+    };
+    let capB = capBox(ax0, ay0);
+    if (coversAxis(capB) || usedBoxes.some((u) => overlaps(u, capB, 3))) {
+      const nx = -uy;
+      const ny = ux;
+      const step = Math.max(ph, Math.abs(nx) * pw * 0.5 + ph * 0.5) + 6;
+      const shifts = [1, -1, 2, -2, 3, -3].map((k) => capBox(ax0 + nx * step * k, ay0 + ny * step * k));
+      // 1순위: 축선·다른 캡슐 모두 비켜남 → 2순위: 최소한 축선만은 덮지 않음
+      capB = shifts.find((b) => !coversAxis(b) && !usedBoxes.some((u) => overlaps(u, b, 3))) ?? shifts.find((b) => !coversAxis(b)) ?? capB;
+    }
+    const bx = capB.x;
+    const by = capB.y;
     usedBoxes.push({ x: bx, y: by, w: pw, h: ph });
 
     return (
@@ -411,6 +463,14 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
       </g>
     );
   });
+
+  // 축 이름 캡슐에 가려지는 바닥 눈금 라벨만 숨긴다 (나머지 눈금은 축선과 같은 바닥 평면 y = -0.5 에 그대로 정렬)
+  const axisCapBoxes = usedBoxes.slice(2, 2 + axes.length);
+  const tickTw = textWidth("100%", tickFs);
+  const tickFree = (pt: { x: number; y: number }) => {
+    const tb: Box = { x: pt.x - tickTw / 2, y: pt.y - tickFs, w: tickTw, h: tickFs + 2 };
+    return !axisCapBoxes.some((b) => overlaps(b, tb, 2));
+  };
 
   // 기기 포인트 + 바닥 낙하점 + X·Z 보조 투영점 계산
   const projected = points
@@ -607,12 +667,16 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
         {/* 바닥 25/50/75/100% 눈금 라벨 */}
         {floorTicks.map((tk) => (
           <g key={tk.label} opacity={0.45} style={{ pointerEvents: "none" }}>
-            <text x={tk.xPos.x} y={tk.xPos.y} textAnchor="middle" fontSize={tickFs} fill="#6E6E73" className="num">
-              {tk.label}
-            </text>
-            <text x={tk.zPos.x} y={tk.zPos.y} textAnchor="middle" fontSize={tickFs} fill="#6E6E73" className="num">
-              {tk.label}
-            </text>
+            {tickFree(tk.xPos) ? (
+              <text x={tk.xPos.x} y={tk.xPos.y} textAnchor="middle" fontSize={tickFs} fill="#6E6E73" className="num">
+                {tk.label}
+              </text>
+            ) : null}
+            {tickFree(tk.zPos) ? (
+              <text x={tk.zPos.x} y={tk.zPos.y} textAnchor="middle" fontSize={tickFs} fill="#6E6E73" className="num">
+                {tk.label}
+              </text>
+            ) : null}
           </g>
         ))}
 
