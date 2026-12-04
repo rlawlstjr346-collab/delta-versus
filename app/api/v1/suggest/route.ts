@@ -1,5 +1,5 @@
-import modelsData from "@/data/kream-models.json";
 import { getEnv } from "@/lib/env";
+import { findRefurbDevice, suggestRefurb } from "@/lib/refurb";
 
 export const dynamic = "force-dynamic";
 
@@ -11,61 +11,38 @@ interface SuggestItem {
 
 /**
  * GET /api/v1/suggest?q=검색어
- * 사용자가 1글자 이상 입력했을 때만 D1 alias_dictionary · device_cache · 등록 모델 목록에서 실시간 자동완성을 반환한다.
+ * KREAM 리퍼비시 등록 기기(data/kream-refurb-specs.json)와 D1 alias_dictionary 에서만 자동완성을 반환한다.
  */
 export async function GET(req: Request) {
   const url = new URL(req.url);
   const raw = (url.searchParams.get("q") ?? "").trim().slice(0, 60);
   if (raw.length < 1) return Response.json({ items: [] });
 
-  const qLow = raw.toLowerCase();
-  const qCompact = qLow.replace(/\s+/g, "");
   const out: SuggestItem[] = [];
   const seen = new Set<string>();
-  const push = (item: SuggestItem) => {
-    const k = item.query.toLowerCase().replace(/\s+/g, " ").trim();
-    if (!k || seen.has(k) || out.length >= 8) return;
-    seen.add(k);
+  const push = (id: string, item: SuggestItem) => {
+    if (seen.has(id) || out.length >= 8) return;
+    seen.add(id);
     out.push(item);
   };
 
-  // 1) 선언형 등록 모델(data/kream-models.json)에서 입력어 일치 항목
-  for (const m of modelsData.models) {
-    const hay = `${m.query} ${m.brand ?? ""}`.toLowerCase();
-    const hayCompact = hay.replace(/\s+/g, "");
-    if (hay.includes(qLow) || hayCompact.includes(qCompact)) {
-      push({ label: m.query, query: m.query, sub: m.brand });
-    }
-  }
+  // 1) 번들 카탈로그 0ms 매칭
+  for (const d of suggestRefurb(raw)) push(d.id, { label: d.nameKo, query: d.nameKo, sub: d.name });
 
-  // 2) D1 alias_dictionary & device_cache 에서 추가 일치 항목 0ms 조회
+  // 2) D1 alias_dictionary(리퍼비시 별칭 전용) 보조 매칭
   const env = await getEnv();
   if (env.DB && out.length < 8) {
-    const like = `%${qLow}%`;
+    const like = `%${raw.normalize("NFKC").toLowerCase().replace(/\s+/g, " ")}%`;
     try {
-      const [aliases, cached] = await Promise.all([
-        env.DB.prepare("SELECT alias_text, canonical_en, brand FROM alias_dictionary WHERE alias_key LIKE ? OR LOWER(canonical_en) LIKE ? LIMIT 6")
-          .bind(like, like)
-          .all<{ alias_text: string; canonical_en: string; brand: string | null }>(),
-        env.DB.prepare("SELECT cache_key, payload FROM device_cache WHERE LOWER(cache_key) LIKE ? ORDER BY updated_at DESC LIMIT 6")
-          .bind(like)
-          .all<{ cache_key: string; payload: string }>(),
-      ]);
-
-      for (const c of cached.results ?? []) {
-        try {
-          const parsed = JSON.parse(c.payload) as { name?: string; brand?: string };
-          if (parsed?.name) push({ label: parsed.name, query: parsed.name, sub: parsed.brand });
-        } catch {
-          // ignore
-        }
-      }
+      const aliases = await env.DB.prepare("SELECT alias_text, canonical_en FROM alias_dictionary WHERE alias_key LIKE ? OR LOWER(canonical_en) LIKE ? LIMIT 12")
+        .bind(like, like)
+        .all<{ alias_text: string; canonical_en: string }>();
       for (const a of aliases.results ?? []) {
-        const cleanEn = a.canonical_en.replace(/\s+series$/i, "").trim();
-        push({ label: a.alias_text, query: a.alias_text, sub: cleanEn !== a.alias_text ? cleanEn : a.brand ?? undefined });
+        const d = findRefurbDevice(a.canonical_en) ?? findRefurbDevice(a.alias_text);
+        if (d) push(d.id, { label: d.nameKo, query: d.nameKo, sub: d.name });
       }
     } catch {
-      // D1 실패 시 등록 목록 매칭만으로 정상 응답
+      // D1 실패 시 카탈로그 매칭만으로 정상 응답
     }
   }
 

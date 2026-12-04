@@ -94,11 +94,13 @@ export default function DeltaApp({ initial }: { initial: ViewState }) {
       const missing = sides.find((x) => !res[x.side]?.found);
       if (missing) {
         const other = missing.side === "a" ? "b" : "a";
+        const missRes = res[missing.side];
+        const guide = missRes && !missRes.found && missRes.message !== NOT_FOUND_MESSAGE ? missRes.message : null;
         body = (
           <main className="wrap empty fade-in">
             <h2>{NOT_FOUND_MESSAGE}</h2>
             <p>
-              &lsquo;{missing.q}&rsquo;에 해당하는 실제 기기를 웹에서 찾지 못했습니다. 정확한 모델명으로 다시 검색해 보세요.
+              {guide ?? <>&lsquo;{missing.q}&rsquo;에 해당하는 실제 기기를 웹에서 찾지 못했습니다. 정확한 모델명으로 다시 검색해 보세요.</>}
             </p>
             <SearchBox
               key={missing.q}

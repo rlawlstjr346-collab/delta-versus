@@ -53,7 +53,7 @@ export function chipLookupCandidates(name: string, part: "cpu" | "gpu"): string[
   return out;
 }
 
-function rowToBenchmarks(row: ChipBenchRow): Benchmark[] {
+export function rowToBenchmarks(row: ChipBenchRow): Benchmark[] {
   const out: Benchmark[] = [];
   const url = row.source_url;
   if (row.part === "cpu") {

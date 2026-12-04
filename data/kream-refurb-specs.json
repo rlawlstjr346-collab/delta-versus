@@ -1,0 +1,917 @@
+{
+  "$note": "DELTA. KREAM 리퍼비시 취급 기기 전용 사전 검증 스펙 DB — 제조사 공식 출고 사양 기준 고정값. bench 는 D1 chip_benchmarks.chip_key (앞쪽 키 우선). 수정 후 version 을 올리고 node scripts/seed-refurb.mjs 로 로컬·원격 D1 동기화.",
+  "version": "r1",
+  "sources": {
+    "apple": { "title": "Apple 기술 사양", "url": "https://support.apple.com/ko-kr/specs" },
+    "lenovo": { "title": "Lenovo PSREF 공식 사양서", "url": "https://psref.lenovo.com/" },
+    "samsung-mobile": { "title": "삼성전자 공식 스마트폰·태블릿 사양", "url": "https://www.samsung.com/sec/smartphones/all-smartphones/" },
+    "samsung-pc": { "title": "삼성전자 공식 PC 사양", "url": "https://www.samsung.com/sec/pc/" },
+    "lg": { "title": "LG전자 공식 노트북 사양", "url": "https://www.lge.co.kr/notebook" },
+    "sony": { "title": "Sony 코리아 공식 제품 사양", "url": "https://www.sony.co.kr/" },
+    "nintendo": { "title": "Nintendo 공식 하드웨어 사양", "url": "https://www.nintendo.com/kr/switch/" }
+  },
+  "devices": [
+    {
+      "id": "macbook-pro-14-m1-pro", "name": "Apple MacBook Pro 14 M1 Pro", "nameKo": "맥북 프로 14 M1 Pro", "brand": "Apple", "category": "laptop", "year": 2021, "src": "apple",
+      "aliases": ["MacBook Pro 14 M1 Pro 2021", "맥북 프로 14 M1 프로"],
+      "cpus": [
+        { "name": "Apple M1 Pro 8-core", "detail": "8코어 (고성능 6 · 고효율 2)", "bench": ["m1pro8"] },
+        { "name": "Apple M1 Pro 10-core", "detail": "10코어 (고성능 8 · 고효율 2)", "bench": ["m1pro10"] }
+      ],
+      "gpus": [
+        { "name": "Apple M1 Pro 14-core GPU", "bench": ["m1pro"] },
+        { "name": "Apple M1 Pro 16-core GPU", "bench": ["m1pro16"] }
+      ],
+      "displays": [{ "label": "14.2형 Liquid Retina XDR 3024x1964 120Hz", "sizeInch": 14.2, "resolution": "3024x1964", "refreshHz": 120, "brightnessNits": 1600 }],
+      "ram": { "type": "통합 메모리", "gb": [16, 32] },
+      "storage": [512, 1024, 2048, 4096, 8192],
+      "batteries": [{ "label": "70Wh", "wh": 70 }],
+      "physical": { "weightG": 1600, "thicknessMm": 15.5 }
+    },
+    {
+      "id": "macbook-pro-14-m2-pro", "name": "Apple MacBook Pro 14 M2 Pro", "nameKo": "맥북 프로 14 M2 Pro", "brand": "Apple", "category": "laptop", "year": 2023, "src": "apple",
+      "aliases": ["MacBook Pro 14 M2 Pro 2023", "맥북 프로 14 M2 프로"],
+      "cpus": [
+        { "name": "Apple M2 Pro 10-core", "detail": "10코어 (고성능 6 · 고효율 4)", "bench": ["m2pro10"] },
+        { "name": "Apple M2 Pro 12-core", "detail": "12코어 (고성능 8 · 고효율 4)", "bench": ["m2pro"] }
+      ],
+      "gpus": [
+        { "name": "Apple M2 Pro 16-core GPU", "bench": ["m2pro"] },
+        { "name": "Apple M2 Pro 19-core GPU", "bench": ["m2pro19"] }
+      ],
+      "displays": [{ "label": "14.2형 Liquid Retina XDR 3024x1964 120Hz", "sizeInch": 14.2, "resolution": "3024x1964", "refreshHz": 120, "brightnessNits": 1600 }],
+      "ram": { "type": "통합 메모리", "gb": [16, 32] },
+      "storage": [512, 1024, 2048, 4096, 8192],
+      "batteries": [{ "label": "70Wh", "wh": 70 }],
+      "physical": { "weightG": 1600, "thicknessMm": 15.5 }
+    },
+    {
+      "id": "macbook-pro-14-m3", "name": "Apple MacBook Pro 14 M3", "nameKo": "맥북 프로 14 M3", "brand": "Apple", "category": "laptop", "year": 2023, "src": "apple",
+      "aliases": ["MacBook Pro 14 M3 2023"],
+      "cpus": [{ "name": "Apple M3 8-core", "detail": "8코어 (고성능 4 · 고효율 4)", "bench": ["m3"] }],
+      "gpus": [{ "name": "Apple M3 10-core GPU", "bench": ["m310"] }],
+      "displays": [{ "label": "14.2형 Liquid Retina XDR 3024x1964 120Hz", "sizeInch": 14.2, "resolution": "3024x1964", "refreshHz": 120, "brightnessNits": 1600 }],
+      "ram": { "type": "통합 메모리", "gb": [8, 16, 24] },
+      "storage": [512, 1024, 2048],
+      "batteries": [{ "label": "70Wh", "wh": 70 }],
+      "physical": { "weightG": 1550, "thicknessMm": 15.5 }
+    },
+    {
+      "id": "macbook-pro-14-m3-pro", "name": "Apple MacBook Pro 14 M3 Pro", "nameKo": "맥북 프로 14 M3 Pro", "brand": "Apple", "category": "laptop", "year": 2023, "src": "apple",
+      "aliases": ["MacBook Pro 14 M3 Pro 2023", "맥북 프로 14 M3 프로"],
+      "cpus": [
+        { "name": "Apple M3 Pro 11-core", "detail": "11코어 (고성능 5 · 고효율 6)", "bench": ["m3pro11"] },
+        { "name": "Apple M3 Pro 12-core", "detail": "12코어 (고성능 6 · 고효율 6)", "bench": ["m3pro12"] }
+      ],
+      "gpus": [
+        { "name": "Apple M3 Pro 14-core GPU", "bench": ["m3pro14"] },
+        { "name": "Apple M3 Pro 18-core GPU", "bench": ["m3pro18"] }
+      ],
+      "displays": [{ "label": "14.2형 Liquid Retina XDR 3024x1964 120Hz", "sizeInch": 14.2, "resolution": "3024x1964", "refreshHz": 120, "brightnessNits": 1600 }],
+      "ram": { "type": "통합 메모리", "gb": [18, 36] },
+      "storage": [512, 1024, 2048, 4096],
+      "batteries": [{ "label": "72.4Wh", "wh": 72.4 }],
+      "physical": { "weightG": 1610, "thicknessMm": 15.5 }
+    },
+    {
+      "id": "macbook-pro-14-m4", "name": "Apple MacBook Pro 14 M4", "nameKo": "맥북 프로 14 M4", "brand": "Apple", "category": "laptop", "year": 2024, "src": "apple",
+      "aliases": ["MacBook Pro 14 M4 2024"],
+      "cpus": [{ "name": "Apple M4 10-core", "detail": "10코어 (고성능 4 · 고효율 6)", "bench": ["m410"] }],
+      "gpus": [{ "name": "Apple M4 10-core GPU", "bench": ["m410"] }],
+      "displays": [{ "label": "14.2형 Liquid Retina XDR 3024x1964 120Hz", "sizeInch": 14.2, "resolution": "3024x1964", "refreshHz": 120, "brightnessNits": 1600 }],
+      "ram": { "type": "통합 메모리", "gb": [16, 24, 32] },
+      "storage": [512, 1024, 2048],
+      "batteries": [{ "label": "72.4Wh", "wh": 72.4 }],
+      "physical": { "weightG": 1550, "thicknessMm": 15.5 }
+    },
+    {
+      "id": "macbook-pro-16-m1-pro", "name": "Apple MacBook Pro 16 M1 Pro", "nameKo": "맥북 프로 16 M1 Pro", "brand": "Apple", "category": "laptop", "year": 2021, "src": "apple",
+      "aliases": ["MacBook Pro 16 M1 Pro 2021", "맥북 프로 16 M1 프로"],
+      "cpus": [{ "name": "Apple M1 Pro 10-core", "detail": "10코어 (고성능 8 · 고효율 2)", "bench": ["m1pro10"] }],
+      "gpus": [{ "name": "Apple M1 Pro 16-core GPU", "bench": ["m1pro16"] }],
+      "displays": [{ "label": "16.2형 Liquid Retina XDR 3456x2234 120Hz", "sizeInch": 16.2, "resolution": "3456x2234", "refreshHz": 120, "brightnessNits": 1600 }],
+      "ram": { "type": "통합 메모리", "gb": [16, 32] },
+      "storage": [512, 1024, 2048, 4096, 8192],
+      "batteries": [{ "label": "100Wh", "wh": 100 }],
+      "physical": { "weightG": 2100, "thicknessMm": 16.8 }
+    },
+    {
+      "id": "macbook-pro-16-m1-max", "name": "Apple MacBook Pro 16 M1 Max", "nameKo": "맥북 프로 16 M1 Max", "brand": "Apple", "category": "laptop", "year": 2021, "src": "apple",
+      "aliases": ["MacBook Pro 16 M1 Max 2021", "맥북 프로 16 M1 맥스"],
+      "cpus": [{ "name": "Apple M1 Max 10-core", "detail": "10코어 (고성능 8 · 고효율 2)", "bench": ["m1max10"] }],
+      "gpus": [
+        { "name": "Apple M1 Max 32-core GPU", "bench": ["m1max32"] },
+        { "name": "Apple M1 Max 24-core GPU", "bench": [] }
+      ],
+      "displays": [{ "label": "16.2형 Liquid Retina XDR 3456x2234 120Hz", "sizeInch": 16.2, "resolution": "3456x2234", "refreshHz": 120, "brightnessNits": 1600 }],
+      "ram": { "type": "통합 메모리", "gb": [32, 64] },
+      "storage": [1024, 2048, 4096, 8192],
+      "batteries": [{ "label": "100Wh", "wh": 100 }],
+      "physical": { "weightG": 2200, "thicknessMm": 16.8 }
+    },
+    {
+      "id": "macbook-pro-16-m3-pro", "name": "Apple MacBook Pro 16 M3 Pro", "nameKo": "맥북 프로 16 M3 Pro", "brand": "Apple", "category": "laptop", "year": 2023, "src": "apple",
+      "aliases": ["MacBook Pro 16 M3 Pro 2023", "맥북 프로 16 M3 프로"],
+      "cpus": [{ "name": "Apple M3 Pro 12-core", "detail": "12코어 (고성능 6 · 고효율 6)", "bench": ["m3pro12"] }],
+      "gpus": [{ "name": "Apple M3 Pro 18-core GPU", "bench": ["m3pro18"] }],
+      "displays": [{ "label": "16.2형 Liquid Retina XDR 3456x2234 120Hz", "sizeInch": 16.2, "resolution": "3456x2234", "refreshHz": 120, "brightnessNits": 1600 }],
+      "ram": { "type": "통합 메모리", "gb": [18, 36] },
+      "storage": [512, 1024, 2048, 4096],
+      "batteries": [{ "label": "100Wh", "wh": 100 }],
+      "physical": { "weightG": 2140, "thicknessMm": 16.8 }
+    },
+    {
+      "id": "macbook-pro-16-m4-pro", "name": "Apple MacBook Pro 16 M4 Pro", "nameKo": "맥북 프로 16 M4 Pro", "brand": "Apple", "category": "laptop", "year": 2024, "src": "apple",
+      "aliases": ["MacBook Pro 16 M4 Pro 2024", "맥북 프로 16 M4 프로"],
+      "cpus": [{ "name": "Apple M4 Pro 14-core", "detail": "14코어 (고성능 10 · 고효율 4)", "bench": ["m4pro14"] }],
+      "gpus": [{ "name": "Apple M4 Pro 20-core GPU", "bench": ["m4pro20"] }],
+      "displays": [{ "label": "16.2형 Liquid Retina XDR 3456x2234 120Hz", "sizeInch": 16.2, "resolution": "3456x2234", "refreshHz": 120, "brightnessNits": 1600 }],
+      "ram": { "type": "통합 메모리", "gb": [24, 48] },
+      "storage": [512, 1024, 2048, 4096],
+      "batteries": [{ "label": "100Wh", "wh": 100 }],
+      "physical": { "weightG": 2140, "thicknessMm": 16.8 }
+    },
+    {
+      "id": "macbook-air-13-m1", "name": "Apple MacBook Air 13 M1", "nameKo": "맥북 에어 13 M1", "brand": "Apple", "category": "laptop", "year": 2020, "src": "apple",
+      "aliases": ["MacBook Air M1", "맥북 에어 M1", "MacBook Air 13 M1 2020"],
+      "cpus": [{ "name": "Apple M1 8-core", "detail": "8코어 (고성능 4 · 고효율 4)", "bench": ["m18", "m1"] }],
+      "gpus": [
+        { "name": "Apple M1 7-core GPU", "bench": ["m17"] },
+        { "name": "Apple M1 8-core GPU", "bench": ["m1"] }
+      ],
+      "displays": [{ "label": "13.3형 Retina 2560x1600 60Hz", "sizeInch": 13.3, "resolution": "2560x1600", "refreshHz": 60, "brightnessNits": 400 }],
+      "ram": { "type": "통합 메모리", "gb": [8, 16] },
+      "storage": [256, 512, 1024, 2048],
+      "batteries": [{ "label": "49.9Wh", "wh": 49.9 }],
+      "physical": { "weightG": 1290, "thicknessMm": 16.1 }
+    },
+    {
+      "id": "macbook-air-13-m2", "name": "Apple MacBook Air 13 M2", "nameKo": "맥북 에어 13 M2", "brand": "Apple", "category": "laptop", "year": 2022, "src": "apple",
+      "aliases": ["MacBook Air M2", "맥북 에어 M2", "MacBook Air 13 M2 2022"],
+      "cpus": [{ "name": "Apple M2 8-core", "detail": "8코어 (고성능 4 · 고효율 4)", "bench": ["m28", "m2"] }],
+      "gpus": [
+        { "name": "Apple M2 8-core GPU", "bench": ["m2"] },
+        { "name": "Apple M2 10-core GPU", "bench": ["m210"] }
+      ],
+      "displays": [{ "label": "13.6형 Liquid Retina 2560x1664 60Hz", "sizeInch": 13.6, "resolution": "2560x1664", "refreshHz": 60, "brightnessNits": 500 }],
+      "ram": { "type": "통합 메모리", "gb": [8, 16, 24] },
+      "storage": [256, 512, 1024, 2048],
+      "batteries": [{ "label": "52.6Wh", "wh": 52.6 }],
+      "physical": { "weightG": 1240, "thicknessMm": 11.3 }
+    },
+    {
+      "id": "macbook-air-13-m3", "name": "Apple MacBook Air 13 M3", "nameKo": "맥북 에어 13 M3", "brand": "Apple", "category": "laptop", "year": 2024, "src": "apple",
+      "aliases": ["MacBook Air M3", "맥북 에어 M3", "MacBook Air 13 M3 2024"],
+      "cpus": [{ "name": "Apple M3 8-core", "detail": "8코어 (고성능 4 · 고효율 4)", "bench": ["m3"] }],
+      "gpus": [
+        { "name": "Apple M3 8-core GPU", "bench": ["m38"] },
+        { "name": "Apple M3 10-core GPU", "bench": ["m310"] }
+      ],
+      "displays": [{ "label": "13.6형 Liquid Retina 2560x1664 60Hz", "sizeInch": 13.6, "resolution": "2560x1664", "refreshHz": 60, "brightnessNits": 500 }],
+      "ram": { "type": "통합 메모리", "gb": [8, 16, 24] },
+      "storage": [256, 512, 1024, 2048],
+      "batteries": [{ "label": "52.6Wh", "wh": 52.6 }],
+      "physical": { "weightG": 1240, "thicknessMm": 11.3 }
+    },
+    {
+      "id": "macbook-air-13-m4", "name": "Apple MacBook Air 13 M4", "nameKo": "맥북 에어 13 M4", "brand": "Apple", "category": "laptop", "year": 2025, "src": "apple",
+      "aliases": ["MacBook Air M4", "맥북 에어 M4", "MacBook Air 13 M4 2025"],
+      "cpus": [{ "name": "Apple M4 10-core", "detail": "10코어 (고성능 4 · 고효율 6)", "bench": ["m410"] }],
+      "gpus": [
+        { "name": "Apple M4 8-core GPU", "bench": ["m48"] },
+        { "name": "Apple M4 10-core GPU", "bench": ["m410"] }
+      ],
+      "displays": [{ "label": "13.6형 Liquid Retina 2560x1664 60Hz", "sizeInch": 13.6, "resolution": "2560x1664", "refreshHz": 60, "brightnessNits": 500 }],
+      "ram": { "type": "통합 메모리", "gb": [16, 24, 32] },
+      "storage": [256, 512, 1024, 2048],
+      "batteries": [{ "label": "53.8Wh", "wh": 53.8 }],
+      "physical": { "weightG": 1240, "thicknessMm": 11.3 }
+    },
+    {
+      "id": "macbook-air-15-m2", "name": "Apple MacBook Air 15 M2", "nameKo": "맥북 에어 15 M2", "brand": "Apple", "category": "laptop", "year": 2023, "src": "apple",
+      "aliases": ["MacBook Air 15 M2 2023"],
+      "cpus": [{ "name": "Apple M2 8-core", "detail": "8코어 (고성능 4 · 고효율 4)", "bench": ["m28", "m2"] }],
+      "gpus": [{ "name": "Apple M2 10-core GPU", "bench": ["m210"] }],
+      "displays": [{ "label": "15.3형 Liquid Retina 2880x1864 60Hz", "sizeInch": 15.3, "resolution": "2880x1864", "refreshHz": 60, "brightnessNits": 500 }],
+      "ram": { "type": "통합 메모리", "gb": [8, 16, 24] },
+      "storage": [256, 512, 1024, 2048],
+      "batteries": [{ "label": "66.5Wh", "wh": 66.5 }],
+      "physical": { "weightG": 1510, "thicknessMm": 11.5 }
+    },
+    {
+      "id": "macbook-air-15-m3", "name": "Apple MacBook Air 15 M3", "nameKo": "맥북 에어 15 M3", "brand": "Apple", "category": "laptop", "year": 2024, "src": "apple",
+      "aliases": ["MacBook Air 15 M3 2024"],
+      "cpus": [{ "name": "Apple M3 8-core", "detail": "8코어 (고성능 4 · 고효율 4)", "bench": ["m3"] }],
+      "gpus": [{ "name": "Apple M3 10-core GPU", "bench": ["m310"] }],
+      "displays": [{ "label": "15.3형 Liquid Retina 2880x1864 60Hz", "sizeInch": 15.3, "resolution": "2880x1864", "refreshHz": 60, "brightnessNits": 500 }],
+      "ram": { "type": "통합 메모리", "gb": [8, 16, 24] },
+      "storage": [256, 512, 1024, 2048],
+      "batteries": [{ "label": "66.5Wh", "wh": 66.5 }],
+      "physical": { "weightG": 1510, "thicknessMm": 11.5 }
+    },
+    {
+      "id": "macbook-air-15-m4", "name": "Apple MacBook Air 15 M4", "nameKo": "맥북 에어 15 M4", "brand": "Apple", "category": "laptop", "year": 2025, "src": "apple",
+      "aliases": ["MacBook Air 15 M4 2025"],
+      "cpus": [{ "name": "Apple M4 10-core", "detail": "10코어 (고성능 4 · 고효율 6)", "bench": ["m410"] }],
+      "gpus": [{ "name": "Apple M4 10-core GPU", "bench": ["m410"] }],
+      "displays": [{ "label": "15.3형 Liquid Retina 2880x1864 60Hz", "sizeInch": 15.3, "resolution": "2880x1864", "refreshHz": 60, "brightnessNits": 500 }],
+      "ram": { "type": "통합 메모리", "gb": [16, 24, 32] },
+      "storage": [256, 512, 1024, 2048],
+      "batteries": [{ "label": "66.5Wh", "wh": 66.5 }],
+      "physical": { "weightG": 1510, "thicknessMm": 11.5 }
+    },
+    {
+      "id": "mac-mini-m2", "name": "Apple Mac mini M2", "nameKo": "맥미니 M2", "brand": "Apple", "category": "desktop", "year": 2023, "src": "apple",
+      "aliases": ["Mac mini M2 2023", "맥 미니 M2"],
+      "cpus": [{ "name": "Apple M2 8-core", "detail": "8코어 (고성능 4 · 고효율 4)", "bench": ["m28", "m2"] }],
+      "gpus": [{ "name": "Apple M2 10-core GPU", "bench": ["m210"] }],
+      "displays": [],
+      "ram": { "type": "통합 메모리", "gb": [8, 16, 24] },
+      "storage": [256, 512, 1024, 2048],
+      "batteries": [],
+      "physical": { "weightG": 1180, "thicknessMm": 35.8 }
+    },
+    {
+      "id": "mac-mini-m4", "name": "Apple Mac mini M4", "nameKo": "맥미니 M4", "brand": "Apple", "category": "desktop", "year": 2024, "src": "apple",
+      "aliases": ["Mac mini M4 2024", "맥 미니 M4"],
+      "cpus": [{ "name": "Apple M4 10-core", "detail": "10코어 (고성능 4 · 고효율 6)", "bench": ["m410"] }],
+      "gpus": [{ "name": "Apple M4 10-core GPU", "bench": ["m410"] }],
+      "displays": [],
+      "ram": { "type": "통합 메모리", "gb": [16, 24, 32] },
+      "storage": [256, 512, 1024, 2048],
+      "batteries": [],
+      "physical": { "weightG": 670, "thicknessMm": 50 }
+    },
+    {
+      "id": "mac-mini-m4-pro", "name": "Apple Mac mini M4 Pro", "nameKo": "맥미니 M4 Pro", "brand": "Apple", "category": "desktop", "year": 2024, "src": "apple",
+      "aliases": ["Mac mini M4 Pro 2024", "맥 미니 M4 Pro", "맥미니 M4 프로"],
+      "cpus": [
+        { "name": "Apple M4 Pro 12-core", "detail": "12코어 (고성능 8 · 고효율 4)", "bench": ["m4pro12"] },
+        { "name": "Apple M4 Pro 14-core", "detail": "14코어 (고성능 10 · 고효율 4)", "bench": ["m4pro14"] }
+      ],
+      "gpus": [
+        { "name": "Apple M4 Pro 16-core GPU", "bench": ["m4pro16"] },
+        { "name": "Apple M4 Pro 20-core GPU", "bench": ["m4pro20"] }
+      ],
+      "displays": [],
+      "ram": { "type": "통합 메모리", "gb": [24, 48, 64] },
+      "storage": [512, 1024, 2048, 4096, 8192],
+      "batteries": [],
+      "physical": { "weightG": 730, "thicknessMm": 50 }
+    },
+    {
+      "id": "thinkpad-x1-carbon-gen-11", "name": "Lenovo ThinkPad X1 Carbon Gen 11", "nameKo": "씽크패드 X1 카본 11세대", "brand": "Lenovo", "category": "laptop", "year": 2023, "src": "lenovo",
+      "aliases": ["X1 Carbon Gen 11", "X1 카본 11세대", "X1 Carbon G11", "X1C Gen 11"],
+      "cpus": [
+        { "name": "Intel Core i5-1335U", "detail": "10코어 12스레드 · 최대 4.6GHz", "bench": ["i51335u"] },
+        { "name": "Intel Core i5-1345U", "detail": "10코어 12스레드 · 최대 4.7GHz", "bench": ["i51345u"] },
+        { "name": "Intel Core i7-1355U", "detail": "10코어 12스레드 · 최대 5.0GHz", "bench": ["i71355u"] },
+        { "name": "Intel Core i7-1365U", "detail": "10코어 12스레드 · 최대 5.2GHz", "bench": ["i71365u"] },
+        { "name": "Intel Core i5-1340P", "detail": "12코어 16스레드 · 최대 4.6GHz", "bench": ["i51340p"] },
+        { "name": "Intel Core i7-1360P", "detail": "12코어 16스레드 · 최대 5.0GHz", "bench": ["i71360p"] }
+      ],
+      "gpus": [{ "name": "Intel Iris Xe Graphics", "bench": ["irisxe"] }],
+      "displays": [
+        { "label": "14형 WUXGA IPS 1920x1200 60Hz 400nits", "sizeInch": 14, "resolution": "1920x1200", "refreshHz": 60, "brightnessNits": 400 },
+        { "label": "14형 2.8K OLED 2880x1800 400nits", "sizeInch": 14, "resolution": "2880x1800", "brightnessNits": 400 }
+      ],
+      "ram": { "type": "LPDDR5", "gb": [16, 32] },
+      "storage": [256, 512, 1024],
+      "batteries": [{ "label": "57Wh", "wh": 57 }],
+      "physical": { "weightG": 1120 }
+    },
+    {
+      "id": "thinkpad-x1-carbon-gen-12", "name": "Lenovo ThinkPad X1 Carbon Gen 12", "nameKo": "씽크패드 X1 카본 12세대", "brand": "Lenovo", "category": "laptop", "year": 2024, "src": "lenovo",
+      "aliases": ["X1 Carbon Gen 12", "X1 카본 12세대", "X1 Carbon G12", "X1C Gen 12"],
+      "cpus": [
+        { "name": "Intel Core Ultra 7 155H", "detail": "16코어 22스레드 · 최대 4.8GHz", "bench": ["ultra7155h"] },
+        { "name": "Intel Core Ultra 5 125H", "detail": "14코어 18스레드 · 최대 4.5GHz", "bench": ["ultra5125h"] },
+        { "name": "Intel Core Ultra 5 135H", "detail": "14코어 18스레드 · 최대 4.6GHz", "bench": ["ultra5135h"] },
+        { "name": "Intel Core Ultra 7 165H", "detail": "16코어 22스레드 · 최대 5.0GHz", "bench": ["ultra7165h"] },
+        { "name": "Intel Core Ultra 5 125U", "detail": "12코어 14스레드 · 최대 4.3GHz", "bench": ["ultra5125u"] },
+        { "name": "Intel Core Ultra 5 135U", "detail": "12코어 14스레드 · 최대 4.4GHz", "bench": ["ultra5135u"] },
+        { "name": "Intel Core Ultra 7 155U", "detail": "12코어 14스레드 · 최대 4.8GHz", "bench": ["ultra7155u"] },
+        { "name": "Intel Core Ultra 7 165U", "detail": "12코어 14스레드 · 최대 4.9GHz", "bench": ["ultra7165u"] }
+      ],
+      "gpus": [
+        { "name": "Intel Arc Graphics", "detail": "H 시리즈 CPU 내장", "bench": ["arc"] },
+        { "name": "Intel Graphics", "detail": "U 시리즈 CPU 내장", "bench": ["4igpumeteorarrowlake"] }
+      ],
+      "displays": [
+        { "label": "14형 WUXGA IPS 1920x1200 60Hz 400nits", "sizeInch": 14, "resolution": "1920x1200", "refreshHz": 60, "brightnessNits": 400 },
+        { "label": "14형 2.8K OLED 2880x1800 120Hz 400nits", "sizeInch": 14, "resolution": "2880x1800", "refreshHz": 120, "brightnessNits": 400 }
+      ],
+      "ram": { "type": "LPDDR5x", "gb": [16, 32, 64] },
+      "storage": [256, 512, 1024, 2048],
+      "batteries": [{ "label": "57Wh", "wh": 57 }],
+      "physical": { "weightG": 1080 }
+    },
+    {
+      "id": "thinkpad-x1-carbon-gen-13", "name": "Lenovo ThinkPad X1 Carbon Gen 13", "nameKo": "씽크패드 X1 카본 13세대", "brand": "Lenovo", "category": "laptop", "year": 2025, "src": "lenovo",
+      "aliases": ["X1 Carbon Gen 13", "X1 카본 13세대", "X1 Carbon G13", "X1C Gen 13", "ThinkPad X1 Carbon Gen 13 Aura Edition", "X1 카본 13세대 오라 에디션"],
+      "cpus": [
+        { "name": "Intel Core Ultra 7 258V", "detail": "8코어 8스레드 · 최대 4.8GHz · 32GB LPDDR5x 온패키지", "bench": ["ultra7258v"] },
+        { "name": "Intel Core Ultra 7 256V", "detail": "8코어 8스레드 · 최대 4.8GHz · 16GB LPDDR5x 온패키지", "bench": ["ultra7256v"] },
+        { "name": "Intel Core Ultra 7 268V", "detail": "8코어 8스레드 · 최대 5.0GHz · 32GB LPDDR5x 온패키지", "bench": ["ultra7268v"] },
+        { "name": "Intel Core Ultra 7 266V", "detail": "8코어 8스레드 · 최대 5.0GHz · 16GB LPDDR5x 온패키지", "bench": ["ultra7266v"] },
+        { "name": "Intel Core Ultra 5 228V", "detail": "8코어 8스레드 · 최대 4.5GHz · 32GB LPDDR5x 온패키지", "bench": ["ultra5228v"] },
+        { "name": "Intel Core Ultra 5 226V", "detail": "8코어 8스레드 · 최대 4.5GHz · 16GB LPDDR5x 온패키지", "bench": ["ultra5226v"] }
+      ],
+      "gpus": [
+        { "name": "Intel Arc Graphics 140V", "detail": "Core Ultra 7 내장", "bench": ["arc140v"] },
+        { "name": "Intel Arc Graphics 130V", "detail": "Core Ultra 5 내장", "bench": ["arc130v"] }
+      ],
+      "displays": [
+        { "label": "14형 WUXGA IPS 1920x1200 60Hz 400nits", "sizeInch": 14, "resolution": "1920x1200", "refreshHz": 60, "brightnessNits": 400 },
+        { "label": "14형 2.8K OLED 2880x1800 120Hz 400nits", "sizeInch": 14, "resolution": "2880x1800", "refreshHz": 120, "brightnessNits": 400 }
+      ],
+      "ram": { "type": "LPDDR5x", "gb": [32, 16] },
+      "storage": [512, 1024, 2048],
+      "batteries": [{ "label": "57Wh", "wh": 57 }],
+      "physical": { "weightG": 986 }
+    },
+    {
+      "id": "thinkpad-t14-gen-4", "name": "Lenovo ThinkPad T14 Gen 4", "nameKo": "씽크패드 T14 4세대", "brand": "Lenovo", "category": "laptop", "year": 2023, "src": "lenovo",
+      "aliases": ["T14 Gen 4", "T14 4세대", "ThinkPad T14 G4"],
+      "cpus": [
+        { "name": "Intel Core i5-1335U", "detail": "10코어 12스레드 · 최대 4.6GHz", "bench": ["i51335u"] },
+        { "name": "Intel Core i5-1345U", "detail": "10코어 12스레드 · 최대 4.7GHz", "bench": ["i51345u"] },
+        { "name": "Intel Core i7-1355U", "detail": "10코어 12스레드 · 최대 5.0GHz", "bench": ["i71355u"] },
+        { "name": "Intel Core i7-1365U", "detail": "10코어 12스레드 · 최대 5.2GHz", "bench": ["i71365u"] },
+        { "name": "AMD Ryzen 5 PRO 7540U", "detail": "6코어 12스레드 · 최대 4.9GHz", "bench": ["ryzen5pro7540u"] },
+        { "name": "AMD Ryzen 7 PRO 7840U", "detail": "8코어 16스레드 · 최대 5.1GHz", "bench": ["ryzen7pro7840u"] }
+      ],
+      "gpus": [
+        { "name": "Intel Iris Xe Graphics", "detail": "Intel CPU 내장", "bench": ["irisxe"] },
+        { "name": "AMD Radeon 740M", "detail": "Ryzen 5 PRO 7540U 내장", "bench": ["radeon740m"] },
+        { "name": "AMD Radeon 780M", "detail": "Ryzen 7 PRO 7840U 내장", "bench": ["radeon780m"] }
+      ],
+      "displays": [{ "label": "14형 WUXGA IPS 1920x1200 60Hz", "sizeInch": 14, "resolution": "1920x1200", "refreshHz": 60 }],
+      "ram": { "type": "", "gb": [16, 32] },
+      "storage": [256, 512, 1024],
+      "batteries": [{ "label": "39.3Wh", "wh": 39.3 }, { "label": "52.5Wh", "wh": 52.5 }],
+      "physical": {}
+    },
+    {
+      "id": "thinkpad-t14-gen-5", "name": "Lenovo ThinkPad T14 Gen 5", "nameKo": "씽크패드 T14 5세대", "brand": "Lenovo", "category": "laptop", "year": 2024, "src": "lenovo",
+      "aliases": ["T14 Gen 5", "T14 5세대", "ThinkPad T14 G5"],
+      "cpus": [
+        { "name": "Intel Core Ultra 5 125U", "detail": "12코어 14스레드 · 최대 4.3GHz", "bench": ["ultra5125u"] },
+        { "name": "Intel Core Ultra 5 135U", "detail": "12코어 14스레드 · 최대 4.4GHz", "bench": ["ultra5135u"] },
+        { "name": "Intel Core Ultra 7 155U", "detail": "12코어 14스레드 · 최대 4.8GHz", "bench": ["ultra7155u"] },
+        { "name": "Intel Core Ultra 7 165U", "detail": "12코어 14스레드 · 최대 4.9GHz", "bench": ["ultra7165u"] },
+        { "name": "AMD Ryzen 5 PRO 8540U", "detail": "6코어 12스레드 · 최대 4.9GHz", "bench": ["ryzen5pro8540u", "ryzen58540u"] },
+        { "name": "AMD Ryzen 7 PRO 8840U", "detail": "8코어 16스레드 · 최대 5.1GHz", "bench": ["ryzen7pro8840u", "ryzen78840u"] }
+      ],
+      "gpus": [
+        { "name": "Intel Graphics", "detail": "Intel CPU 내장", "bench": ["4igpumeteorarrowlake"] },
+        { "name": "AMD Radeon 740M", "detail": "Ryzen 5 PRO 8540U 내장", "bench": ["radeon740m"] },
+        { "name": "AMD Radeon 780M", "detail": "Ryzen 7 PRO 8840U 내장", "bench": ["radeon780m"] }
+      ],
+      "displays": [{ "label": "14형 WUXGA IPS 1920x1200 60Hz", "sizeInch": 14, "resolution": "1920x1200", "refreshHz": 60 }],
+      "ram": { "type": "", "gb": [16, 32] },
+      "storage": [256, 512, 1024],
+      "batteries": [{ "label": "52.5Wh", "wh": 52.5 }],
+      "physical": {}
+    },
+    {
+      "id": "lg-gram-14-2023", "name": "LG gram 14 2023", "nameKo": "LG 그램 14 2023", "brand": "LG", "category": "laptop", "year": 2023, "src": "lg",
+      "aliases": ["14Z90R", "그램 14 2023", "LG gram 14Z90R"],
+      "cpus": [
+        { "name": "Intel Core i5-1340P", "detail": "12코어 16스레드 · 최대 4.6GHz", "bench": ["i51340p"] },
+        { "name": "Intel Core i7-1360P", "detail": "12코어 16스레드 · 최대 5.0GHz", "bench": ["i71360p"] }
+      ],
+      "gpus": [{ "name": "Intel Iris Xe Graphics", "bench": ["irisxe"] }],
+      "displays": [{ "label": "14형 WUXGA IPS 1920x1200 60Hz", "sizeInch": 14, "resolution": "1920x1200", "refreshHz": 60 }],
+      "ram": { "type": "LPDDR5", "gb": [16] },
+      "storage": [256, 512],
+      "batteries": [{ "label": "72Wh", "wh": 72 }],
+      "physical": { "weightG": 999 }
+    },
+    {
+      "id": "lg-gram-16-2023", "name": "LG gram 16 2023", "nameKo": "LG 그램 16 2023", "brand": "LG", "category": "laptop", "year": 2023, "src": "lg",
+      "aliases": ["16Z90R", "그램 16 2023", "LG gram 16Z90R"],
+      "cpus": [
+        { "name": "Intel Core i5-1340P", "detail": "12코어 16스레드 · 최대 4.6GHz", "bench": ["i51340p"] },
+        { "name": "Intel Core i7-1360P", "detail": "12코어 16스레드 · 최대 5.0GHz", "bench": ["i71360p"] }
+      ],
+      "gpus": [{ "name": "Intel Iris Xe Graphics", "bench": ["irisxe"] }],
+      "displays": [{ "label": "16형 WQXGA IPS 2560x1600 60Hz", "sizeInch": 16, "resolution": "2560x1600", "refreshHz": 60 }],
+      "ram": { "type": "LPDDR5", "gb": [16] },
+      "storage": [256, 512],
+      "batteries": [{ "label": "80Wh", "wh": 80 }],
+      "physical": { "weightG": 1199 }
+    },
+    {
+      "id": "lg-gram-14-2024", "name": "LG gram 14 2024", "nameKo": "LG 그램 14 2024", "brand": "LG", "category": "laptop", "year": 2024, "src": "lg",
+      "aliases": ["14Z90S", "그램 14 2024", "LG gram 14Z90S"],
+      "cpus": [
+        { "name": "Intel Core Ultra 5 125H", "detail": "14코어 18스레드 · 최대 4.5GHz", "bench": ["ultra5125h"] },
+        { "name": "Intel Core Ultra 7 155H", "detail": "16코어 22스레드 · 최대 4.8GHz", "bench": ["ultra7155h"] }
+      ],
+      "gpus": [{ "name": "Intel Arc Graphics", "bench": ["arc"] }],
+      "displays": [{ "label": "14형 WUXGA IPS 1920x1200 60Hz", "sizeInch": 14, "resolution": "1920x1200", "refreshHz": 60 }],
+      "ram": { "type": "LPDDR5x", "gb": [16] },
+      "storage": [256, 512],
+      "batteries": [],
+      "physical": {}
+    },
+    {
+      "id": "lg-gram-16-2024", "name": "LG gram 16 2024", "nameKo": "LG 그램 16 2024", "brand": "LG", "category": "laptop", "year": 2024, "src": "lg",
+      "aliases": ["16Z90S", "그램 16 2024", "LG gram 16Z90S"],
+      "cpus": [
+        { "name": "Intel Core Ultra 5 125H", "detail": "14코어 18스레드 · 최대 4.5GHz", "bench": ["ultra5125h"] },
+        { "name": "Intel Core Ultra 7 155H", "detail": "16코어 22스레드 · 최대 4.8GHz", "bench": ["ultra7155h"] }
+      ],
+      "gpus": [{ "name": "Intel Arc Graphics", "bench": ["arc"] }],
+      "displays": [{ "label": "16형 WQXGA IPS 2560x1600 60Hz", "sizeInch": 16, "resolution": "2560x1600", "refreshHz": 60 }],
+      "ram": { "type": "LPDDR5x", "gb": [16] },
+      "storage": [256, 512],
+      "batteries": [],
+      "physical": {}
+    },
+    {
+      "id": "galaxy-book3-pro-14", "name": "Samsung Galaxy Book3 Pro 14", "nameKo": "갤럭시북3 프로 14", "brand": "Samsung", "category": "laptop", "year": 2023, "src": "samsung-pc",
+      "aliases": ["NT940XFG", "Galaxy Book3 Pro 14", "갤럭시 북3 프로 14"],
+      "cpus": [
+        { "name": "Intel Core i5-1340P", "detail": "12코어 16스레드 · 최대 4.6GHz", "bench": ["i51340p"] },
+        { "name": "Intel Core i7-1360P", "detail": "12코어 16스레드 · 최대 5.0GHz", "bench": ["i71360p"] }
+      ],
+      "gpus": [{ "name": "Intel Iris Xe Graphics", "bench": ["irisxe"] }],
+      "displays": [{ "label": "14형 Dynamic AMOLED 2X 2880x1800 120Hz", "sizeInch": 14, "resolution": "2880x1800", "refreshHz": 120 }],
+      "ram": { "type": "LPDDR5", "gb": [16] },
+      "storage": [256, 512],
+      "batteries": [{ "label": "63Wh", "wh": 63 }],
+      "physical": { "weightG": 1170 }
+    },
+    {
+      "id": "galaxy-book3-pro-16", "name": "Samsung Galaxy Book3 Pro 16", "nameKo": "갤럭시북3 프로 16", "brand": "Samsung", "category": "laptop", "year": 2023, "src": "samsung-pc",
+      "aliases": ["NT960XFG", "Galaxy Book3 Pro 16", "갤럭시 북3 프로 16"],
+      "cpus": [
+        { "name": "Intel Core i5-1340P", "detail": "12코어 16스레드 · 최대 4.6GHz", "bench": ["i51340p"] },
+        { "name": "Intel Core i7-1360P", "detail": "12코어 16스레드 · 최대 5.0GHz", "bench": ["i71360p"] }
+      ],
+      "gpus": [{ "name": "Intel Iris Xe Graphics", "bench": ["irisxe"] }],
+      "displays": [{ "label": "16형 Dynamic AMOLED 2X 2880x1800 120Hz", "sizeInch": 16, "resolution": "2880x1800", "refreshHz": 120 }],
+      "ram": { "type": "LPDDR5", "gb": [16] },
+      "storage": [256, 512],
+      "batteries": [{ "label": "76Wh", "wh": 76 }],
+      "physical": { "weightG": 1560 }
+    },
+    {
+      "id": "galaxy-book4-pro-14", "name": "Samsung Galaxy Book4 Pro 14", "nameKo": "갤럭시북4 프로 14", "brand": "Samsung", "category": "laptop", "year": 2024, "src": "samsung-pc",
+      "aliases": ["NT940XGK", "Galaxy Book4 Pro 14", "갤럭시 북4 프로 14"],
+      "cpus": [
+        { "name": "Intel Core Ultra 5 125H", "detail": "14코어 18스레드 · 최대 4.5GHz", "bench": ["ultra5125h"] },
+        { "name": "Intel Core Ultra 7 155H", "detail": "16코어 22스레드 · 최대 4.8GHz", "bench": ["ultra7155h"] }
+      ],
+      "gpus": [{ "name": "Intel Arc Graphics", "bench": ["arc"] }],
+      "displays": [{ "label": "14형 Dynamic AMOLED 2X 2880x1800 120Hz", "sizeInch": 14, "resolution": "2880x1800", "refreshHz": 120 }],
+      "ram": { "type": "LPDDR5x", "gb": [16] },
+      "storage": [256, 512],
+      "batteries": [{ "label": "63Wh", "wh": 63 }],
+      "physical": { "weightG": 1230 }
+    },
+    {
+      "id": "galaxy-book4-pro-16", "name": "Samsung Galaxy Book4 Pro 16", "nameKo": "갤럭시북4 프로 16", "brand": "Samsung", "category": "laptop", "year": 2024, "src": "samsung-pc",
+      "aliases": ["NT960XGK", "Galaxy Book4 Pro 16", "갤럭시 북4 프로 16"],
+      "cpus": [
+        { "name": "Intel Core Ultra 5 125H", "detail": "14코어 18스레드 · 최대 4.5GHz", "bench": ["ultra5125h"] },
+        { "name": "Intel Core Ultra 7 155H", "detail": "16코어 22스레드 · 최대 4.8GHz", "bench": ["ultra7155h"] }
+      ],
+      "gpus": [{ "name": "Intel Arc Graphics", "bench": ["arc"] }],
+      "displays": [{ "label": "16형 Dynamic AMOLED 2X 2880x1800 120Hz", "sizeInch": 16, "resolution": "2880x1800", "refreshHz": 120 }],
+      "ram": { "type": "LPDDR5x", "gb": [16] },
+      "storage": [256, 512],
+      "batteries": [{ "label": "76Wh", "wh": 76 }],
+      "physical": { "weightG": 1560 }
+    },
+    {
+      "id": "iphone-13-pro", "name": "Apple iPhone 13 Pro", "nameKo": "아이폰 13 프로", "brand": "Apple", "category": "phone", "year": 2021, "src": "apple",
+      "aliases": ["iPhone 13 Pro"],
+      "cpus": [{ "name": "Apple A15 Bionic", "detail": "6코어 (고성능 2 · 고효율 4)", "bench": ["a15", "a15bionic"] }],
+      "gpus": [{ "name": "Apple A15 Bionic 5-core GPU", "bench": ["a15@metal"] }],
+      "displays": [{ "label": "6.1형 Super Retina XDR ProMotion 2532x1170 120Hz", "sizeInch": 6.1, "resolution": "2532x1170", "refreshHz": 120, "brightnessNits": 1200 }],
+      "ram": { "type": "", "gb": [6] },
+      "storage": [128, 256, 512, 1024],
+      "batteries": [{ "label": "3095mAh", "mah": 3095 }],
+      "physical": { "weightG": 204, "thicknessMm": 7.65 }
+    },
+    {
+      "id": "iphone-14", "name": "Apple iPhone 14", "nameKo": "아이폰 14", "brand": "Apple", "category": "phone", "year": 2022, "src": "apple",
+      "aliases": ["iPhone 14"],
+      "cpus": [{ "name": "Apple A15 Bionic", "detail": "6코어 (고성능 2 · 고효율 4)", "bench": ["a15", "a15bionic"] }],
+      "gpus": [{ "name": "Apple A15 Bionic 5-core GPU", "bench": ["a15@metal"] }],
+      "displays": [{ "label": "6.1형 Super Retina XDR 2532x1170 60Hz", "sizeInch": 6.1, "resolution": "2532x1170", "refreshHz": 60, "brightnessNits": 1200 }],
+      "ram": { "type": "", "gb": [6] },
+      "storage": [128, 256, 512],
+      "batteries": [{ "label": "3279mAh", "mah": 3279 }],
+      "physical": { "weightG": 172, "thicknessMm": 7.8 }
+    },
+    {
+      "id": "iphone-14-pro", "name": "Apple iPhone 14 Pro", "nameKo": "아이폰 14 프로", "brand": "Apple", "category": "phone", "year": 2022, "src": "apple",
+      "aliases": ["iPhone 14 Pro"],
+      "cpus": [{ "name": "Apple A16 Bionic", "detail": "6코어 (고성능 2 · 고효율 4)", "bench": ["a16", "a16bionic"] }],
+      "gpus": [{ "name": "Apple A16 Bionic 5-core GPU", "bench": ["a16@metal"] }],
+      "displays": [{ "label": "6.1형 Super Retina XDR ProMotion 2556x1179 120Hz", "sizeInch": 6.1, "resolution": "2556x1179", "refreshHz": 120, "brightnessNits": 2000 }],
+      "ram": { "type": "", "gb": [6] },
+      "storage": [128, 256, 512, 1024],
+      "batteries": [{ "label": "3200mAh", "mah": 3200 }],
+      "physical": { "weightG": 206, "thicknessMm": 7.85 }
+    },
+    {
+      "id": "iphone-14-pro-max", "name": "Apple iPhone 14 Pro Max", "nameKo": "아이폰 14 프로 맥스", "brand": "Apple", "category": "phone", "year": 2022, "src": "apple",
+      "aliases": ["iPhone 14 Pro Max"],
+      "cpus": [{ "name": "Apple A16 Bionic", "detail": "6코어 (고성능 2 · 고효율 4)", "bench": ["a16", "a16bionic"] }],
+      "gpus": [{ "name": "Apple A16 Bionic 5-core GPU", "bench": ["a16@metal"] }],
+      "displays": [{ "label": "6.7형 Super Retina XDR ProMotion 2796x1290 120Hz", "sizeInch": 6.7, "resolution": "2796x1290", "refreshHz": 120, "brightnessNits": 2000 }],
+      "ram": { "type": "", "gb": [6] },
+      "storage": [128, 256, 512, 1024],
+      "batteries": [{ "label": "4323mAh", "mah": 4323 }],
+      "physical": { "weightG": 240, "thicknessMm": 7.85 }
+    },
+    {
+      "id": "iphone-15", "name": "Apple iPhone 15", "nameKo": "아이폰 15", "brand": "Apple", "category": "phone", "year": 2023, "src": "apple",
+      "aliases": ["iPhone 15"],
+      "cpus": [{ "name": "Apple A16 Bionic", "detail": "6코어 (고성능 2 · 고효율 4)", "bench": ["a16", "a16bionic"] }],
+      "gpus": [{ "name": "Apple A16 Bionic 5-core GPU", "bench": ["a16@metal"] }],
+      "displays": [{ "label": "6.1형 Super Retina XDR 2556x1179 60Hz", "sizeInch": 6.1, "resolution": "2556x1179", "refreshHz": 60, "brightnessNits": 2000 }],
+      "ram": { "type": "", "gb": [6] },
+      "storage": [128, 256, 512],
+      "batteries": [{ "label": "3349mAh", "mah": 3349 }],
+      "physical": { "weightG": 171, "thicknessMm": 7.8 }
+    },
+    {
+      "id": "iphone-15-pro", "name": "Apple iPhone 15 Pro", "nameKo": "아이폰 15 프로", "brand": "Apple", "category": "phone", "year": 2023, "src": "apple",
+      "aliases": ["iPhone 15 Pro"],
+      "cpus": [{ "name": "Apple A17 Pro", "detail": "6코어 (고성능 2 · 고효율 4)", "bench": ["a17pro"] }],
+      "gpus": [{ "name": "Apple A17 Pro 6-core GPU", "bench": ["a17pro@metal"] }],
+      "displays": [{ "label": "6.1형 Super Retina XDR ProMotion 2556x1179 120Hz", "sizeInch": 6.1, "resolution": "2556x1179", "refreshHz": 120, "brightnessNits": 2000 }],
+      "ram": { "type": "", "gb": [8] },
+      "storage": [128, 256, 512, 1024],
+      "batteries": [{ "label": "3274mAh", "mah": 3274 }],
+      "physical": { "weightG": 187, "thicknessMm": 8.25 }
+    },
+    {
+      "id": "iphone-15-pro-max", "name": "Apple iPhone 15 Pro Max", "nameKo": "아이폰 15 프로 맥스", "brand": "Apple", "category": "phone", "year": 2023, "src": "apple",
+      "aliases": ["iPhone 15 Pro Max"],
+      "cpus": [{ "name": "Apple A17 Pro", "detail": "6코어 (고성능 2 · 고효율 4)", "bench": ["a17pro"] }],
+      "gpus": [{ "name": "Apple A17 Pro 6-core GPU", "bench": ["a17pro@metal"] }],
+      "displays": [{ "label": "6.7형 Super Retina XDR ProMotion 2796x1290 120Hz", "sizeInch": 6.7, "resolution": "2796x1290", "refreshHz": 120, "brightnessNits": 2000 }],
+      "ram": { "type": "", "gb": [8] },
+      "storage": [256, 512, 1024],
+      "batteries": [{ "label": "4441mAh", "mah": 4441 }],
+      "physical": { "weightG": 221, "thicknessMm": 8.25 }
+    },
+    {
+      "id": "iphone-16", "name": "Apple iPhone 16", "nameKo": "아이폰 16", "brand": "Apple", "category": "phone", "year": 2024, "src": "apple",
+      "aliases": ["iPhone 16"],
+      "cpus": [{ "name": "Apple A18", "detail": "6코어 (고성능 2 · 고효율 4)", "bench": ["a18"] }],
+      "gpus": [{ "name": "Apple A18 5-core GPU", "bench": ["a18@metal"] }],
+      "displays": [{ "label": "6.1형 Super Retina XDR 2556x1179 60Hz", "sizeInch": 6.1, "resolution": "2556x1179", "refreshHz": 60, "brightnessNits": 2000 }],
+      "ram": { "type": "", "gb": [8] },
+      "storage": [128, 256, 512],
+      "batteries": [{ "label": "3561mAh", "mah": 3561 }],
+      "physical": { "weightG": 170, "thicknessMm": 7.8 }
+    },
+    {
+      "id": "iphone-16-pro", "name": "Apple iPhone 16 Pro", "nameKo": "아이폰 16 프로", "brand": "Apple", "category": "phone", "year": 2024, "src": "apple",
+      "aliases": ["iPhone 16 Pro"],
+      "cpus": [{ "name": "Apple A18 Pro", "detail": "6코어 (고성능 2 · 고효율 4)", "bench": ["a18pro"] }],
+      "gpus": [{ "name": "Apple A18 Pro 6-core GPU", "bench": ["a18pro@metal"] }],
+      "displays": [{ "label": "6.3형 Super Retina XDR ProMotion 2622x1206 120Hz", "sizeInch": 6.3, "resolution": "2622x1206", "refreshHz": 120, "brightnessNits": 2000 }],
+      "ram": { "type": "", "gb": [8] },
+      "storage": [128, 256, 512, 1024],
+      "batteries": [{ "label": "3582mAh", "mah": 3582 }],
+      "physical": { "weightG": 199, "thicknessMm": 8.25 }
+    },
+    {
+      "id": "galaxy-s23", "name": "Samsung Galaxy S23", "nameKo": "갤럭시 S23", "brand": "Samsung", "category": "phone", "year": 2023, "src": "samsung-mobile",
+      "aliases": ["Galaxy S23", "SM-S911N"],
+      "cpus": [{ "name": "Qualcomm Snapdragon 8 Gen 2 for Galaxy", "detail": "8코어 · 최대 3.36GHz", "bench": ["snapdragon8gen2forgalaxy"] }],
+      "gpus": [{ "name": "Qualcomm Adreno 740", "bench": ["adreno740"] }],
+      "displays": [{ "label": "6.1형 Dynamic AMOLED 2X 2340x1080 120Hz", "sizeInch": 6.1, "resolution": "2340x1080", "refreshHz": 120, "brightnessNits": 1750 }],
+      "ram": { "type": "", "gb": [8] },
+      "storage": [256, 512],
+      "batteries": [{ "label": "3900mAh", "mah": 3900 }],
+      "physical": { "weightG": 168, "thicknessMm": 7.6 }
+    },
+    {
+      "id": "galaxy-s23-ultra", "name": "Samsung Galaxy S23 Ultra", "nameKo": "갤럭시 S23 울트라", "brand": "Samsung", "category": "phone", "year": 2023, "src": "samsung-mobile",
+      "aliases": ["Galaxy S23 Ultra", "SM-S918N"],
+      "cpus": [{ "name": "Qualcomm Snapdragon 8 Gen 2 for Galaxy", "detail": "8코어 · 최대 3.36GHz", "bench": ["snapdragon8gen2forgalaxy"] }],
+      "gpus": [{ "name": "Qualcomm Adreno 740", "bench": ["adreno740"] }],
+      "displays": [{ "label": "6.8형 Dynamic AMOLED 2X 3088x1440 120Hz", "sizeInch": 6.8, "resolution": "3088x1440", "refreshHz": 120, "brightnessNits": 1750 }],
+      "ram": { "type": "", "gb": [12] },
+      "storage": [256, 512, 1024],
+      "batteries": [{ "label": "5000mAh", "mah": 5000 }],
+      "physical": { "weightG": 234, "thicknessMm": 8.9 }
+    },
+    {
+      "id": "galaxy-s24", "name": "Samsung Galaxy S24", "nameKo": "갤럭시 S24", "brand": "Samsung", "category": "phone", "year": 2024, "src": "samsung-mobile",
+      "aliases": ["Galaxy S24", "SM-S921N"],
+      "cpus": [{ "name": "Samsung Exynos 2400", "detail": "10코어 · 최대 3.2GHz (국내 출시 모델)", "bench": ["exynos2400"] }],
+      "gpus": [{ "name": "Samsung Xclipse 940", "bench": ["xclipse940"] }],
+      "displays": [{ "label": "6.2형 Dynamic AMOLED 2X 2340x1080 120Hz", "sizeInch": 6.2, "resolution": "2340x1080", "refreshHz": 120, "brightnessNits": 2600 }],
+      "ram": { "type": "", "gb": [8] },
+      "storage": [256, 512],
+      "batteries": [{ "label": "4000mAh", "mah": 4000 }],
+      "physical": { "weightG": 167, "thicknessMm": 7.6 }
+    },
+    {
+      "id": "galaxy-s24-plus", "name": "Samsung Galaxy S24+", "nameKo": "갤럭시 S24+", "brand": "Samsung", "category": "phone", "year": 2024, "src": "samsung-mobile",
+      "aliases": ["Galaxy S24 Plus", "갤럭시 S24 플러스", "SM-S926N"],
+      "cpus": [{ "name": "Samsung Exynos 2400", "detail": "10코어 · 최대 3.2GHz (국내 출시 모델)", "bench": ["exynos2400"] }],
+      "gpus": [{ "name": "Samsung Xclipse 940", "bench": ["xclipse940"] }],
+      "displays": [{ "label": "6.7형 Dynamic AMOLED 2X 3120x1440 120Hz", "sizeInch": 6.7, "resolution": "3120x1440", "refreshHz": 120, "brightnessNits": 2600 }],
+      "ram": { "type": "", "gb": [12] },
+      "storage": [256, 512],
+      "batteries": [{ "label": "4900mAh", "mah": 4900 }],
+      "physical": { "weightG": 196, "thicknessMm": 7.7 }
+    },
+    {
+      "id": "galaxy-s24-ultra", "name": "Samsung Galaxy S24 Ultra", "nameKo": "갤럭시 S24 울트라", "brand": "Samsung", "category": "phone", "year": 2024, "src": "samsung-mobile",
+      "aliases": ["Galaxy S24 Ultra", "SM-S928N"],
+      "cpus": [{ "name": "Qualcomm Snapdragon 8 Gen 3 for Galaxy", "detail": "8코어 · 최대 3.39GHz", "bench": ["snapdragon8gen3forgalaxy"] }],
+      "gpus": [{ "name": "Qualcomm Adreno 750", "bench": ["adreno750"] }],
+      "displays": [{ "label": "6.8형 Dynamic AMOLED 2X 3120x1440 120Hz", "sizeInch": 6.8, "resolution": "3120x1440", "refreshHz": 120, "brightnessNits": 2600 }],
+      "ram": { "type": "", "gb": [12] },
+      "storage": [256, 512, 1024],
+      "batteries": [{ "label": "5000mAh", "mah": 5000 }],
+      "physical": { "weightG": 232, "thicknessMm": 8.6 }
+    },
+    {
+      "id": "galaxy-s25", "name": "Samsung Galaxy S25", "nameKo": "갤럭시 S25", "brand": "Samsung", "category": "phone", "year": 2025, "src": "samsung-mobile",
+      "aliases": ["Galaxy S25", "SM-S931N"],
+      "cpus": [{ "name": "Qualcomm Snapdragon 8 Elite for Galaxy", "detail": "8코어 · 최대 4.47GHz", "bench": ["snapdragon8eliteforgalaxy"] }],
+      "gpus": [{ "name": "Qualcomm Adreno 830", "bench": ["adreno830"] }],
+      "displays": [{ "label": "6.2형 Dynamic AMOLED 2X 2340x1080 120Hz", "sizeInch": 6.2, "resolution": "2340x1080", "refreshHz": 120, "brightnessNits": 2600 }],
+      "ram": { "type": "", "gb": [12] },
+      "storage": [256, 512],
+      "batteries": [{ "label": "4000mAh", "mah": 4000 }],
+      "physical": { "weightG": 162, "thicknessMm": 7.2 }
+    },
+    {
+      "id": "galaxy-s25-plus", "name": "Samsung Galaxy S25+", "nameKo": "갤럭시 S25+", "brand": "Samsung", "category": "phone", "year": 2025, "src": "samsung-mobile",
+      "aliases": ["Galaxy S25 Plus", "갤럭시 S25 플러스", "SM-S936N"],
+      "cpus": [{ "name": "Qualcomm Snapdragon 8 Elite for Galaxy", "detail": "8코어 · 최대 4.47GHz", "bench": ["snapdragon8eliteforgalaxy"] }],
+      "gpus": [{ "name": "Qualcomm Adreno 830", "bench": ["adreno830"] }],
+      "displays": [{ "label": "6.7형 Dynamic AMOLED 2X 3120x1440 120Hz", "sizeInch": 6.7, "resolution": "3120x1440", "refreshHz": 120, "brightnessNits": 2600 }],
+      "ram": { "type": "", "gb": [12] },
+      "storage": [256, 512],
+      "batteries": [{ "label": "4900mAh", "mah": 4900 }],
+      "physical": { "weightG": 190, "thicknessMm": 7.3 }
+    },
+    {
+      "id": "galaxy-s25-edge", "name": "Samsung Galaxy S25 Edge", "nameKo": "갤럭시 S25 엣지", "brand": "Samsung", "category": "phone", "year": 2025, "src": "samsung-mobile",
+      "aliases": ["Galaxy S25 Edge", "SM-S937N"],
+      "cpus": [{ "name": "Qualcomm Snapdragon 8 Elite for Galaxy", "detail": "8코어 · 최대 4.47GHz", "bench": ["snapdragon8eliteforgalaxy"] }],
+      "gpus": [{ "name": "Qualcomm Adreno 830", "bench": ["adreno830"] }],
+      "displays": [{ "label": "6.7형 Dynamic AMOLED 2X 3120x1440 120Hz", "sizeInch": 6.7, "resolution": "3120x1440", "refreshHz": 120, "brightnessNits": 2600 }],
+      "ram": { "type": "", "gb": [12] },
+      "storage": [256, 512],
+      "batteries": [{ "label": "3900mAh", "mah": 3900 }],
+      "physical": { "weightG": 163, "thicknessMm": 5.8 }
+    },
+    {
+      "id": "galaxy-s25-ultra", "name": "Samsung Galaxy S25 Ultra", "nameKo": "갤럭시 S25 울트라", "brand": "Samsung", "category": "phone", "year": 2025, "src": "samsung-mobile",
+      "aliases": ["Galaxy S25 Ultra", "SM-S938N"],
+      "cpus": [{ "name": "Qualcomm Snapdragon 8 Elite for Galaxy", "detail": "8코어 · 최대 4.47GHz", "bench": ["snapdragon8eliteforgalaxy"] }],
+      "gpus": [{ "name": "Qualcomm Adreno 830", "bench": ["adreno830"] }],
+      "displays": [{ "label": "6.9형 Dynamic AMOLED 2X 3120x1440 120Hz", "sizeInch": 6.9, "resolution": "3120x1440", "refreshHz": 120, "brightnessNits": 2600 }],
+      "ram": { "type": "", "gb": [12, 16] },
+      "storage": [256, 512, 1024],
+      "batteries": [{ "label": "5000mAh", "mah": 5000 }],
+      "physical": { "weightG": 218, "thicknessMm": 8.2 }
+    },
+    {
+      "id": "galaxy-z-flip5", "name": "Samsung Galaxy Z Flip5", "nameKo": "갤럭시 Z 플립5", "brand": "Samsung", "category": "phone", "year": 2023, "src": "samsung-mobile",
+      "aliases": ["Galaxy Z Flip 5", "갤럭시 플립5", "Z 플립5", "SM-F731N"],
+      "cpus": [{ "name": "Qualcomm Snapdragon 8 Gen 2 for Galaxy", "detail": "8코어 · 최대 3.36GHz", "bench": ["snapdragon8gen2forgalaxy"] }],
+      "gpus": [{ "name": "Qualcomm Adreno 740", "bench": ["adreno740"] }],
+      "displays": [{ "label": "6.7형 Dynamic AMOLED 2X 2640x1080 120Hz (메인)", "sizeInch": 6.7, "resolution": "2640x1080", "refreshHz": 120, "brightnessNits": 1750 }],
+      "ram": { "type": "", "gb": [8] },
+      "storage": [256, 512],
+      "batteries": [{ "label": "3700mAh", "mah": 3700 }],
+      "physical": { "weightG": 187, "thicknessMm": 6.9 }
+    },
+    {
+      "id": "galaxy-z-flip6", "name": "Samsung Galaxy Z Flip6", "nameKo": "갤럭시 Z 플립6", "brand": "Samsung", "category": "phone", "year": 2024, "src": "samsung-mobile",
+      "aliases": ["Galaxy Z Flip 6", "갤럭시 플립6", "Z 플립6", "SM-F741N"],
+      "cpus": [{ "name": "Qualcomm Snapdragon 8 Gen 3 for Galaxy", "detail": "8코어 · 최대 3.39GHz", "bench": ["snapdragon8gen3forgalaxy"] }],
+      "gpus": [{ "name": "Qualcomm Adreno 750", "bench": ["adreno750"] }],
+      "displays": [{ "label": "6.7형 Dynamic AMOLED 2X 2640x1080 120Hz (메인)", "sizeInch": 6.7, "resolution": "2640x1080", "refreshHz": 120, "brightnessNits": 2600 }],
+      "ram": { "type": "", "gb": [12] },
+      "storage": [256, 512],
+      "batteries": [{ "label": "4000mAh", "mah": 4000 }],
+      "physical": { "weightG": 187, "thicknessMm": 6.9 }
+    },
+    {
+      "id": "galaxy-z-fold5", "name": "Samsung Galaxy Z Fold5", "nameKo": "갤럭시 Z 폴드5", "brand": "Samsung", "category": "phone", "year": 2023, "src": "samsung-mobile",
+      "aliases": ["Galaxy Z Fold 5", "갤럭시 폴드5", "Z 폴드5", "SM-F946N"],
+      "cpus": [{ "name": "Qualcomm Snapdragon 8 Gen 2 for Galaxy", "detail": "8코어 · 최대 3.36GHz", "bench": ["snapdragon8gen2forgalaxy"] }],
+      "gpus": [{ "name": "Qualcomm Adreno 740", "bench": ["adreno740"] }],
+      "displays": [{ "label": "7.6형 Dynamic AMOLED 2X 2176x1812 120Hz (메인)", "sizeInch": 7.6, "resolution": "2176x1812", "refreshHz": 120, "brightnessNits": 1750 }],
+      "ram": { "type": "", "gb": [12] },
+      "storage": [256, 512, 1024],
+      "batteries": [{ "label": "4400mAh", "mah": 4400 }],
+      "physical": { "weightG": 253, "thicknessMm": 6.1 }
+    },
+    {
+      "id": "galaxy-z-fold6", "name": "Samsung Galaxy Z Fold6", "nameKo": "갤럭시 Z 폴드6", "brand": "Samsung", "category": "phone", "year": 2024, "src": "samsung-mobile",
+      "aliases": ["Galaxy Z Fold 6", "갤럭시 폴드6", "Z 폴드6", "SM-F956N"],
+      "cpus": [{ "name": "Qualcomm Snapdragon 8 Gen 3 for Galaxy", "detail": "8코어 · 최대 3.39GHz", "bench": ["snapdragon8gen3forgalaxy"] }],
+      "gpus": [{ "name": "Qualcomm Adreno 750", "bench": ["adreno750"] }],
+      "displays": [{ "label": "7.6형 Dynamic AMOLED 2X 2160x1856 120Hz (메인)", "sizeInch": 7.6, "resolution": "2160x1856", "refreshHz": 120, "brightnessNits": 2600 }],
+      "ram": { "type": "", "gb": [12] },
+      "storage": [256, 512, 1024],
+      "batteries": [{ "label": "4400mAh", "mah": 4400 }],
+      "physical": { "weightG": 239, "thicknessMm": 5.6 }
+    },
+    {
+      "id": "ipad-pro-11-m1", "name": "Apple iPad Pro 11 M1", "nameKo": "아이패드 프로 11 M1", "brand": "Apple", "category": "tablet", "year": 2021, "src": "apple",
+      "aliases": ["iPad Pro 11 3rd generation", "아이패드 프로 11 3세대"],
+      "cpus": [{ "name": "Apple M1 8-core", "detail": "8코어 (고성능 4 · 고효율 4)", "bench": ["m18", "m1"] }],
+      "gpus": [{ "name": "Apple M1 8-core GPU", "bench": ["m1"] }],
+      "displays": [{ "label": "11형 Liquid Retina ProMotion 2388x1668 120Hz", "sizeInch": 11, "resolution": "2388x1668", "refreshHz": 120, "brightnessNits": 600 }],
+      "ram": { "type": "", "gb": [8, 16] },
+      "storage": [128, 256, 512, 1024, 2048],
+      "batteries": [{ "label": "28.65Wh", "wh": 28.65 }],
+      "physical": { "weightG": 466, "thicknessMm": 5.9 }
+    },
+    {
+      "id": "ipad-pro-11-m2", "name": "Apple iPad Pro 11 M2", "nameKo": "아이패드 프로 11 M2", "brand": "Apple", "category": "tablet", "year": 2022, "src": "apple",
+      "aliases": ["iPad Pro 11 4th generation", "아이패드 프로 11 4세대"],
+      "cpus": [{ "name": "Apple M2 8-core", "detail": "8코어 (고성능 4 · 고효율 4)", "bench": ["m28", "m2"] }],
+      "gpus": [{ "name": "Apple M2 10-core GPU", "bench": ["m210"] }],
+      "displays": [{ "label": "11형 Liquid Retina ProMotion 2388x1668 120Hz", "sizeInch": 11, "resolution": "2388x1668", "refreshHz": 120, "brightnessNits": 600 }],
+      "ram": { "type": "", "gb": [8, 16] },
+      "storage": [128, 256, 512, 1024, 2048],
+      "batteries": [{ "label": "28.65Wh", "wh": 28.65 }],
+      "physical": { "weightG": 466, "thicknessMm": 5.9 }
+    },
+    {
+      "id": "ipad-pro-11-m4", "name": "Apple iPad Pro 11 M4", "nameKo": "아이패드 프로 11 M4", "brand": "Apple", "category": "tablet", "year": 2024, "src": "apple",
+      "aliases": ["iPad Pro 11 M4 2024"],
+      "cpus": [
+        { "name": "Apple M4 9-core", "detail": "9코어 (고성능 3 · 고효율 6) · 256GB·512GB 모델", "bench": ["m49"] },
+        { "name": "Apple M4 10-core", "detail": "10코어 (고성능 4 · 고효율 6) · 1TB·2TB 모델", "bench": ["m410"] }
+      ],
+      "gpus": [{ "name": "Apple M4 10-core GPU", "bench": ["m410"] }],
+      "displays": [{ "label": "11형 Ultra Retina XDR 탠덤 OLED 2420x1668 120Hz", "sizeInch": 11, "resolution": "2420x1668", "refreshHz": 120, "brightnessNits": 1600 }],
+      "ram": { "type": "", "gb": [8, 16] },
+      "storage": [256, 512, 1024, 2048],
+      "batteries": [{ "label": "31.29Wh", "wh": 31.29 }],
+      "physical": { "weightG": 444, "thicknessMm": 5.3 }
+    },
+    {
+      "id": "ipad-pro-12-9-m2", "name": "Apple iPad Pro 12.9 M2", "nameKo": "아이패드 프로 12.9 M2", "brand": "Apple", "category": "tablet", "year": 2022, "src": "apple",
+      "aliases": ["iPad Pro 12.9 6th generation", "아이패드 프로 12.9 6세대"],
+      "cpus": [{ "name": "Apple M2 8-core", "detail": "8코어 (고성능 4 · 고효율 4)", "bench": ["m28", "m2"] }],
+      "gpus": [{ "name": "Apple M2 10-core GPU", "bench": ["m210"] }],
+      "displays": [{ "label": "12.9형 Liquid Retina XDR 2732x2048 120Hz", "sizeInch": 12.9, "resolution": "2732x2048", "refreshHz": 120, "brightnessNits": 1600 }],
+      "ram": { "type": "", "gb": [8, 16] },
+      "storage": [128, 256, 512, 1024, 2048],
+      "batteries": [{ "label": "40.88Wh", "wh": 40.88 }],
+      "physical": { "weightG": 682, "thicknessMm": 6.4 }
+    },
+    {
+      "id": "ipad-pro-13-m4", "name": "Apple iPad Pro 13 M4", "nameKo": "아이패드 프로 13 M4", "brand": "Apple", "category": "tablet", "year": 2024, "src": "apple",
+      "aliases": ["iPad Pro 13 M4 2024"],
+      "cpus": [
+        { "name": "Apple M4 9-core", "detail": "9코어 (고성능 3 · 고효율 6) · 256GB·512GB 모델", "bench": ["m49"] },
+        { "name": "Apple M4 10-core", "detail": "10코어 (고성능 4 · 고효율 6) · 1TB·2TB 모델", "bench": ["m410"] }
+      ],
+      "gpus": [{ "name": "Apple M4 10-core GPU", "bench": ["m410"] }],
+      "displays": [{ "label": "13형 Ultra Retina XDR 탠덤 OLED 2752x2064 120Hz", "sizeInch": 13, "resolution": "2752x2064", "refreshHz": 120, "brightnessNits": 1600 }],
+      "ram": { "type": "", "gb": [8, 16] },
+      "storage": [256, 512, 1024, 2048],
+      "batteries": [{ "label": "38.99Wh", "wh": 38.99 }],
+      "physical": { "weightG": 579, "thicknessMm": 5.1 }
+    },
+    {
+      "id": "ipad-air-5", "name": "Apple iPad Air 5th generation M1", "nameKo": "아이패드 에어 5세대 M1", "brand": "Apple", "category": "tablet", "year": 2022, "src": "apple",
+      "aliases": ["iPad Air 5", "iPad Air M1", "아이패드 에어 5세대", "아이패드 에어 M1", "아이패드 에어5"],
+      "cpus": [{ "name": "Apple M1 8-core", "detail": "8코어 (고성능 4 · 고효율 4)", "bench": ["m18", "m1"] }],
+      "gpus": [{ "name": "Apple M1 8-core GPU", "bench": ["m1"] }],
+      "displays": [{ "label": "10.9형 Liquid Retina 2360x1640 60Hz", "sizeInch": 10.9, "resolution": "2360x1640", "refreshHz": 60, "brightnessNits": 500 }],
+      "ram": { "type": "", "gb": [8] },
+      "storage": [64, 256],
+      "batteries": [{ "label": "28.6Wh", "wh": 28.6 }],
+      "physical": { "weightG": 461, "thicknessMm": 6.1 }
+    },
+    {
+      "id": "ipad-air-11-m2", "name": "Apple iPad Air 11 M2", "nameKo": "아이패드 에어 11 M2", "brand": "Apple", "category": "tablet", "year": 2024, "src": "apple",
+      "aliases": ["iPad Air M2", "iPad Air 6th generation", "아이패드 에어 M2", "아이패드 에어 6세대"],
+      "cpus": [{ "name": "Apple M2 8-core", "detail": "8코어 (고성능 4 · 고효율 4)", "bench": ["m28", "m2"] }],
+      "gpus": [{ "name": "Apple M2 9-core GPU", "bench": [] }],
+      "displays": [{ "label": "11형 Liquid Retina 2360x1640 60Hz", "sizeInch": 11, "resolution": "2360x1640", "refreshHz": 60, "brightnessNits": 500 }],
+      "ram": { "type": "", "gb": [8] },
+      "storage": [128, 256, 512, 1024],
+      "batteries": [{ "label": "28.93Wh", "wh": 28.93 }],
+      "physical": { "weightG": 462, "thicknessMm": 6.1 }
+    },
+    {
+      "id": "ipad-mini-6", "name": "Apple iPad mini 6th generation", "nameKo": "아이패드 미니 6세대", "brand": "Apple", "category": "tablet", "year": 2021, "src": "apple",
+      "aliases": ["iPad mini 6", "아이패드 미니6"],
+      "cpus": [{ "name": "Apple A15 Bionic", "detail": "6코어 (고성능 2 · 고효율 4)", "bench": ["a15", "a15bionic"] }],
+      "gpus": [{ "name": "Apple A15 Bionic 5-core GPU", "bench": ["a15@metal"] }],
+      "displays": [{ "label": "8.3형 Liquid Retina 2266x1488 60Hz", "sizeInch": 8.3, "resolution": "2266x1488", "refreshHz": 60, "brightnessNits": 500 }],
+      "ram": { "type": "", "gb": [4] },
+      "storage": [64, 256],
+      "batteries": [{ "label": "19.3Wh", "wh": 19.3 }],
+      "physical": { "weightG": 293, "thicknessMm": 6.3 }
+    },
+    {
+      "id": "ipad-mini-7", "name": "Apple iPad mini 7th generation A17 Pro", "nameKo": "아이패드 미니 7세대", "brand": "Apple", "category": "tablet", "year": 2024, "src": "apple",
+      "aliases": ["iPad mini 7", "iPad mini A17 Pro", "아이패드 미니7", "아이패드 미니 A17 Pro"],
+      "cpus": [{ "name": "Apple A17 Pro", "detail": "6코어 (고성능 2 · 고효율 4)", "bench": ["a17pro"] }],
+      "gpus": [{ "name": "Apple A17 Pro 5-core GPU", "bench": [] }],
+      "displays": [{ "label": "8.3형 Liquid Retina 2266x1488 60Hz", "sizeInch": 8.3, "resolution": "2266x1488", "refreshHz": 60, "brightnessNits": 500 }],
+      "ram": { "type": "", "gb": [8] },
+      "storage": [128, 256, 512],
+      "batteries": [{ "label": "19.3Wh", "wh": 19.3 }],
+      "physical": { "weightG": 293, "thicknessMm": 6.3 }
+    },
+    {
+      "id": "ipad-10", "name": "Apple iPad 10th generation", "nameKo": "아이패드 10세대", "brand": "Apple", "category": "tablet", "year": 2022, "src": "apple",
+      "aliases": ["iPad 10", "아이패드10"],
+      "cpus": [{ "name": "Apple A14 Bionic", "detail": "6코어 (고성능 2 · 고효율 4)", "bench": ["a14", "a14bionic"] }],
+      "gpus": [{ "name": "Apple A14 Bionic 4-core GPU", "bench": ["a14@metal"] }],
+      "displays": [{ "label": "10.9형 Liquid Retina 2360x1640 60Hz", "sizeInch": 10.9, "resolution": "2360x1640", "refreshHz": 60, "brightnessNits": 500 }],
+      "ram": { "type": "", "gb": [4] },
+      "storage": [64, 256],
+      "batteries": [{ "label": "28.6Wh", "wh": 28.6 }],
+      "physical": { "weightG": 477, "thicknessMm": 7 }
+    },
+    {
+      "id": "galaxy-tab-s9", "name": "Samsung Galaxy Tab S9", "nameKo": "갤럭시 탭 S9", "brand": "Samsung", "category": "tablet", "year": 2023, "src": "samsung-mobile",
+      "aliases": ["Galaxy Tab S9", "SM-X710"],
+      "cpus": [{ "name": "Qualcomm Snapdragon 8 Gen 2 for Galaxy", "detail": "8코어 · 최대 3.36GHz", "bench": ["snapdragon8gen2forgalaxy"] }],
+      "gpus": [{ "name": "Qualcomm Adreno 740", "bench": ["adreno740"] }],
+      "displays": [{ "label": "11형 Dynamic AMOLED 2X 2560x1600 120Hz", "sizeInch": 11, "resolution": "2560x1600", "refreshHz": 120 }],
+      "ram": { "type": "", "gb": [8, 12] },
+      "storage": [128, 256],
+      "batteries": [{ "label": "8400mAh", "mah": 8400 }],
+      "physical": { "weightG": 498, "thicknessMm": 5.9 }
+    },
+    {
+      "id": "galaxy-tab-s9-ultra", "name": "Samsung Galaxy Tab S9 Ultra", "nameKo": "갤럭시 탭 S9 울트라", "brand": "Samsung", "category": "tablet", "year": 2023, "src": "samsung-mobile",
+      "aliases": ["Galaxy Tab S9 Ultra", "SM-X910"],
+      "cpus": [{ "name": "Qualcomm Snapdragon 8 Gen 2 for Galaxy", "detail": "8코어 · 최대 3.36GHz", "bench": ["snapdragon8gen2forgalaxy"] }],
+      "gpus": [{ "name": "Qualcomm Adreno 740", "bench": ["adreno740"] }],
+      "displays": [{ "label": "14.6형 Dynamic AMOLED 2X 2960x1848 120Hz", "sizeInch": 14.6, "resolution": "2960x1848", "refreshHz": 120 }],
+      "ram": { "type": "", "gb": [12, 16] },
+      "storage": [256, 512, 1024],
+      "batteries": [{ "label": "11200mAh", "mah": 11200 }],
+      "physical": { "weightG": 732, "thicknessMm": 5.5 }
+    },
+    {
+      "id": "galaxy-tab-s10-ultra", "name": "Samsung Galaxy Tab S10 Ultra", "nameKo": "갤럭시 탭 S10 울트라", "brand": "Samsung", "category": "tablet", "year": 2024, "src": "samsung-mobile",
+      "aliases": ["Galaxy Tab S10 Ultra", "SM-X920"],
+      "cpus": [{ "name": "MediaTek Dimensity 9300+", "detail": "8코어 · 최대 3.4GHz", "bench": [] }],
+      "gpus": [{ "name": "Arm Immortalis-G720 MC12", "bench": ["armimmortalisg720mp12"] }],
+      "displays": [{ "label": "14.6형 Dynamic AMOLED 2X 2960x1848 120Hz", "sizeInch": 14.6, "resolution": "2960x1848", "refreshHz": 120 }],
+      "ram": { "type": "", "gb": [12, 16] },
+      "storage": [256, 512, 1024],
+      "batteries": [{ "label": "11200mAh", "mah": 11200 }],
+      "physical": { "weightG": 718, "thicknessMm": 5.4 }
+    },
+    {
+      "id": "airpods-max", "name": "Apple AirPods Max", "nameKo": "에어팟 맥스", "brand": "Apple", "category": "audio", "year": 2020, "src": "apple",
+      "aliases": ["AirPods Max", "에어팟맥스"],
+      "cpus": [], "gpus": [], "displays": [],
+      "ram": { "type": "", "gb": [] }, "storage": [], "batteries": [],
+      "physical": { "weightG": 385, "batteryHours": 20, "driverMm": 40 }
+    },
+    {
+      "id": "sony-wh-1000xm5", "name": "Sony WH-1000XM5", "nameKo": "소니 WH-1000XM5", "brand": "Sony", "category": "audio", "year": 2022, "src": "sony",
+      "aliases": ["WH-1000XM5", "1000XM5", "소니 XM5"],
+      "cpus": [], "gpus": [], "displays": [],
+      "ram": { "type": "", "gb": [] }, "storage": [], "batteries": [],
+      "physical": { "weightG": 250, "batteryHours": 30, "driverMm": 30 }
+    },
+    {
+      "id": "apple-watch-ultra-2", "name": "Apple Watch Ultra 2", "nameKo": "애플워치 울트라 2", "brand": "Apple", "category": "wearable", "year": 2023, "src": "apple",
+      "aliases": ["Apple Watch Ultra 2", "애플 워치 울트라2"],
+      "cpus": [{ "name": "Apple S9 SiP", "detail": "듀얼코어", "bench": [] }],
+      "gpus": [],
+      "displays": [{ "label": "49mm Always-On Retina 3000nits", "brightnessNits": 3000 }],
+      "ram": { "type": "", "gb": [] },
+      "storage": [64],
+      "batteries": [],
+      "physical": { "weightG": 61.4, "batteryHours": 36 }
+    },
+    {
+      "id": "nintendo-switch-oled", "name": "Nintendo Switch OLED", "nameKo": "닌텐도 스위치 OLED", "brand": "Nintendo", "category": "console", "year": 2021, "src": "nintendo",
+      "aliases": ["Nintendo Switch OLED Model", "스위치 OLED", "닌텐도 스위치 OLED 모델"],
+      "cpus": [{ "name": "NVIDIA Custom Tegra", "detail": "닌텐도 스위치 전용 커스텀 프로세서", "bench": [] }],
+      "gpus": [],
+      "displays": [{ "label": "7형 OLED 1280x720", "sizeInch": 7, "resolution": "1280x720" }],
+      "ram": { "type": "", "gb": [4] },
+      "storage": [64],
+      "batteries": [{ "label": "4310mAh", "mah": 4310 }],
+      "physical": { "weightG": 420, "batteryHours": 9 }
+    }
+  ]
+}
