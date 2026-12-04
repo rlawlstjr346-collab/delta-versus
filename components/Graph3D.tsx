@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Axis } from "@/lib/derive";
 import { formatValue } from "@/lib/derive";
-import { HOME, VIEW_PRESETS, clampPitch, dragToCamera, matchView, nearestYaw, rotateTurntable, snapAxis, type V3, type ViewId } from "@/lib/graph-camera";
+import { HOME, VIEW_PRESETS, axisSnapCamera, clampPitch, dragToCamera, matchView, nearestYaw, rotateTurntable, shortAxisLabel, snapAxis, type V3, type ViewId } from "@/lib/graph-camera";
 
 export interface GraphPoint {
   key: string;
@@ -40,12 +40,6 @@ const MAX_ZOOM = 2.2;
 const clampZoom = (z: number) => Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z));
 
 
-// 축 i 가 가장 잘 보이도록 부드럽게 회전하는 카메라 각도 (pitch ∈ [0, π/2])
-const FOCUS_CAM: Array<[number, number]> = [
-  [-0.24, 0.34], // X 축 정면 강조
-  [-Math.PI / 2 - 0.24, 0.34], // Z 축 정면 강조
-  [-0.52, 0.2], // Y 수직 높이 축 강조
-];
 
 /** 정규화 좌표 [0,1]³ → 큐브 정중앙 (0.5, 0.5, 0.5) 기준 평행이동 [-0.5, 0.5]³ */
 function toWorld(c: Array<number | null>): V3 {
@@ -146,14 +140,27 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
   // 외부(핵심 수치 카드·벤치마크 행 클릭)에서 축 포커스 요청 시 즉시 하이라이트 + 회전
   const extSeq = externalFocus?.seq;
   const extIdx = externalFocus?.axisIndex;
+  // 성능 ↔ 물리 축 세트가 바뀌면 이전 축 강조를 푼다 (같은 렌더의 외부 축 포커스 요청은 아래 효과가 다시 적용)
+  const axesSig = axes.map((a) => a.id).join("|");
+  useEffect(() => {
+    setFocus(null);
+  }, [axesSig]);
+
+  // 축 스냅 시점 — 우하단 축 버튼 · 축 캡슐 · 벤치마크 행 '3D 축 보기'가 모두 같은 각도를 쓴다
+  const snapTarget = (i: number) => {
+    const pts = points.map((p) => [Math.max(0, Math.min(1, p.coords[0] ?? 0)), Math.max(0, Math.min(1, p.coords[1] ?? 0))] as [number, number]);
+    const t = axisSnapCamera(i, pts);
+    return { yaw: nearestYaw(cam.current.yaw, t.yaw), pitch: t.pitch };
+  };
+
   useEffect(() => {
     if (extSeq === undefined || extIdx === undefined || extIdx < 0 || extIdx >= axes.length) return;
     setFocus(extIdx);
-    const [ty, tp] = FOCUS_CAM[extIdx] ?? HOME;
-    target.current = { yaw: ty, pitch: tp };
+    target.current = snapTarget(extIdx);
     cam.current.vy = 0;
     cam.current.vp = 0;
     kick();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [extSeq, extIdx, axes.length, kick]);
 
   // 데이터가 바뀌면 이전 위치에서 새 위치로 모핑
@@ -258,8 +265,7 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
       target.current = { yaw: HOME[0], pitch: HOME[1] };
     } else {
       setFocus(i);
-      const [ty, tp] = FOCUS_CAM[i] ?? HOME;
-      target.current = { yaw: ty, pitch: tp };
+      target.current = snapTarget(i);
     }
     cam.current.vy = 0;
     cam.current.vp = 0;
@@ -269,6 +275,15 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
   const stepZoom = (delta: number) => {
     const next = clampZoom(Math.round((cam.current.zoom + delta) * 10) / 10);
     target.current = { yaw: cam.current.yaw, pitch: cam.current.pitch, zoom: next };
+    kick();
+  };
+
+  /** 우하단 축 버튼 — 해당 축 스냅 시점으로 이동하며 축을 강조 (다시 눌러도 같은 시점 유지) */
+  const snapToAxis = (i: number) => {
+    setFocus(i);
+    cam.current.vy = 0;
+    cam.current.vp = 0;
+    target.current = snapTarget(i);
     kick();
   };
 
@@ -784,12 +799,15 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
         ))}
       </svg>
       <div className="g-ctrl" ref={ctrlRef}>
-        <div className="view-hud" role="group" aria-label="3D 그래프 직교 뷰 · 시점 고정">
-          {(["xy", "zy", "xz", "3d"] as ViewId[]).map((id) => (
-            <button key={id} type="button" className={activeView === id ? "on" : undefined} aria-pressed={activeView === id} onClick={() => goView(id)}>
-              {VIEW_PRESETS[id].label}
+        <div className="view-hud" role="group" aria-label="3D 그래프 축 정면 보기 · 시점 고정">
+          {axes.map((ax, i) => (
+            <button key={ax.id} type="button" className={focus === i ? "on" : undefined} aria-pressed={focus === i} title={`${ax.label} 축 정면 보기`} onClick={() => snapToAxis(i)}>
+              {shortAxisLabel(ax)}
             </button>
           ))}
+          <button type="button" className={focus === null && activeView === "3d" ? "on" : undefined} aria-pressed={focus === null && activeView === "3d"} title="기본 입체 시점" onClick={() => goView("3d")}>
+            {VIEW_PRESETS["3d"].label}
+          </button>
           <button type="button" className={`view-lock${locked ? " on" : ""}`} aria-pressed={locked} onClick={() => setLocked((x) => !x)} title={locked ? "시점 고정 해제" : "드래그로 회전되지 않게 시점 고정"}>
             <svg viewBox="0 0 12 12" aria-hidden>
               <rect x="2.2" y="5.2" width="7.6" height="5.6" rx="1.4" fill="currentColor" />

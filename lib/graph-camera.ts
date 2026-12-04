@@ -48,36 +48,84 @@ export function snapAxis(totalDx: number, totalDy: number): "yaw" | "pitch" | nu
   return Math.abs(totalDx) >= Math.abs(totalDy) ? "yaw" : "pitch";
 }
 
-export type ViewId = "xy" | "zy" | "xz" | "3d";
+export type ViewId = "3d";
 
-/**
- * 직교 뷰 프리셋 (축 순서: X = 바닥 가로, Z = 바닥 깊이, Y = 수직)
- *  XY: yaw 0 → x1 = x (X 수평 오른쪽), pitch 0 → Y 수직
- *  ZY: yaw −π/2 → x1 = z (Z 수평 오른쪽), pitch 0 → Y 수직
- *  XZ: yaw 0, pitch π/2 → X 수평 오른쪽 · Z 화면 아래쪽, 90° 평면도
- *  3D: 기본 입체 구도 + 100% 줌
- */
+/** 기본 입체 등각 뷰 (100% 줌) */
 export const VIEW_PRESETS: Record<ViewId, { yaw: number; pitch: number; label: string; zoom?: number }> = {
-  xy: { yaw: 0, pitch: 0, label: "XY" },
-  zy: { yaw: -Math.PI / 2, pitch: 0, label: "ZY" },
-  xz: { yaw: 0, pitch: Math.PI / 2, label: "XZ" },
   "3d": { yaw: HOME[0], pitch: HOME[1], label: "3D", zoom: 1 },
 };
 
 const TAU = Math.PI * 2;
 
-/** 현재 yaw 에서 가장 가까운(2π 배수만큼 옮긴) 목표 yaw — 프리셋 전환 시 한 바퀴 이상 도는 것을 막는다 */
+/** 현재 yaw 에서 가장 가까운(2π 배수만큼 옮긴) 목표 yaw — 스냅 전환 시 한 바퀴 이상 도는 것을 막는다 */
 export function nearestYaw(current: number, target: number): number {
   return target + TAU * Math.round((current - target) / TAU);
 }
 
-/** 현재 카메라와 일치하는 프리셋 (yaw 는 2π 주기 비교, 허용 오차 0.01 rad) */
+/** 현재 카메라가 기본 입체 뷰와 일치하는지 (yaw 2π 주기 · 허용 오차 0.01 rad) */
 export function matchView(yaw: number, pitch: number, zoom: number): ViewId | null {
-  for (const id of ["xy", "zy", "xz", "3d"] as ViewId[]) {
-    const v = VIEW_PRESETS[id];
-    const dYaw = Math.abs(yaw - nearestYaw(yaw, v.yaw));
-    // 평면도(pitch = π/2)에서는 X 가 화면 수평이어야 XZ 로 본다
-    if (dYaw < 0.01 && Math.abs(pitch - v.pitch) < 0.01 && (v.zoom === undefined || Math.abs(zoom - v.zoom) < 0.01)) return id;
-  }
-  return null;
+  const v = VIEW_PRESETS["3d"];
+  return Math.abs(yaw - nearestYaw(yaw, v.yaw)) < 0.01 && Math.abs(pitch - v.pitch) < 0.01 && Math.abs(zoom - (v.zoom ?? 1)) < 0.01 ? "3d" : null;
+}
+
+/**
+ * 축 스냅 시점 (축 순서: 0 = X 바닥 가로, 1 = Z 바닥 깊이, 2 = Y 수직)
+ *  X: yaw 0, pitch 0 → x1 = x : X 가 0% → 100% 좌→우 수평 정면 (Z 는 시선 방향으로 접힘)
+ *  Z: yaw −π/2, pitch 0 → x1 = z : Z 가 좌→우 수평 정면
+ *  Y: pitch 0 (수직축 완전 직각) + 대각 정면 yaw ±π/4 — 기기 점들의 화면 가로 간격이 더 벌어지는 쪽을 고른다
+ *     (−π/4: x1 = (x + z)/√2, Y축이 왼쪽 끝 / +π/4: x1 = (x − z)/√2), 동률이면 −π/4
+ * @param pts 기기별 [x, z] 정규화 좌표 (0..1)
+ */
+export function axisSnapCamera(axisIndex: number, pts: Array<[number, number]> = []): { yaw: number; pitch: number } {
+  if (axisIndex === 0) return { yaw: 0, pitch: 0 };
+  if (axisIndex === 1) return { yaw: -Math.PI / 2, pitch: 0 };
+  const spread = (sign: 1 | -1) => {
+    if (pts.length < 2) return 0;
+    let min = Infinity;
+    for (let i = 0; i < pts.length; i++) for (let j = i + 1; j < pts.length; j++) min = Math.min(min, Math.abs(pts[i][0] + sign * pts[i][1] - (pts[j][0] + sign * pts[j][1])));
+    return min;
+  };
+  return { yaw: spread(-1) > spread(1) + 1e-9 ? Math.PI / 4 : -Math.PI / 4, pitch: 0 };
+}
+
+/** 축 → 컨트롤 버튼용 짧은 한글 이름 (ID 우선, 없으면 라벨에서 핵심 명사) */
+const SHORT_BY_ID: Record<string, string> = {
+  gb6Single: "싱글",
+  gb6Multi: "멀티",
+  gb6Gpu: "그래픽",
+  weightG: "무게",
+  thicknessMm: "두께",
+  batteryWh: "배터리",
+  batteryMah: "배터리",
+  batteryHours: "사용시간",
+  displayInch: "화면",
+  brightnessNits: "밝기",
+  refreshHz: "주사율",
+  sensorMp: "화소",
+  burstFps: "연사",
+  videoK: "영상",
+  driverMm: "드라이버",
+  ramGb: "메모리",
+  storageGb: "저장공간",
+};
+
+export function shortAxisLabel(axis: { id: string; label: string }): string {
+  const byId = SHORT_BY_ID[axis.id];
+  if (byId) return byId;
+  const t = `${axis.id} ${axis.label}`.toLowerCase();
+  if (/time\s*spy|3dmark|gpu|그래픽/.test(t)) return "그래픽";
+  if (/cinebench/.test(t)) return "시네벤치";
+  if (/blender/.test(t)) return "블렌더";
+  if (/싱글/.test(t)) return "싱글";
+  if (/멀티/.test(t)) return "멀티";
+  if (/배터리/.test(t)) return "배터리";
+  if (/밝기/.test(t)) return "밝기";
+  if (/무게|가벼움/.test(t)) return "무게";
+  const noun = axis.label
+    .replace(/\(.*?\)/g, " ")
+    .replace(/\b(geekbench\s*6|최대|성능|크기|용량|점수)\b/gi, " ")
+    .replace(/(최대|성능|크기|용량)/g, " ")
+    .trim()
+    .split(/\s+/)[0];
+  return (noun || axis.label).slice(0, 6);
 }
