@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Axis } from "@/lib/derive";
 import { formatValue } from "@/lib/derive";
+import { HOME, VIEW_PRESETS, clampPitch, dragToCamera, matchView, nearestYaw, rotateTurntable, snapAxis, type V3, type ViewId } from "@/lib/graph-camera";
 
 export interface GraphPoint {
   key: string;
@@ -25,7 +26,7 @@ interface Props {
   hud?: React.ReactNode;
 }
 
-type V3 = [number, number, number];
+
 
 const AXIS_DIR: V3[] = [
   [1, 0, 0], // X (바닥 가로)
@@ -33,17 +34,11 @@ const AXIS_DIR: V3[] = [
   [0, 1, 0], // Y (수직 높이)
 ];
 
-// 0 = 바닥 높이 수평 정면(바닥 격자가 한 줄, 수직 Y축과 X·Z축이 90°), π/2 = 완전 수직 평면도(X축·Z축 90° 교차)
-const MIN_PITCH = 0;
-const MAX_PITCH = Math.PI / 2;
 const MIN_ZOOM = 0.7;
 const MAX_ZOOM = 2.2;
 
-const clampPitch = (p: number) => Math.max(MIN_PITCH, Math.min(MAX_PITCH, p));
 const clampZoom = (z: number) => Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z));
 
-// 원점을 좌측 후면에 두고 Y축 기둥이 왼쪽에 수직으로 서며 X·Z축이 우측·전방으로 뻗는 건축 투시 기본 구도
-const HOME: [number, number] = [-0.52, 0.38];
 
 // 축 i 가 가장 잘 보이도록 부드럽게 회전하는 카메라 각도 (pitch ∈ [0, π/2])
 const FOCUS_CAM: Array<[number, number]> = [
@@ -51,23 +46,6 @@ const FOCUS_CAM: Array<[number, number]> = [
   [-Math.PI / 2 - 0.24, 0.34], // Z 축 정면 강조
   [-0.52, 0.2], // Y 수직 높이 축 강조
 ];
-
-/**
- * 무-Roll 턴테이블 회전:
- *  ① 월드 수직축(Y) 기준 yaw 회전 → ② 화면 수평축(X) 기준 pitch 회전
- *  결과 x1 은 y 에 무관하므로 모든 수직 기둥과 바닥 낙하선이 어떤 회전 각도에서도 정확히 수직을 유지한다.
- */
-function rotateTurntable([x, y, z]: V3, yaw: number, pitch: number): V3 {
-  const cy = Math.cos(yaw);
-  const sy = Math.sin(yaw);
-  const x1 = x * cy - z * sy;
-  const z1 = x * sy + z * cy;
-  const cp = Math.cos(pitch);
-  const sp = Math.sin(pitch);
-  const y2 = y * cp - z1 * sp;
-  const z2 = y * sp + z1 * cp;
-  return [x1, y2, z2];
-}
 
 /** 정규화 좌표 [0,1]³ → 큐브 정중앙 (0.5, 0.5, 0.5) 기준 평행이동 [-0.5, 0.5]³ */
 function toWorld(c: Array<number | null>): V3 {
@@ -101,7 +79,12 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
   const [, setTick] = useState(0);
   const [focus, setFocus] = useState<number | null>(null);
   const raf = useRef<number | null>(null);
-  const drag = useRef<{ x: number; y: number; t: number; id: number } | null>(null);
+  const drag = useRef<{ x: number; y: number; t: number; id: number; tx: number; ty: number; axis: "yaw" | "pitch" | null } | null>(null);
+  // 시점 고정 — 드래그·터치로는 yaw·pitch 가 바뀌지 않는다 (직교 뷰 프리셋·축 포커스 클릭은 허용)
+  const [locked, setLocked] = useState(false);
+  // 우하단 컨트롤 실측 크기 → 라벨 충돌 회피 · 투영 맞춤 하단 여유에 반영
+  const ctrlRef = useRef<HTMLDivElement>(null);
+  const [ctrlSize, setCtrlSize] = useState({ w: 260, h: 36 });
 
   // 좌표 모핑 (축 전환·부품 변경 시 380ms)
   const shown = useRef<Map<string, Array<number | null>>>(new Map());
@@ -196,6 +179,17 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
     return () => ro.disconnect();
   }, []);
 
+  useLayoutEffect(() => {
+    const el = ctrlRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => {
+      const r = el.getBoundingClientRect();
+      setCtrlSize((prev) => (Math.abs(prev.w - r.width) < 0.5 && Math.abs(prev.h - r.height) < 0.5 ? prev : { w: r.width, h: r.height }));
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   // 마우스 휠 줌 (70%~220%, passive: false 로 페이지 스크롤 간섭 완전 차단)
   useEffect(() => {
     const el = svgRef.current;
@@ -214,8 +208,9 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
 
   const onDown = (e: React.PointerEvent) => {
     if ((e.target as Element).closest(".axis-hit")) return;
+    if (locked) return;
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
-    drag.current = { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId };
+    drag.current = { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId, tx: 0, ty: 0, axis: null };
     target.current = null;
     cam.current.vy = 0;
     cam.current.vp = 0;
@@ -223,15 +218,31 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
   const onMove = (e: React.PointerEvent) => {
     const d = drag.current;
     if (!d || d.id !== e.pointerId) return;
-    const dx = e.clientX - d.x;
-    const dy = e.clientY - d.y;
+    let dx = e.clientX - d.x;
+    let dy = e.clientY - d.y;
+    const tx = d.tx + dx;
+    const ty = d.ty + dy;
+    // Shift 드래그: 처음 움직인 주 방향 한 축으로만 곧게 회전
+    let axis = d.axis;
+    if (e.shiftKey) {
+      axis = axis ?? snapAxis(tx, ty);
+      if (!axis) {
+        drag.current = { ...d, x: e.clientX, y: e.clientY, tx, ty };
+        return;
+      }
+      if (axis === "yaw") dy = 0;
+      else dx = 0;
+    } else {
+      axis = null;
+    }
     const c = cam.current;
-    c.yaw += dx * 0.0075;
-    c.pitch = clampPitch(c.pitch + dy * 0.0065);
+    const { dYaw, dPitch } = dragToCamera(dx, dy);
+    c.yaw += dYaw;
+    c.pitch = clampPitch(c.pitch + dPitch);
     const dt = Math.max(8, performance.now() - d.t);
-    c.vy = Math.max(-0.08, Math.min(0.08, (dx * 0.0075 * 16) / dt));
-    c.vp = Math.max(-0.05, Math.min(0.05, (dy * 0.0065 * 16) / dt));
-    drag.current = { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId };
+    c.vy = Math.max(-0.08, Math.min(0.08, (dYaw * 16) / dt));
+    c.vp = Math.max(-0.05, Math.min(0.05, (dPitch * 16) / dt));
+    drag.current = { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId, tx, ty, axis };
     setFocus(null);
     setTick((n) => n + 1);
   };
@@ -261,6 +272,16 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
     kick();
   };
 
+  /** 직교 뷰 스냅 — 가장 가까운 yaw 경로로 정확한 직교 각도까지 부드럽게 전환 (시점 고정 중에도 허용) */
+  const goView = (id: ViewId) => {
+    const v = VIEW_PRESETS[id];
+    setFocus(null);
+    cam.current.vy = 0;
+    cam.current.vp = 0;
+    target.current = { yaw: nearestYaw(cam.current.yaw, v.yaw), pitch: v.pitch, ...(v.zoom !== undefined ? { zoom: v.zoom } : {}) };
+    kick();
+  };
+
   const resetView = () => {
     setFocus(null);
     cam.current.vy = 0;
@@ -277,7 +298,7 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
   const fs = Math.max(11, Math.min(14, w / 68));
   const capH = fs + 11;
   const topSafe = w < 560 && vector ? 96 : 52;
-  const bottomSafe = 46;
+  const bottomSafe = Math.max(46, ctrlSize.h + 16);
 
   // 투영 맞춤: 큐브의 화면 세로 폭은 yaw 와 무관하게 최대 cos(pitch) + √2·sin(pitch) (바닥 대각선이 시선 방향일 때),
   // 가로 폭은 최대 √2. 축 끝(바닥 모서리)과 축 이름 캡슐이 상·하단 안전 영역 클램프에 걸려 축선을 덮지 않도록
@@ -358,7 +379,7 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
   // 충돌 회피용 배치 상자 목록 (상단 HUD · 하단 컨트롤 영역도 예약해 겹침 차단)
   const usedBoxes: Box[] = [
     { x: 0, y: 0, w: vector ? w : Math.min(w, 340), h: topSafe }, // 상단 HUD (모바일 비교 시 2줄)
-    { x: Math.max(0, w - 260), y: Math.max(0, h - 46), w: 260, h: 46 }, // 우하단 줌 컨트롤
+    { x: Math.max(0, w - ctrlSize.w - 16), y: Math.max(0, h - ctrlSize.h - 14), w: ctrlSize.w + 16, h: ctrlSize.h + 14 }, // 우하단 뷰·줌 컨트롤 (실측)
   ];
 
   // 3대 기준축 끝점 (원점 → 바닥 모서리 / 수직 기둥 꼭짓점) — 축 이름 캡슐이 어떤 축선도 덮지 않도록 미리 투영
@@ -643,6 +664,7 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
   });
 
   const zoomPct = Math.round(c.zoom * 100);
+  const activeView = matchView(c.yaw, c.pitch, c.zoom);
 
   return (
     <div className="stage">
@@ -650,6 +672,7 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
         ref={svgRef}
         role="img"
         aria-label={`3D 체급 그래프: ${axes.map((a) => a.label).join(", ")}`}
+        className={locked ? "locked" : undefined}
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
@@ -760,20 +783,33 @@ export default function Graph3D({ axes, points, vector, vectorDir, externalFocus
           </g>
         ))}
       </svg>
-
-      {hud ? <div className="hud">{hud}</div> : null}
-
-      <div className="zoom-hud" role="group" aria-label="3D 그래프 확대·초기화 컨트롤">
-        <button type="button" onClick={() => stepZoom(-0.2)} disabled={c.zoom <= MIN_ZOOM + 0.01} aria-label="축소">
-          −
-        </button>
-        <span className="zoom-val num">{zoomPct}%</span>
-        <button type="button" onClick={() => stepZoom(0.2)} disabled={c.zoom >= MAX_ZOOM - 0.01} aria-label="확대">
-          +
-        </button>
-        <button type="button" className="zoom-reset" onClick={resetView}>
-          초기화
-        </button>
+      <div className="g-ctrl" ref={ctrlRef}>
+        <div className="view-hud" role="group" aria-label="3D 그래프 직교 뷰 · 시점 고정">
+          {(["xy", "zy", "xz", "3d"] as ViewId[]).map((id) => (
+            <button key={id} type="button" className={activeView === id ? "on" : undefined} aria-pressed={activeView === id} onClick={() => goView(id)}>
+              {VIEW_PRESETS[id].label}
+            </button>
+          ))}
+          <button type="button" className={`view-lock${locked ? " on" : ""}`} aria-pressed={locked} onClick={() => setLocked((x) => !x)} title={locked ? "시점 고정 해제" : "드래그로 회전되지 않게 시점 고정"}>
+            <svg viewBox="0 0 12 12" aria-hidden>
+              <rect x="2.2" y="5.2" width="7.6" height="5.6" rx="1.4" fill="currentColor" />
+              <path d={locked ? "M3.9 5.2V3.9a2.1 2.1 0 0 1 4.2 0v1.3" : "M3.9 5.2V3.9a2.1 2.1 0 0 1 4.1-.7"} fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
+            </svg>
+            고정
+          </button>
+        </div>
+        <div className="zoom-hud" role="group" aria-label="3D 그래프 확대·초기화 컨트롤">
+          <button type="button" onClick={() => stepZoom(-0.2)} disabled={c.zoom <= MIN_ZOOM + 0.01} aria-label="축소">
+            −
+          </button>
+          <span className="zoom-val num">{zoomPct}%</span>
+          <button type="button" onClick={() => stepZoom(0.2)} disabled={c.zoom >= MAX_ZOOM - 0.01} aria-label="확대">
+            +
+          </button>
+          <button type="button" className="zoom-reset" onClick={resetView}>
+            초기화
+          </button>
+        </div>
       </div>
 
       <div className="hint">드래그로 회전 · 휠로 확대 · 축·수치를 누르면 해당 축으로 맞춥니다</div>

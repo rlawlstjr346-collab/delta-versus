@@ -405,22 +405,34 @@ export function SingleView({
           </div>
           <div className="sh-actions multi" ref={popRef}>
             {cls ? (
-              <span className="act-stack">
+              hasMine ? (
+                // 내 기기 저장됨: [ 내 컴퓨터와 비교 | 변경 ] 일체형 분할 캡슐 — 본체는 즉시 비교, 변경은 설정 팝오버
+                <span className="act-split" role="group" aria-label={cls === "pc" ? "내 컴퓨터와 비교" : "내 기기와 비교"}>
+                  <button type="button" className="act-main" onClick={() => onAdd(MY_QUERY[cls])}>
+                    {cls === "pc" ? "내 컴퓨터와 비교" : "내 기기와 비교"}
+                  </button>
+                  <button
+                    type="button"
+                    className="act-change"
+                    aria-expanded={panel === "my"}
+                    aria-haspopup="dialog"
+                    aria-label={cls === "pc" ? "내 컴퓨터 변경" : "내 기기 변경"}
+                    onClick={() => setPanel((x) => (x === "my" ? null : "my"))}
+                  >
+                    변경
+                  </button>
+                </span>
+              ) : (
                 <button
                   type="button"
                   className="act-btn act-primary"
                   aria-expanded={panel === "my"}
                   aria-haspopup="dialog"
-                  onClick={() => (hasMine ? onAdd(MY_QUERY[cls]) : setPanel((x) => (x === "my" ? null : "my")))}
+                  onClick={() => setPanel((x) => (x === "my" ? null : "my"))}
                 >
                   {cls === "pc" ? "내 컴퓨터와 비교" : "내 기기와 비교"}
                 </button>
-                {hasMine ? (
-                  <button type="button" className="txt-btn" onClick={() => setPanel((x) => (x === "my" ? null : "my"))}>
-                    내 기기 변경
-                  </button>
-                ) : null}
-              </span>
+              )
             ) : null}
             <button
               type="button"
