@@ -2,18 +2,24 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { parseView, viewToSearch, type Selection, type Side, type ViewState } from "@/lib/derive";
+import { parseIntent } from "@/lib/intent";
 import { NOT_FOUND_MESSAGE } from "@/lib/types";
+import IntentView from "./IntentView";
 import Loading, { type LoadingSide } from "./Loading";
 import { SearchBox } from "./ui";
 import { useSpec, type SpecState } from "./useSpec";
 import { CompareView, SingleView } from "./Views";
+
+const HOME_INTENTS = ["가벼운 스냅 카메라", "1.3kg 이하 코딩 노트북", "출퇴근 노캔 헤드폰", "브이로그 카메라", "가성비 리퍼 맥북"];
 
 const emptySel = (): Record<Side, Selection> => ({ a: {}, b: {} });
 
 export default function DeltaApp({ initial }: { initial: ViewState }) {
   const [view, setView] = useState<ViewState>(initial);
   const [nonce, setNonce] = useState<Record<Side, number>>({ a: 0, b: 0 });
-  const sa = useSpec(view.a, nonce.a);
+  // 모델명을 모르는 일상 의도 문장(단독 검색)만 의도 번역 화면으로 — 모델명·상품명은 기존 스펙 검색 그대로
+  const intent = view.a && !view.b ? parseIntent(view.a) : null;
+  const sa = useSpec(intent ? undefined : view.a, nonce.a);
   const sb = useSpec(view.b, nonce.b);
 
   const commit = useCallback((next: ViewState, push: boolean) => {
@@ -31,13 +37,18 @@ export default function DeltaApp({ initial }: { initial: ViewState }) {
 
   useEffect(() => {
     const name = (s: SpecState, q?: string) => (s.status === "done" && s.res.found ? s.res.spec.name : q);
-    const t = view.a && view.b ? `${name(sa, view.a)} vs ${name(sb, view.b)}` : view.a ? name(sa, view.a) : "";
+    const t = view.a && view.b ? `${name(sa, view.a)} vs ${name(sb, view.b)}` : intent ? `${intent.raw} 후보` : view.a ? name(sa, view.a) : "";
     document.title = t ? `${t} — DELTA.` : "DELTA. — 테크 사양 · 실측 체급 비교";
-  }, [view, sa, sb]);
+  }, [view, sa, sb, intent?.raw]);
 
   const search = (q: string) => {
     setNonce({ a: 0, b: 0 });
     commit({ a: q, sel: emptySel() }, true);
+    window.scrollTo({ top: 0 });
+  };
+  const compare = (a: string, b: string) => {
+    setNonce({ a: 0, b: 0 });
+    commit({ a, b, sel: emptySel() }, true);
     window.scrollTo({ top: 0 });
   };
   const home = () => commit({ sel: emptySel() }, true);
@@ -49,7 +60,7 @@ export default function DeltaApp({ initial }: { initial: ViewState }) {
         <button className="wordmark" onClick={home} aria-label="DELTA. 처음으로">
           DELTA.
         </button>
-        {view.a ? <SearchBox key={view.a + (view.b ?? "")} onSubmit={search} placeholder="기기명 또는 KREAM 상품명 검색" label="헤더 검색" /> : null}
+        {view.a ? <SearchBox key={view.a + (view.b ?? "")} onSubmit={search} placeholder="원하는 조건 또는 기기명 검색" label="헤더 검색" /> : null}
       </div>
     </header>
   );
@@ -60,11 +71,20 @@ export default function DeltaApp({ initial }: { initial: ViewState }) {
       <main className="wrap home-pure fade-in">
         <div className="home-pure-inner">
           <h1 className="home-logo">DELTA.</h1>
-          <p className="home-sub">기기명 또는 KREAM 상품명을 입력하면 공식 사양과 실측 체급을 즉시 분석합니다.</p>
-          <SearchBox onSubmit={search} big autoFocus label="홈 검색" placeholder="기기명 또는 KREAM 상품명 입력" />
+          <p className="home-sub">모델명을 몰라도 괜찮습니다. 원하는 무게·용도를 적거나 기기명·KREAM 상품명을 입력하면 공식 사양과 실측 체급으로 비교합니다.</p>
+          <SearchBox onSubmit={search} big autoFocus label="홈 검색" placeholder="‘가벼운 카메라’ 또는 기기명·KREAM 상품명" />
+          <div className="home-intents" role="group" aria-label="조건으로 찾기 예시">
+            {HOME_INTENTS.map((q) => (
+              <button key={q} type="button" onClick={() => search(q)}>
+                {q}
+              </button>
+            ))}
+          </div>
         </div>
       </main>
     );
+  } else if (intent) {
+    body = <IntentView key={intent.raw} intent={intent} onSearch={search} onOpen={search} onCompare={compare} />;
   } else {
     const sides: Array<{ side: Side; q: string; s: SpecState }> = [{ side: "a", q: view.a, s: sa }];
     if (view.b) sides.push({ side: "b", q: view.b, s: sb });

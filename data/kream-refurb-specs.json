@@ -8,7 +8,16 @@
     "samsung-pc": { "title": "삼성전자 공식 PC 사양", "url": "https://www.samsung.com/sec/pc/" },
     "lg": { "title": "LG전자 공식 노트북 사양", "url": "https://www.lge.co.kr/notebook" },
     "sony": { "title": "Sony 코리아 공식 제품 사양", "url": "https://www.sony.co.kr/" },
-    "nintendo": { "title": "Nintendo 공식 하드웨어 사양", "url": "https://www.nintendo.com/kr/switch/" }
+    "nintendo": { "title": "Nintendo 공식 하드웨어 사양", "url": "https://www.nintendo.com/kr/switch/" },
+    "ricoh": { "title": "RICOH IMAGING 공식 제품 사양", "url": "https://www.ricoh-imaging.co.jp/english/" },
+    "canon": { "title": "캐논코리아 공식 제품 사양", "url": "https://kr.canon/" },
+    "fujifilm": { "title": "후지필름 코리아 공식 카메라 사양", "url": "https://www.fujifilm.com/kr/ko" },
+    "dji": { "title": "DJI 공식 제품 사양", "url": "https://www.dji.com/kr" },
+    "sigma": { "title": "SIGMA 공식 제품 사양", "url": "https://www.sigma-global.com/" },
+    "bose": { "title": "Bose 공식 제품 사양", "url": "https://www.bose.com/" },
+    "sennheiser": { "title": "Sennheiser 공식 제품 사양", "url": "https://www.sennheiser.com/" },
+    "valve": { "title": "Steam Deck 공식 기술 사양", "url": "https://www.steamdeck.com/" },
+    "asus": { "title": "ASUS ROG 공식 제품 사양", "url": "https://rog.asus.com/" }
   },
   "devices": [
     {
@@ -929,6 +938,160 @@
       "storage": [64],
       "batteries": [{ "label": "4310mAh", "mah": 4310 }],
       "physical": { "weightG": 420, "batteryHours": 9 }
+    },
+    {
+      "id": "ricoh-gr-iv", "name": "Ricoh GR IV", "nameKo": "리코 GR IV", "brand": "Ricoh", "category": "camera", "year": 2025, "src": "ricoh",
+      "aliases": ["GR IV", "GR4", "리코 GR4", "Ricoh GR4"],
+      "cpus": [],
+      "gpus": [],
+      "displays": [{ "label": "3.0형 LCD", "sizeInch": 3 }],
+      "ram": { "type": "", "gb": [] },
+      "storage": [],
+      "batteries": [],
+      "physical": { "weightG": 262, "thicknessMm": 32.7, "sensorMp": 25.7 }
+    },
+    {
+      "id": "sony-zv-1-ii", "name": "Sony ZV-1 II", "nameKo": "소니 ZV-1 II", "brand": "Sony", "category": "camera", "year": 2023, "src": "sony",
+      "aliases": ["ZV-1 II", "ZV-1M2", "ZV1 II", "ZV-1 Mark II", "소니 ZV1 2"],
+      "cpus": [],
+      "gpus": [],
+      "displays": [{ "label": "3.0형 회전 LCD", "sizeInch": 3 }],
+      "ram": { "type": "", "gb": [] },
+      "storage": [],
+      "batteries": [],
+      "physical": { "weightG": 292, "thicknessMm": 46.4, "sensorMp": 20.1, "videoK": 4 }
+    },
+    {
+      "id": "dji-osmo-pocket-3", "name": "DJI Osmo Pocket 3", "nameKo": "DJI 오즈모 포켓 3", "brand": "DJI", "category": "camera", "year": 2023, "src": "dji",
+      "aliases": ["Osmo Pocket 3", "오즈모 포켓3", "DJI 포켓3", "오즈모포켓3"],
+      "cpus": [],
+      "gpus": [],
+      "displays": [{ "label": "2.0형 회전 OLED", "sizeInch": 2 }],
+      "ram": { "type": "", "gb": [] },
+      "storage": [],
+      "batteries": [],
+      "physical": { "weightG": 179, "videoK": 4 }
+    },
+    {
+      "id": "fujifilm-x100vi", "name": "Fujifilm X100VI", "nameKo": "후지필름 X100VI", "brand": "Fujifilm", "category": "camera", "year": 2024, "src": "fujifilm",
+      "aliases": ["X100VI", "X100 VI", "후지 X100VI"],
+      "cpus": [],
+      "gpus": [],
+      "displays": [{ "label": "3.0형 틸트 LCD", "sizeInch": 3 }],
+      "ram": { "type": "", "gb": [] },
+      "storage": [],
+      "batteries": [],
+      "physical": { "weightG": 521, "thicknessMm": 55.3, "sensorMp": 40.2, "videoK": 6.2 }
+    },
+    {
+      "id": "fujifilm-x-m5", "name": "Fujifilm X-M5", "nameKo": "후지필름 X-M5", "brand": "Fujifilm", "category": "camera", "year": 2024, "src": "fujifilm",
+      "aliases": ["후지 X-M5", "Fuji X-M5"],
+      "cpus": [],
+      "gpus": [],
+      "displays": [{ "label": "3.0형 회전 LCD", "sizeInch": 3 }],
+      "ram": { "type": "", "gb": [] },
+      "storage": [],
+      "batteries": [],
+      "physical": { "weightG": 355, "thicknessMm": 38, "sensorMp": 26.1, "videoK": 6.2 }
+    },
+    {
+      "id": "sony-zv-e10-ii", "name": "Sony ZV-E10 II", "nameKo": "소니 ZV-E10 II", "brand": "Sony", "category": "camera", "year": 2024, "src": "sony",
+      "aliases": ["ZV-E10 II", "ZV-E10M2", "ZVE10 II", "ZV-E10 Mark II"],
+      "cpus": [],
+      "gpus": [],
+      "displays": [{ "label": "3.0형 회전 LCD", "sizeInch": 3 }],
+      "ram": { "type": "", "gb": [] },
+      "storage": [],
+      "batteries": [],
+      "physical": { "weightG": 377, "sensorMp": 26, "videoK": 4 }
+    },
+    {
+      "id": "sigma-fp-l", "name": "Sigma fp L", "nameKo": "시그마 fp L", "brand": "Sigma", "category": "camera", "year": 2021, "src": "sigma",
+      "aliases": ["SIGMA fp L", "시그마 FP L", "시그마 fpL"],
+      "cpus": [],
+      "gpus": [],
+      "displays": [{ "label": "3.15형 LCD", "sizeInch": 3.15 }],
+      "ram": { "type": "", "gb": [] },
+      "storage": [],
+      "batteries": [],
+      "physical": { "weightG": 427, "thicknessMm": 45.3, "sensorMp": 61, "videoK": 4 }
+    },
+    {
+      "id": "sony-a7c-ii", "name": "Sony a7C II", "nameKo": "소니 a7C II", "brand": "Sony", "category": "camera", "year": 2023, "src": "sony",
+      "aliases": ["a7C II", "ILCE-7CM2", "알파 7C II", "a7C Mark II"],
+      "cpus": [],
+      "gpus": [],
+      "displays": [{ "label": "3.0형 회전 LCD", "sizeInch": 3 }],
+      "ram": { "type": "", "gb": [] },
+      "storage": [],
+      "batteries": [],
+      "physical": { "weightG": 514, "thicknessMm": 63.4, "sensorMp": 33, "videoK": 4 }
+    },
+    {
+      "id": "sony-wh-1000xm6", "name": "Sony WH-1000XM6", "nameKo": "소니 WH-1000XM6", "brand": "Sony", "category": "audio", "year": 2025, "src": "sony",
+      "aliases": ["WH-1000XM6", "1000XM6", "소니 XM6"],
+      "cpus": [],
+      "gpus": [],
+      "displays": [],
+      "ram": { "type": "", "gb": [] },
+      "storage": [],
+      "batteries": [],
+      "physical": { "weightG": 254, "batteryHours": 30, "driverMm": 30 }
+    },
+    {
+      "id": "bose-qc-ultra-headphones", "name": "Bose QuietComfort Ultra Headphones", "nameKo": "보스 QC 울트라 헤드폰", "brand": "Bose", "category": "audio", "year": 2023, "src": "bose",
+      "aliases": ["QC Ultra Headphones", "QuietComfort Ultra", "보스 QC 울트라", "보스 콰이어트컴포트 울트라 헤드폰"],
+      "cpus": [],
+      "gpus": [],
+      "displays": [],
+      "ram": { "type": "", "gb": [] },
+      "storage": [],
+      "batteries": [],
+      "physical": { "weightG": 250, "batteryHours": 24 }
+    },
+    {
+      "id": "sennheiser-momentum-4", "name": "Sennheiser Momentum 4 Wireless", "nameKo": "젠하이저 모멘텀 4", "brand": "Sennheiser", "category": "audio", "year": 2022, "src": "sennheiser",
+      "aliases": ["Momentum 4", "Momentum 4 Wireless", "모멘텀4", "젠하이저 모멘텀4"],
+      "cpus": [],
+      "gpus": [],
+      "displays": [],
+      "ram": { "type": "", "gb": [] },
+      "storage": [],
+      "batteries": [],
+      "physical": { "weightG": 293, "batteryHours": 60, "driverMm": 42 }
+    },
+    {
+      "id": "nintendo-switch-2", "name": "Nintendo Switch 2", "nameKo": "닌텐도 스위치 2", "brand": "Nintendo", "category": "console", "year": 2025, "src": "nintendo",
+      "aliases": ["Switch 2", "스위치 2", "스위치2", "닌텐도 스위치2"],
+      "cpus": [{ "name": "NVIDIA Custom Processor", "detail": "닌텐도 스위치 2 전용 커스텀 프로세서", "bench": [] }],
+      "gpus": [],
+      "displays": [{ "label": "7.9형 LCD 1920x1080 120Hz", "sizeInch": 7.9, "resolution": "1920x1080", "refreshHz": 120 }],
+      "ram": { "type": "", "gb": [12] },
+      "storage": [256],
+      "batteries": [{ "label": "5220mAh", "mah": 5220 }],
+      "physical": { "weightG": 534, "thicknessMm": 13.9 }
+    },
+    {
+      "id": "steam-deck-oled", "name": "Valve Steam Deck OLED", "nameKo": "스팀덱 OLED", "brand": "Valve", "category": "console", "year": 2023, "src": "valve",
+      "aliases": ["Steam Deck OLED", "스팀 덱 OLED", "스팀덱 오엘이디"],
+      "cpus": [{ "name": "AMD Steam Deck OLED APU", "detail": "Zen 2 4코어 8스레드 · 6nm", "bench": ["steamdeckoledapu"] }],
+      "gpus": [{ "name": "AMD RDNA 2 8CU", "bench": ["radeonsteamdeck8cu", "radvvangogh"] }],
+      "displays": [{ "label": "7.4형 HDR OLED 1280x800 90Hz", "sizeInch": 7.4, "resolution": "1280x800", "refreshHz": 90 }],
+      "ram": { "type": "LPDDR5", "gb": [16] },
+      "storage": [512, 1024],
+      "batteries": [{ "label": "50Wh", "wh": 50 }],
+      "physical": { "weightG": 640 }
+    },
+    {
+      "id": "rog-ally-x", "name": "ASUS ROG Ally X", "nameKo": "ROG 엘라이 X", "brand": "ASUS", "category": "console", "year": 2024, "src": "asus",
+      "aliases": ["ROG Ally X", "로그 엘라이 X", "ROG 앨라이 X", "에이수스 ROG 엘라이 X", "RC72LA"],
+      "cpus": [{ "name": "AMD Ryzen Z1 Extreme", "detail": "Zen 4 8코어 16스레드", "bench": ["ryzenz1extreme"] }],
+      "gpus": [{ "name": "AMD Radeon 780M 12CU", "bench": ["ryzenz1extremeradvphoenix"] }],
+      "displays": [{ "label": "7형 FHD 1920x1080 120Hz", "sizeInch": 7, "resolution": "1920x1080", "refreshHz": 120, "brightnessNits": 500 }],
+      "ram": { "type": "LPDDR5X", "gb": [24] },
+      "storage": [1024],
+      "batteries": [{ "label": "80Wh", "wh": 80 }],
+      "physical": { "weightG": 678 }
     }
   ]
 }

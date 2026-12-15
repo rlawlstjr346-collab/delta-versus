@@ -380,6 +380,63 @@ a { color: inherit; }
 .embed h1 { font-size: var(--fs-3); margin: 0 0 4px; letter-spacing: -0.03em; }
 .embed .stage svg { height: clamp(280px, 50vw, 520px); }
 
+/* ── 의도·물성 검색 → 후보 압축 ── */
+.home-intents { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: clamp(16px, 1.2vw, 26px); max-width: 100%; }
+.home-intents button { border: 1px solid var(--line); background: #fff; color: var(--ink-2); border-radius: 999px; padding: 6px 13px; font-size: var(--fs-0); font-weight: 500; cursor: pointer; font-variant-numeric: tabular-nums; transition: border-color 160ms var(--ease), color 160ms var(--ease), transform 160ms var(--ease); }
+.home-intents button:hover { border-color: var(--ink); color: var(--ink); }
+.home-intents button:active { transform: scale(0.97); }
+
+.intent { padding-block: clamp(24px, 3vw, 64px) clamp(56px, 6vw, 120px); }
+.intent-bar { padding-bottom: clamp(18px, 1.6vw, 32px); border-bottom: 1px solid var(--line); }
+.intent-head { display: flex; justify-content: space-between; align-items: flex-start; gap: clamp(16px, 2vw, 40px); }
+.intent-read { min-width: 0; }
+.intent-eyebrow { margin: 0 0 6px; font-size: var(--fs-0); font-weight: 700; color: var(--win); }
+.intent-criteria { margin: 0; font-size: var(--fs-3); font-weight: 700; letter-spacing: -0.03em; line-height: 1.25; color: #111; font-variant-numeric: tabular-nums; }
+.intent-criteria .dot { color: var(--ink-3); font-weight: 400; }
+.intent-q { margin: 8px 0 0; color: var(--ink-2); font-size: var(--fs-0); }
+.intent-head .seg { flex: none; }
+.intent-refine { display: flex; flex-wrap: wrap; gap: 8px; margin-top: clamp(14px, 1.2vw, 24px); }
+.intent-chip { border: 1px solid #d2d2d7; background: #fff; border-radius: 999px; padding: 6px 13px; font-size: var(--fs-0); font-weight: 600; color: #111; cursor: pointer; font-variant-numeric: tabular-nums; transition: border-color 160ms var(--ease), color 160ms var(--ease), transform 160ms var(--ease); }
+.intent-chip:hover { border-color: var(--win); color: var(--win); }
+.intent-chip:active { transform: scale(0.97); }
+
+.intent-actions { display: flex; justify-content: space-between; align-items: center; gap: 12px 20px; flex-wrap: wrap; padding-block: clamp(16px, 1.4vw, 28px); }
+.intent-count { margin: 0; color: var(--ink-2); font-size: var(--fs-0); }
+.intent-count b { color: #111; }
+.intent-count .num { font-variant-numeric: tabular-nums; }
+.intent-clear { margin-left: 10px; border: 0; background: none; padding: 0; color: var(--win); font-weight: 600; cursor: pointer; font-size: inherit; }
+
+.intent-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, clamp(240px, 16vw, 400px)), 1fr)); gap: clamp(12px, 1vw, 24px); }
+.ic { position: relative; background: #fff; border: 1px solid #d2d2d7; border-radius: clamp(16px, 1vw, 22px); transition: border-color 200ms var(--ease), transform 240ms var(--ease), box-shadow 240ms var(--ease); }
+.ic:hover { border-color: #111; transform: translateY(-2px); box-shadow: 0 10px 28px rgba(0, 0, 0, 0.06); }
+.ic.picked { border-color: var(--win); box-shadow: 0 0 0 1px var(--win); }
+.ic-main { display: flex; flex-direction: column; width: 100%; height: 100%; text-align: left; border: 0; background: transparent; padding: clamp(18px, 1.2vw, 28px) clamp(18px, 1.2vw, 28px) clamp(64px, 3.6vw, 84px); cursor: pointer; border-radius: inherit; }
+.ic-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ic-brand { font-size: var(--fs-0); font-weight: 600; color: var(--ink-2); }
+.ic-badge { flex: none; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; color: #111; background: var(--surface); }
+.ic-badge.refurb { color: var(--win); background: rgba(0, 113, 227, 0.08); }
+.ic-name { margin-top: 4px; font-size: var(--fs-2); font-weight: 700; letter-spacing: -0.02em; color: #111; line-height: 1.3; }
+.ic-num { margin-top: clamp(12px, 1vw, 22px); font-size: var(--fs-num); font-weight: 800; letter-spacing: -0.04em; line-height: 1; color: #111; font-variant-numeric: tabular-nums; }
+.ic-num small { font-size: 0.5em; font-weight: 700; margin-left: 2px; letter-spacing: 0; }
+.ic-core { margin-top: 10px; font-size: var(--fs-0); color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.ic-reason { margin-top: 12px; align-self: flex-start; font-size: var(--fs-0); font-weight: 600; color: var(--win); background: rgba(0, 113, 227, 0.07); border-radius: 8px; padding: 5px 9px; font-variant-numeric: tabular-nums; }
+.ic-pick { position: absolute; right: clamp(14px, 1vw, 22px); bottom: clamp(14px, 1vw, 22px); border: 1px solid #d2d2d7; background: #fff; border-radius: 999px; padding: 6px 12px; font-size: var(--fs-0); font-weight: 700; color: #111; cursor: pointer; transition: border-color 160ms var(--ease), background-color 160ms var(--ease), color 160ms var(--ease), transform 160ms var(--ease); }
+.ic-pick:hover { border-color: var(--win); color: var(--win); }
+.ic-pick:active { transform: scale(0.96); }
+.ic-pick[aria-pressed="true"] { background: var(--win); border-color: var(--win); color: #fff; }
+.ic-pick:disabled { opacity: 0.45; cursor: not-allowed; }
+
+.sku-empty { padding-block: clamp(40px, 6vw, 120px); max-width: 760px; }
+.sku-empty h2 { margin: 0 0 8px; font-size: var(--fs-3); letter-spacing: -0.03em; line-height: 1.3; }
+.sku-empty p { margin: 0 0 24px; color: var(--ink-2); }
+
+@media (max-width: 760px) {
+  .intent-head { flex-direction: column; }
+  .intent-head .seg { max-width: 100%; }
+  .intent-head .seg button { padding: 6px 11px; }
+  .intent-actions .btn-primary { width: 100%; }
+}
+
 /* backwards: 끝난 뒤 애니메이션 값을 붙잡아 두지 않는다 — 계속 붙잡으면 Chromium 이 .sheet 를 backdrop root 로 취급해 글래스 블러가 사라진다 (정지 화면은 동일) */
 .fade-in { animation: fadeIn 320ms var(--ease) backwards; }
 @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
